@@ -1,0 +1,167 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		504F434B4554000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {LastUpgradeCheck = 1600;};
+			buildConfigurationList = 504F434B455400000000000A /* Project configurations */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, );
+			mainGroup = 504F434B4554000000000002;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 504F434B4554000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (504F434B4554000000000006 /* Pocket */, );
+		};
+		504F434B4554000000000002 = {
+			isa = PBXGroup;
+			children = (
+				504F434B4554000000000003 /* Pocket */,
+				504F434B4554000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		504F434B4554000000000003 /* Pocket */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Pocket;
+			sourceTree = "<group>";
+		};
+		504F434B4554000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (504F434B4554000000000005 /* Pocket.app */, );
+			name = Products;
+			sourceTree = "<group>";
+		};
+		504F434B4554000000000005 /* Pocket.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Pocket.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		504F434B4554000000000006 /* Pocket */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 504F434B455400000000000B /* Target configurations */;
+			buildPhases = (
+				504F434B4554000000000007 /* Sources */,
+				504F434B4554000000000008 /* Frameworks */,
+				504F434B4554000000000009 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (504F434B4554000000000003 /* Pocket */, );
+			name = Pocket;
+			productName = Pocket;
+			productReference = 504F434B4554000000000005 /* Pocket.app */;
+			productType = "com.apple.product-type.application";
+		};
+		504F434B4554000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		504F434B4554000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		504F434B4554000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		504F434B455400000000000A /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				504F434B455400000000000C /* Debug */,
+				504F434B455400000000000D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		504F434B455400000000000B /* Target configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				504F434B455400000000000E /* Debug */,
+				504F434B455400000000000F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		504F434B455400000000000C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		504F434B455400000000000D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		504F434B455400000000000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 7;
+				ENABLE_DEBUG_DYLIB = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Pocket Field Notes";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 1.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.PocketFieldNotes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		504F434B455400000000000F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Pocket Field Notes";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 1.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.PocketFieldNotes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+	};
+	rootObject = 504F434B4554000000000001 /* Project object */;
+}

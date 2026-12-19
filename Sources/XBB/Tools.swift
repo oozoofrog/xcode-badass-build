@@ -1,0 +1,107 @@
+import Foundation
+
+/// Parse list-valued Xcode settings. No shell expansion or command execution.
+func words(_ text: String) throws -> [String] {
+    var result = [String]()
+    var token = ""
+    var quote: Character?
+    var escaped = false
+    for char in text {
+        if escaped {
+            token.append(char)
+            escaped = false
+        } else if char == "\\", quote != "'" {
+            escaped = true
+        } else if let closing = quote {
+            if char == closing { quote = nil } else { token.append(char) }
+        } else if char == "\"" || char == "'" {
+            quote = char
+        } else if char.isWhitespace {
+            if !token.isEmpty {
+                result.append(token)
+                token = ""
+            }
+        } else {
+            token.append(char)
+        }
+    }
+    guard !escaped, quote == nil else { throw BuildError("Malformed setting: \(text)") }
+    if !token.isEmpty { result.append(token) }
+    return result
+}
+
+struct Runner: Sendable {
+    let directory: URL
+    let verbose: Bool
+    var trace: BuildTrace?
+    var owner: String?
+    func owned(by name: String) -> Runner {
+        Runner(directory: directory, verbose: verbose, trace: trace, owner: name)
+    }
+
+    func run(_ command: String, _ arguments: [String]) throws {
+        _ = try execute(command, arguments, capture: false)
+    }
+
+    func execute(_ command: String, _ arguments: [String], capture: Bool, environment: [String: String] = [:]) throws
+        -> String
+    {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: command)
+        if !environment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        let pipe = capture ? Pipe() : nil
+        if let pipe { process.standardOutput = pipe }
+        if verbose { print("+ " + ([command] + arguments).joined(separator: " ")) }
+        let start = ContinuousClock.now
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        try process.run()
+        let data = pipe?.fileHandleForReading.readDataToEndOfFile()
+        done.wait()
+        trace?.finished(command, arguments: arguments, target: owner, since: start, status: process.terminationStatus)
+        let tool = URL(fileURLWithPath: command).lastPathComponent
+        if verbose { print("[\(tool)] \(start.duration(to: .now))") }
+        guard process.terminationStatus == 0 else {
+            throw BuildError("\(tool) exited with \(process.terminationStatus)")
+        }
+        return data.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+    }
+}
+
+struct Toolchain {
+    let sdk: SDK
+    let root: String
+    let version: String
+    let bin: URL
+    let identity: String
+
+    init(_ sdk: SDK, bin: URL, runner: Runner) throws {
+        self.sdk = sdk
+        self.bin = bin
+        root = try runner.execute("/usr/bin/xcrun", ["--sdk", sdk.rawValue, "--show-sdk-path"], capture: true)
+        let settings = URL(fileURLWithPath: root).appendingPathComponent("SDKSettings.json")
+        let info = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any]
+        guard let number = info?["Version"] as? String else {
+            throw BuildError("Missing SDK version in \(settings.path)")
+        }
+        version = number
+        let tools = ["swift-frontend", "clang", "ld"].map {
+            bin.appendingPathComponent($0).resolvingSymlinksInPath()
+        }
+        let stamps = try tools.map { url in
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            return "\(url.path):\(attrs[.modificationDate] ?? ""):\(attrs[.size] ?? "")"
+        }
+        let env = ProcessInfo.processInfo.environment
+        let keys = [
+            "DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "CPATH", "LIBRARY_PATH", "SWIFT_EXEC", "CPLUS_INCLUDE_PATH",
+        ]
+        guard let executable = Bundle.main.executableURL else { throw BuildError("Cannot locate xbb executable") }
+        identity = try digest(
+            stamps + [fingerprint([settings, executable.resolvingSymlinksInPath()])] + keys.map { env[$0] ?? "" })
+    }
+}

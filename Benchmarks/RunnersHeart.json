@@ -1,0 +1,671 @@
+{
+  "commit": "revision-A",
+  "runs_requested": 5,
+  "warmup_rounds": 1,
+  "architecture": "arm64",
+  "macos": "27.3",
+  "hardware": {
+    "model": "Mac16,11",
+    "chip": "Apple M4 Pro",
+    "logical_cpus": 12,
+    "memory_bytes": 25769803776
+  },
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "sdk_versions": {
+    "iphonesimulator": "27.3",
+    "watchsimulator": "27.3"
+  },
+  "xbb_sha256": "7ef521055ac17ec0059e308355abb2e834ef8b90ebd9a1b2ae9db6d37068e7cb",
+  "commands": {
+    "xcodebuild": [
+      "xcodebuild",
+      "-project",
+      "src/RunnersHeart.xcodeproj",
+      "-scheme",
+      "RunnersHeart",
+      "-configuration",
+      "Debug",
+      "-destination",
+      "generic/platform=iOS Simulator",
+      "ENABLE_CODE_COVERAGE=NO",
+      "-derivedDataPath",
+      "<round>/DerivedData",
+      "ARCHS=arm64",
+      "ONLY_ACTIVE_ARCH=YES",
+      "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
+      "CLANG_ENABLE_EXPLICIT_MODULES=NO",
+      "COMPILER_INDEX_STORE_ENABLE=NO",
+      "ENABLE_DEBUG_DYLIB=NO",
+      "MODULE_CACHE_DIR=<module-cache>/ModuleCache.noindex",
+      "SDK_STAT_CACHE_DIR=<module-cache>",
+      "SYMROOT=<round>/DerivedData/Build/Products",
+      "OBJROOT=<round>/DerivedData/Build/Intermediates.noindex",
+      "DSTROOT=<round>/DerivedData/dst",
+      "SHARED_PRECOMPS_DIR=<round>/DerivedData/Build/Intermediates.noindex/PrecompiledHeaders",
+      "-showBuildTimingSummary",
+      "build"
+    ],
+    "xbb": [
+      "xbb",
+      "build",
+      "--project",
+      "src/RunnersHeart.xcodeproj",
+      "--target",
+      "RunnersHeart",
+      "--configuration",
+      "Debug",
+      "--sdk",
+      "iphonesimulator",
+      "--build-dir",
+      "<round>/output",
+      "--verbose"
+    ]
+  },
+  "timing": "Elapsed wall seconds including process startup. Verification is timed separately.",
+  "caches": {
+    "xcodebuild": "eyebuild shared SDK/module pool",
+    "xbb": "toolchain default SDK/module caches"
+  },
+  "speedup_ratio_definition": "median xcodebuild seconds / median xbb seconds",
+  "rounds": [
+    {
+      "number": 0,
+      "warmup": true,
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ],
+      "scenarios": {
+        "clean": {
+          "xbb": {
+            "seconds": 11.593058875,
+            "log": "00-clean-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xcodebuild": {
+            "seconds": 18.863340875,
+            "log": "00-clean-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.061006917,
+            "log": "00-clean-verify.log",
+            "exit_code": 0
+          }
+        },
+        "unchanged": {
+          "xbb": {
+            "seconds": 0.924460875,
+            "log": "00-unchanged-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xcodebuild": {
+            "seconds": 4.76475075,
+            "log": "00-unchanged-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.003880792,
+            "log": "00-unchanged-verify.log",
+            "exit_code": 0
+          }
+        }
+      },
+      "verified": true,
+      "source_memberships": {
+        "RunnersHeart": {
+          "project": 159,
+          "generated": 2
+        },
+        "RunnersWidgetExtension": {
+          "project": 59,
+          "generated": 2
+        },
+        "RunnersHeartBeat Watch App": {
+          "project": 153,
+          "generated": 2
+        },
+        "RunnersWatchWidgetExtension": {
+          "project": 43,
+          "generated": 1
+        }
+      }
+    },
+    {
+      "number": 1,
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ],
+      "scenarios": {
+        "clean": {
+          "xcodebuild": {
+            "seconds": 18.398232208,
+            "log": "01-clean-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xbb": {
+            "seconds": 12.815035333,
+            "log": "01-clean-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.0291045,
+            "log": "01-clean-verify.log",
+            "exit_code": 0
+          }
+        },
+        "unchanged": {
+          "xcodebuild": {
+            "seconds": 4.466331375,
+            "log": "01-unchanged-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xbb": {
+            "seconds": 1.070929583,
+            "log": "01-unchanged-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.0915755,
+            "log": "01-unchanged-verify.log",
+            "exit_code": 0
+          }
+        }
+      },
+      "verified": true,
+      "source_memberships": {
+        "RunnersHeart": {
+          "project": 159,
+          "generated": 2
+        },
+        "RunnersWidgetExtension": {
+          "project": 59,
+          "generated": 2
+        },
+        "RunnersHeartBeat Watch App": {
+          "project": 153,
+          "generated": 2
+        },
+        "RunnersWatchWidgetExtension": {
+          "project": 43,
+          "generated": 1
+        }
+      }
+    },
+    {
+      "number": 2,
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ],
+      "scenarios": {
+        "clean": {
+          "xbb": {
+            "seconds": 12.863035333,
+            "log": "02-clean-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xcodebuild": {
+            "seconds": 18.5340855,
+            "log": "02-clean-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 0.997344791,
+            "log": "02-clean-verify.log",
+            "exit_code": 0
+          }
+        },
+        "unchanged": {
+          "xbb": {
+            "seconds": 0.794758417,
+            "log": "02-unchanged-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xcodebuild": {
+            "seconds": 3.946512791,
+            "log": "02-unchanged-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.002762333,
+            "log": "02-unchanged-verify.log",
+            "exit_code": 0
+          }
+        }
+      },
+      "verified": true,
+      "source_memberships": {
+        "RunnersHeart": {
+          "project": 159,
+          "generated": 2
+        },
+        "RunnersWidgetExtension": {
+          "project": 59,
+          "generated": 2
+        },
+        "RunnersHeartBeat Watch App": {
+          "project": 153,
+          "generated": 2
+        },
+        "RunnersWatchWidgetExtension": {
+          "project": 43,
+          "generated": 1
+        }
+      }
+    },
+    {
+      "number": 3,
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ],
+      "scenarios": {
+        "clean": {
+          "xcodebuild": {
+            "seconds": 19.013612416,
+            "log": "03-clean-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xbb": {
+            "seconds": 13.31496125,
+            "log": "03-clean-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.033670334,
+            "log": "03-clean-verify.log",
+            "exit_code": 0
+          }
+        },
+        "unchanged": {
+          "xcodebuild": {
+            "seconds": 4.499167458,
+            "log": "03-unchanged-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xbb": {
+            "seconds": 0.7436905,
+            "log": "03-unchanged-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.012143625,
+            "log": "03-unchanged-verify.log",
+            "exit_code": 0
+          }
+        }
+      },
+      "verified": true,
+      "source_memberships": {
+        "RunnersHeart": {
+          "project": 159,
+          "generated": 2
+        },
+        "RunnersWidgetExtension": {
+          "project": 59,
+          "generated": 2
+        },
+        "RunnersHeartBeat Watch App": {
+          "project": 153,
+          "generated": 2
+        },
+        "RunnersWatchWidgetExtension": {
+          "project": 43,
+          "generated": 1
+        }
+      }
+    },
+    {
+      "number": 4,
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ],
+      "scenarios": {
+        "clean": {
+          "xbb": {
+            "seconds": 12.236105417,
+            "log": "04-clean-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xcodebuild": {
+            "seconds": 18.098963125,
+            "log": "04-clean-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.0834915,
+            "log": "04-clean-verify.log",
+            "exit_code": 0
+          }
+        },
+        "unchanged": {
+          "xbb": {
+            "seconds": 0.91689575,
+            "log": "04-unchanged-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xcodebuild": {
+            "seconds": 4.316236916,
+            "log": "04-unchanged-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.012723959,
+            "log": "04-unchanged-verify.log",
+            "exit_code": 0
+          }
+        }
+      },
+      "verified": true,
+      "source_memberships": {
+        "RunnersHeart": {
+          "project": 159,
+          "generated": 2
+        },
+        "RunnersWidgetExtension": {
+          "project": 59,
+          "generated": 2
+        },
+        "RunnersHeartBeat Watch App": {
+          "project": 153,
+          "generated": 2
+        },
+        "RunnersWatchWidgetExtension": {
+          "project": 43,
+          "generated": 1
+        }
+      }
+    },
+    {
+      "number": 5,
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ],
+      "scenarios": {
+        "clean": {
+          "xcodebuild": {
+            "seconds": 17.672080625,
+            "log": "05-clean-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xbb": {
+            "seconds": 12.38604725,
+            "log": "05-clean-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.028066916,
+            "log": "05-clean-verify.log",
+            "exit_code": 0
+          }
+        },
+        "unchanged": {
+          "xcodebuild": {
+            "seconds": 4.159624167,
+            "log": "05-unchanged-xcodebuild.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "xbb": {
+            "seconds": 0.815985209,
+            "log": "05-unchanged-xbb.log",
+            "exit_code": 0,
+            "warnings": 0,
+            "errors": 0,
+            "lint_files": [
+              466
+            ],
+            "lint_violations": [
+              0
+            ]
+          },
+          "verification": {
+            "seconds": 1.056635,
+            "log": "05-unchanged-verify.log",
+            "exit_code": 0
+          }
+        }
+      },
+      "verified": true,
+      "source_memberships": {
+        "RunnersHeart": {
+          "project": 159,
+          "generated": 2
+        },
+        "RunnersWidgetExtension": {
+          "project": 59,
+          "generated": 2
+        },
+        "RunnersHeartBeat Watch App": {
+          "project": 153,
+          "generated": 2
+        },
+        "RunnersWatchWidgetExtension": {
+          "project": 43,
+          "generated": 1
+        }
+      }
+    }
+  ],
+  "summary": {
+    "clean": {
+      "xcodebuild": {
+        "median_s": 18.398232208,
+        "min_s": 17.672080625,
+        "max_s": 19.013612416
+      },
+      "xbb": {
+        "median_s": 12.815035333,
+        "min_s": 12.236105417,
+        "max_s": 13.31496125
+      },
+      "speedup_ratio": 1.4356754960029416
+    },
+    "unchanged": {
+      "xcodebuild": {
+        "median_s": 4.316236916,
+        "min_s": 3.946512791,
+        "max_s": 4.499167458
+      },
+      "xbb": {
+        "median_s": 0.815985209,
+        "min_s": 0.7436905,
+        "max_s": 1.070929583
+      },
+      "speedup_ratio": 5.289601905026688
+    }
+  }
+}

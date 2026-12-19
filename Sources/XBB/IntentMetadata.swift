@@ -1,0 +1,136 @@
+import Foundation
+
+extension Compiler {
+    func metadataFlags(dir: URL, sources: [URL], outputs: inout [String: [String: String]], whole: Bool) throws
+        -> [String]
+    {
+        let protocols = [
+            "AnyResolverProviding", "AppEntity", "AppEnum", "AppExtension", "AppIntent", "AppIntentsPackage",
+            "AppShortcutProviding", "AppShortcutsProvider", "AppUnionValue", "AppUnionValueCasesProviding",
+            "DynamicMigration_v1", "DynamicOptionsProvider", "EntityQuery", "ExtensionPointDefining",
+            "IntentValueQuery", "Resolver", "StaticMigration_v1", "TransientEntity", "_AssistantIntentsProvider",
+            "_GenerativeFunctionExtractable", "_IntentValueRepresentable",
+        ]
+        let list = dir.appendingPathComponent("protocols.json")
+        try JSONEncoder().encode(protocols).write(to: list)
+        let keys = whole ? [""] : sources.map(\.path)
+        for (i, key) in keys.enumerated() {
+            outputs[key, default: [:]]["const-values"] = dir.appendingPathComponent("\(i).swiftconstvalues").path
+        }
+        var flags = [
+            "-emit-const-values", "-const-gather-protocols-list", list.path,
+            "-Xlinker", "-dependency_info", "-Xlinker", dir.appendingPathComponent("dependencies.dat").path,
+        ]
+        if let path = settings["CODE_SIGN_ENTITLEMENTS"], settings["XBB_SIMULATED_ENTITLEMENTS"] == "YES" {
+            let source = URL(fileURLWithPath: path, relativeTo: runner.directory)
+            guard
+                var content = try PropertyListSerialization.propertyList(from: Data(contentsOf: source), format: nil)
+                    as? [String: Any],
+                let team = settings["DEVELOPMENT_TEAM"], let bundle = settings["PRODUCT_BUNDLE_IDENTIFIER"]
+            else {
+                throw BuildError("Invalid simulator entitlements for \(target.name)")
+            }
+            content["application-identifier"] = team + "." + bundle
+            let xml = dir.appendingPathComponent("simulated.xcent")
+            let der = xml.appendingPathExtension("der")
+            try PropertyListSerialization.data(fromPropertyList: content, format: .xml, options: 0).write(to: xml)
+            try runner.run("/usr/bin/derq", ["query", "-f", "xml", "-i", xml.path, "-o", der.path, "--raw"])
+            for (section, url) in [("__entitlements", xml), ("__ents_der", der)] {
+                flags += ["-sectcreate", "__TEXT", section, url.path].flatMap { ["-Xlinker", $0] }
+            }
+        }
+        return flags
+    }
+
+    func prepareIntents(in app: URL, built: PreparedBundle, children: [URL]) throws {
+        // UUIDs and build dates change on each packaging pass. Intent metadata
+        // depends on the executable, plist, resources and child actions instead.
+        let files = FileManager.default
+        let actions = children.map { $0.appendingPathComponent("Metadata.appintents/extract.actionsdata") }
+            .filter { files.fileExists(atPath: $0.path) }
+        // Binary property lists have unstable dictionary ordering.
+        let info = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: app.appendingPathComponent("Info.plist")), format: nil)
+        let canonical = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        let input = try digest([
+            built.code.signature, built.resources.output, built.resourceKey,
+            digest(canonical), fingerprint(actions),
+        ])
+        let cache = work.appendingPathComponent("intent-products")
+        let stamp = work.appendingPathComponent("intents.json")
+        func copy(from source: URL, to destination: URL) throws {
+            let localizations = try files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "lproj" }
+            let products =
+                [source.appendingPathComponent("Metadata.appintents")]
+                + localizations.map { $0.appendingPathComponent("nlu.appintents") }
+            for product in products where files.fileExists(atPath: product.path) {
+                let parent =
+                    product.lastPathComponent == "Metadata.appintents"
+                    ? destination
+                    : destination.appendingPathComponent(product.deletingLastPathComponent().lastPathComponent)
+                try mkdir(parent)
+                try files.copyItem(at: product, to: parent.appendingPathComponent(product.lastPathComponent))
+            }
+        }
+        if Record.read(stamp)?.matches(input, [cache]) == true {
+            try copy(from: cache, to: app)
+            if runner.verbose { print("[reuse intents] \(target.name)") }
+            return
+        }
+        try extractIntents(in: app, generated: built.resources.generated, children: children)
+        try resetDirectory(cache)
+        try copy(from: app, to: cache)
+        try Record(input: input, output: fingerprint([cache])).write(to: stamp)
+    }
+
+    private func extractIntents(in app: URL, generated: [URL], children: [URL]) throws {
+        let dir = work.appendingPathComponent("objects")
+        let scratch = work.appendingPathComponent("intent-metadata")
+        try resetDirectory(scratch)
+        func list(_ name: String, _ files: [URL]) throws -> String {
+            let url = scratch.appendingPathComponent(name)
+            let text = files.map { $0.path + "\n" }.joined()
+            try Data(text.utf8).write(to: url)
+            return url.path
+        }
+        let inputs = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter {
+            $0.pathExtension == "swiftconstvalues"
+        }
+        guard !inputs.isEmpty else { throw BuildError("Missing AppIntents compiler output for \(target.name)") }
+        let deps = children.map { $0.appendingPathComponent("Metadata.appintents/extract.actionsdata") }
+        let refs = try list("metadata.txt", deps)
+        let id = settings["PRODUCT_BUNDLE_IDENTIFIER"] ?? ""
+        let watch = tools.sdk == .watchsimulator
+        let info = app.appendingPathComponent("Info.plist").path
+        let args = try [
+            "--toolchain-dir", tools.bin.deletingLastPathComponent().deletingLastPathComponent().path,
+            "--module-name", settings["PRODUCT_MODULE_NAME"] ?? target.name, "--sdk-root", tools.root,
+            "--xcode-version", settings["XCODE_PRODUCT_BUILD_VERSION"] ?? "",
+            "--platform-family", watch ? "watchOS" : "iOS",
+            "--deployment-target", settings[tools.sdk.platform.deployment] ?? tools.version,
+            "--bundle-identifier", id, "--output", app.path, "--target-triple", triple,
+            "--binary-file", app.appendingPathComponent(settings["EXECUTABLE_NAME"] ?? product).path,
+            "--dependency-file", dir.appendingPathComponent("dependencies.dat").path,
+            "--stringsdata-file", scratch.appendingPathComponent("Shortcuts.stringsdata").path,
+            "--source-file-list", list("sources.txt", target.sources + generated),
+            "--metadata-file-list", refs, "--static-metadata-file-list", list("static.txt", []),
+            "--swift-const-vals-list", list("constants.txt", inputs), "--compile-time-extraction",
+            "--deployment-aware-processing", "--no-app-shortcuts-localization",
+        ]
+        try runner.run(tools.bin.appendingPathComponent("appintentsmetadataprocessor").path, args)
+        let metadata = app.appendingPathComponent("Metadata.appintents")
+        if !watch && FileManager.default.fileExists(atPath: metadata.path) {
+            let training = scratch.appendingPathComponent("ssu")
+            try mkdir(training)
+            try runner.run(
+                tools.bin.appendingPathComponent("appintentsnltrainingprocessor").path,
+                [
+                    "--infoplist-path", info, "--temp-dir-path", training.path, "--bundle-id", id, "--product-path",
+                    app.path,
+                    "--extracted-metadata-path", metadata.path, "--metadata-file-list", refs, "--source-file", info,
+                    "--archive-ssu-assets",
+                ])
+        }
+    }
+}

@@ -1,0 +1,319 @@
+import Foundation
+
+struct Artifact {
+    let binary: URL
+    let module: URL?
+    let signature: String
+    let frameworks: [String]
+    let usesCxx: Bool
+}
+
+struct Compiler {
+    let target: BuildTarget
+    let settings: [String: String]
+    let options: Options
+    let tools: Toolchain
+    let runner: Runner
+    let work: URL
+    let triple: String
+    let libraries: [Artifact]
+
+    private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
+
+    private func list(_ key: String) throws -> [String] {
+        try words(settings[key] ?? "")
+    }
+
+    private func searchPaths(_ key: String, _ flag: String) throws -> [String] {
+        try list(key).flatMap { path -> [String] in
+            guard !path.contains("**") else { throw BuildError("Recursive \(key) is unsupported") }
+            return [flag, path]
+        }
+    }
+
+    private func swiftFlags() throws -> [String] {
+        let version = settings["SWIFT_VERSION"] ?? "5"
+        let language = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
+        let optimization = settings["SWIFT_OPTIMIZATION_LEVEL"] ?? (options.configuration == "Debug" ? "-Onone" : "-O")
+        var args = ["-swift-version", language, optimization, "-enable-bare-slash-regex"]
+        if settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" {
+            // Keep DWARF in persistent objects. Passing -g to the driver would also run dsymutil.
+            args += ["-Xfrontend", "-g"]
+        }
+        if let package = settings["XBB_PACKAGE_NAME"] { args += ["-package-name", package] }
+        if settings["ENABLE_TESTABILITY"] == "YES" { args.append("-enable-testing") }
+        if settings["SWIFT_TREAT_WARNINGS_AS_ERRORS"] == "YES" { args.append("-warnings-as-errors") }
+        if settings["SWIFT_DEFAULT_ACTOR_ISOLATION"] == "MainActor" { args += ["-default-isolation", "MainActor"] }
+        if let checking = settings["SWIFT_STRICT_CONCURRENCY"] { args.append("-strict-concurrency=\(checking)") }
+        let approachable = settings["SWIFT_APPROACHABLE_CONCURRENCY"] == "YES"
+        let features = [
+            ("DISABLE_OUTWARD_ACTOR_ISOLATION", "DisableOutwardActorInference", approachable && language == "5"),
+            ("INFER_SENDABLE_FROM_CAPTURES", "InferSendableFromCaptures", approachable && language == "5"),
+            (
+                "GLOBAL_ACTOR_ISOLATED_TYPES_USABILITY", "GlobalActorIsolatedTypesUsability",
+                approachable && language == "5"
+            ),
+            ("INFER_ISOLATED_CONFORMANCES", "InferIsolatedConformances", approachable),
+            ("NONISOLATED_NONSENDING_BY_DEFAULT", "NonisolatedNonsendingByDefault", approachable),
+            ("MEMBER_IMPORT_VISIBILITY", "MemberImportVisibility", false),
+        ]
+        for (key, feature, defaultEnabled) in features {
+            let enabled = settings["SWIFT_UPCOMING_FEATURE_" + key].map { $0 == "YES" } ?? defaultEnabled
+            if enabled { args += ["-enable-upcoming-feature", feature] }
+        }
+        for flag in try list("SWIFT_ACTIVE_COMPILATION_CONDITIONS") { args += ["-D", flag] }
+        if let header = settings["SWIFT_OBJC_BRIDGING_HEADER"], !header.isEmpty {
+            args += ["-import-objc-header", header]
+        }
+        for flag in try clangIncludes() { args += ["-Xcc", flag] }
+        args += try searchPaths("SWIFT_INCLUDE_PATHS", "-I")
+        args += try list("OTHER_SWIFT_FLAGS")
+        return args
+    }
+
+    private func clangIncludes() throws -> [String] {
+        var result = try searchPaths("HEADER_SEARCH_PATHS", "-I")
+        result += try list("GCC_PREPROCESSOR_DEFINITIONS").map { "-D" + $0 }
+        return result
+    }
+
+    private func compileClang(_ sources: [URL], into directory: URL, frameworks: [String]) throws -> [URL] {
+        var objects = [URL]()
+        for (index, source) in sources.enumerated() {
+            let object = directory.appendingPathComponent("clang-\(index).o")
+            let ext = source.pathExtension
+            let cxx = ["mm", "cpp", "cc", "cxx"].contains(ext)
+            var args = ["-target", triple, "-isysroot", tools.root, "-c", source.path, "-o", object.path]
+            if settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" { args.append("-g") }
+            if let opt = settings["GCC_OPTIMIZATION_LEVEL"] { args.append("-O" + opt) }
+            if settings["CLANG_ENABLE_MODULES"] == "YES" { args.append("-fmodules") }
+            if ["m", "mm"].contains(ext), settings["CLANG_ENABLE_OBJC_ARC"] == "YES" { args.append("-fobjc-arc") }
+            if let standard = settings[cxx ? "CLANG_CXX_LANGUAGE_STANDARD" : "GCC_C_LANGUAGE_STANDARD"],
+                !["s", "S"].contains(ext), standard != "compiler-default"
+            {
+                args.append("-std=" + standard)
+            }
+            args += try clangIncludes() + frameworks
+            args += try list(cxx && settings["OTHER_CPLUSPLUSFLAGS"] != nil ? "OTHER_CPLUSPLUSFLAGS" : "OTHER_CFLAGS")
+            try runner.run(tools.bin.appendingPathComponent(cxx ? "clang++" : "clang").path, args)
+            objects.append(object)
+        }
+        return objects
+    }
+
+    func compile(generated: [URL]) throws -> Artifact {
+        let sources = target.sources + generated
+        let swift = sources.filter { $0.pathExtension == "swift" }
+        let other = sources.filter { $0.pathExtension != "swift" }
+        guard !sources.isEmpty else { throw BuildError("No sources for \(target.name)") }
+        guard Set(swift.map(\.lastPathComponent)).count == swift.count else {
+            throw BuildError("Duplicate Swift filename in \(target.name)")
+        }
+        let product = settings["PRODUCT_NAME"] ?? target.name
+        let name = try component(
+            settings["PRODUCT_MODULE_NAME"]
+                ?? product.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_"))
+        let dir = work.appendingPathComponent("objects")
+        let binary = dir.appendingPathComponent(target.isApp ? "executable" : "lib\(name).a")
+        let module = swift.isEmpty ? nil : dir.appendingPathComponent("\(name).swiftmodule")
+        let usesCxx =
+            other.contains { ["mm", "cpp", "cc", "cxx"].contains($0.pathExtension) }
+            || libraries.contains(where: \.usesCxx)
+        let state = work.appendingPathComponent("compile.json")
+        let shape = work.appendingPathComponent("plan")
+        let inputs = try sources.map { try fingerprint([$0]) }
+        let previous = Record.read(state)
+        // Header search, plugins and external linker inputs can introduce undeclared dependencies.
+        var external = [
+            "SWIFT_OBJC_BRIDGING_HEADER", "OTHER_SWIFT_FLAGS", "OTHER_LDFLAGS", "HEADER_SEARCH_PATHS",
+            "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS",
+        ]
+        if settings["XBB_BRIDGE_DIGEST"] != nil { external.removeAll { $0 == "SWIFT_OBJC_BRIDGING_HEADER" } }
+        let cacheable = other.isEmpty && !external.contains { !(settings[$0] ?? "").isEmpty }
+        let whole = try wholeModule(swift)
+        let batchCount: Int? =
+            switch schedule {
+            case _ where whole: nil
+            case .targetBatch(_, let count), .batch(let count): min(count, options.jobs)
+            case _ where settings["XBB_INTENTS"] == "YES":
+                settings["WRAPPER_EXTENSION"] == "appex" ? 1 : min(5, options.jobs)
+            default: nil
+            }
+        func trace(_ reason: String, _ rewritten: [Int] = []) {
+            guard let trace = runner.trace, let id = trace.ids[target.name] else { return }
+            trace.record(
+                CompileEvent(
+                    target: id, mode: swift.isEmpty ? "clang" : (whole ? "whole" : "incremental"),
+                    batches: batchCount, reason: reason, inputs: swift.count, rewrittenObjects: rewritten))
+        }
+        let plan = try digest([
+            tools.identity, triple, digest(settings), digest(sources.map(\.path)), String(options.jobs),
+            String(batchCount ?? 0),
+            digest(target.frameworks), digest(libraries.map(\.signature)), String(whole), String(target.isApp),
+        ])
+        let key = try digest([plan] + inputs)
+        let paths = [dir]
+        let healthy = cacheable && previous != nil && (try? fingerprint(paths)) == previous?.output
+        if healthy, let previous, previous.input == key {
+            trace("unchanged")
+            print("[reuse code] \(target.name)")
+            return Artifact(
+                binary: binary, module: module, signature: previous.output, frameworks: target.frameworks,
+                usesCxx: usesCxx)
+        }
+
+        // A failed or interrupted driver invocation may have changed some objects.
+        // Reuse the driver's graph only after a completed build with the same plan.
+        let reuseGraph = healthy && (try? String(contentsOf: shape, encoding: .utf8)) == plan
+        let reason: String
+        if !cacheable {
+            reason = "external-inputs"
+        } else if previous == nil {
+            reason = "fresh"
+        } else if !healthy {
+            reason = "invalid-output"
+        } else {
+            reason = reuseGraph ? "source-edit" : "plan-change"
+        }
+        if !reuseGraph { try resetDirectory(dir) }
+        func objectStamps() -> [Date?] {
+            guard runner.trace != nil, !whole else { return [] }
+            return swift.indices.map { index in
+                let url = dir.appendingPathComponent("swift-\(index).o")
+                return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
+        }
+        let before = objectStamps()
+        if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
+        let frameworkPaths = try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
+        let clangObjects = try compileClang(other, into: dir, frameworks: frameworkPaths)
+        var link = frameworkPaths
+        if target.isApp {
+            link += libraries.reversed().map { $0.binary.path }
+            let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks))
+            for framework in frameworks.sorted() { link += ["-framework", framework] }
+            if usesCxx { link.append("-lc++") }
+            link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
+            link += try list("OTHER_LDFLAGS")
+            for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
+        }
+        let objects = clangObjects.map(\.path)
+        if let module {
+            print("[swift \(whole ? "whole" : "incremental")] \(target.name) (\(swift.count) files)")
+            var args = [
+                "-sdk", tools.root, "-target", triple, "-module-name", name, "-emit-module", "-emit-module-path",
+                module.path,
+            ]
+            args += try swiftFlags()
+            for library in libraries {
+                if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
+            }
+            if !target.isApp || !swift.contains(where: { $0.lastPathComponent == "main.swift" }) {
+                args.append("-parse-as-library")
+            }
+            if target.isApp {
+                args += ["-emit-executable", "-Xlinker", "-add_ast_path", "-Xlinker", module.path]
+                // Swift's --sysroot alone can make clang use the deployment
+                // target as the SDK version in LC_BUILD_VERSION.
+                args += ["-Xclang-linker", "-isysroot", "-Xclang-linker", tools.root]
+            } else {
+                args += ["-emit-library", "-static"]
+            }
+            var outputs = [String: [String: String]]()
+            if whole {
+                args += ["-whole-module-optimization", "-no-emit-module-separately-wmo"]
+                outputs[""] = ["object": dir.appendingPathComponent("module.o").path]
+            } else {
+                args += ["-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing", "-j\(options.jobs)"]
+                if let batchCount { args += ["-driver-batch-count", String(batchCount)] }
+                if options.verbose { args.append("-driver-show-incremental") }
+                outputs[""] = ["swift-dependencies": dir.appendingPathComponent("master.swiftdeps").path]
+                for (index, file) in swift.enumerated() {
+                    let base = dir.appendingPathComponent("swift-\(index)")
+                    outputs[file.path] = ["object": base.path + ".o", "swift-dependencies": base.path + ".swiftdeps"]
+                    // A content change with a restored timestamp can fool mtime-based schedulers.
+                    if reuseGraph, previous?.sourceKeys[safe: index] != inputs[index] {
+                        let object = base.appendingPathExtension("o")
+                        if FileManager.default.fileExists(atPath: object.path) {
+                            try FileManager.default.removeItem(at: object)
+                        }
+                    }
+                }
+            }
+            if settings["WRAPPER_EXTENSION"] == "appex" {
+                args += ["-application-extension", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"]
+            }
+            if settings["XBB_INTENTS"] == "YES" {
+                args += try metadataFlags(dir: dir, sources: swift, outputs: &outputs, whole: whole)
+            }
+            let map = dir.appendingPathComponent("outputs.json")
+            try JSONEncoder().encode(outputs).write(to: map, options: .atomic)
+            args += ["-output-file-map", map.path, "-o", binary.path]
+            if swift.reduce(0, { $0 + $1.path.utf8.count }) > 96 * 1024 {
+                let list = dir.appendingPathComponent("sources.rsp")
+                let contents = swift.map {
+                    "\""
+                        + $0.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
+                            of: "\"", with: "\\\"") + "\""
+                }.joined(separator: "\n")
+                try Data(contents.utf8).write(to: list, options: .atomic)
+                args.append("@" + list.path)
+            } else {
+                args += swift.map(\.path)
+            }
+            args += objects + link
+            if whole && cacheable && target.isApp && swift.count <= 128 && !args.contains(where: { $0.hasPrefix("@/") })
+            {
+                try runWholeApp(args, sources: swift, binary: binary, module: module)
+            } else {
+                try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
+            }
+        } else if target.isApp {
+            let driver = libraries.contains { $0.module != nil } ? "swiftc" : "clang"
+            let sdkFlag = driver == "clang" ? "-isysroot" : "-sdk"
+            let args = [sdkFlag, tools.root, "-target", triple, "-o", binary.path] + objects + link
+            try runner.run(tools.bin.appendingPathComponent(driver).path, args)
+        } else {
+            try runner.run(tools.bin.appendingPathComponent("libtool").path, ["-static", "-o", binary.path] + objects)
+        }
+        if runner.trace != nil {
+            let after = objectStamps()
+            trace(reason, whole ? Array(swift.indices) : before.indices.filter { before[$0] != after[$0] })
+        }
+        let signature = try fingerprint(paths)
+        guard try sources.map({ try fingerprint([$0]) }) == inputs else {
+            throw BuildError("Sources changed during compilation. Retry the build.")
+        }
+        try Record(input: key, output: signature, sourceKeys: inputs).write(to: state)
+        try Data(plan.utf8).write(to: shape, options: .atomic)
+        return Artifact(
+            binary: binary, module: module, signature: signature, frameworks: target.frameworks, usesCxx: usesCxx)
+    }
+
+    private func wholeModule(_ swift: [URL]) throws -> Bool {
+        switch schedule {
+        case .targetBatch, .incremental: return false
+        case .whole: return true
+        case .batch where settings["WRAPPER_EXTENSION"] != "appex": return false
+        default: break
+        }
+        switch options.mode {
+        case .whole: return true
+        case .incremental: return false
+        case .auto:
+            if settings["SWIFT_COMPILATION_MODE"] == "wholemodule"
+                || settings["SWIFT_WHOLE_MODULE_OPTIMIZATION"] == "YES"
+            {
+                return true
+            }
+            if settings["SWIFT_COMPILATION_MODE"] == "singlefile" || swift.count > 128 { return false }
+            if settings["WRAPPER_EXTENSION"] == "appex" && swift.count <= 64 { return true }
+            let bytes = try swift.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+            return bytes <= 128 * 1024
+        }
+    }
+}
+
+extension Array {
+    fileprivate subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}

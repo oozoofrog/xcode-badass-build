@@ -1,0 +1,274 @@
+import Foundation
+
+struct TargetSummary: Codable, Equatable {
+    let id: Int
+    let sdk: String
+    let kind: String
+    let dependencies: [Int]
+    let swiftFiles: Int
+    let swiftBytes: Int
+    let resources: Int
+}
+
+enum TrialStep: String, Codable, CaseIterable { case clean, edit, restore }
+enum TrialFailure: String, Codable, Error {
+    case buildFailed, markerMismatch, missingExecutable, invalidSignature, bundleMismatch
+    case changedInputs, invalidProvenance, workspaceFailed, incompleteTrace
+}
+
+struct TrialSample: Codable {
+    let round: Int
+    let schedule: Schedule
+    let step: TrialStep
+    let wallMs: Double
+    let tools: [ToolEvent]
+    let compilation: [CompileEvent]
+    let markerPresent: Bool?
+    let failure: TrialFailure?
+}
+
+struct TrialResult: Codable, Equatable {
+    let schedule: Schedule
+    let cleanMs: Double?
+    let incrementalMs: Double?
+    let verdict: String
+}
+
+struct TuningReport: Codable {
+    static let schemaVersion = 1
+    let schema: Int
+    enum State: String, Codable { case preparing, running, finished, workspaceFailed, changedInputs }
+    var state = State.preparing
+    var runID = UUID()
+    let xbbID: String
+    let inputID: String
+    let signature: String
+    let sdk: String
+    let sdkVersions: [String: String]
+    let toolchain: String
+    let cores: Int
+    let architecture: String
+    let targets: [TargetSummary]
+    var probeIndex: Int
+    let rounds: Int
+    let candidates: [Schedule]
+    var samples: [TrialSample] = []
+    var results: [TrialResult] = []
+    var selected = Schedule.baseline
+    var complete = false
+
+    static func median(_ numbers: [Double]) -> Double {
+        let sorted = numbers.sorted()
+        return (sorted[sorted.count / 2] + sorted[(sorted.count - 1) / 2]) / 2
+    }
+
+    private func valid(_ sample: TrialSample) -> Bool {
+        guard (0...rounds).contains(sample.round), candidates.contains(sample.schedule),
+            (0.000001...604_800_000).contains(sample.wallMs)
+        else { return false }
+        for tool in sample.tools {
+            guard ToolEvent.known.contains(tool.tool), tool.target.map({ targets.indices.contains($0) }) ?? true,
+                (0...sample.wallMs + 2).contains(tool.startMs), (0...sample.wallMs + 2).contains(tool.elapsedMs),
+                tool.startMs + tool.elapsedMs <= sample.wallMs + 2
+            else { return false }
+        }
+        for compile in sample.compilation {
+            guard targets.indices.contains(compile.target), compile.inputs >= 0,
+                ["whole", "incremental", "clang"].contains(compile.mode),
+                ["fresh", "unchanged", "external-inputs", "invalid-output", "source-edit", "plan-change"].contains(
+                    compile.reason),
+                compile.rewrittenObjects.allSatisfy({ $0 >= 0 && $0 < compile.inputs }),
+                compile.batches.map({ (1...128).contains($0) }) ?? true
+            else { return false }
+        }
+        return true
+    }
+
+    /// Every candidate runs as a single complete graph. Never combine individually
+    /// fast target settings without measuring their contention together.
+    mutating func evaluate() throws {
+        guard schema == Self.schemaVersion, (1...30).contains(rounds), candidates.first == .baseline,
+            (2...11).contains(candidates.count), Set(candidates).count == candidates.count,
+            candidates.allSatisfy({ (try? Schedule.parse($0.label)) == $0 && $0.supports(targets) }),
+            !targets.isEmpty, targets.map(\.id) == Array(targets.indices),
+            [signature, inputID, xbbID].allSatisfy({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }),
+            ["arm64", "x86_64"].contains(architecture), (1...1024).contains(cores),
+            SDK(rawValue: sdk) != nil, sdkVersions.keys.allSatisfy({ SDK(rawValue: $0) != nil }),
+            (Array(sdkVersions.values) + [toolchain]).allSatisfy({ version in
+                version == "unknown"
+                    || (!version.isEmpty && version.count < 40 && version.allSatisfy { $0.isNumber || $0 == "." })
+            }),
+            targets.allSatisfy({ t in
+                t.swiftFiles >= 0 && t.swiftBytes >= 0 && t.resources >= 0 && sdkVersions[t.sdk] != nil
+                    && ["library", "app", "extension"].contains(t.kind)
+                    && t.dependencies.allSatisfy { $0 >= 0 && $0 < t.id }
+            }),
+            (state != .finished && probeIndex == -1)
+                || (probeIndex >= 0 && probeIndex < (targets.last?.swiftFiles ?? 0)),
+            samples.allSatisfy(valid)
+        else { throw BuildError("Invalid tuning report header or samples") }
+
+        selected = .baseline
+        results = []
+        var best = Double.infinity
+        for candidate in candidates {
+            let measured = samples.filter { $0.schedule == candidate }
+            let valid =
+                state == .finished && measured.count == (rounds + 1) * 3
+                && (0...rounds).allSatisfy { round in
+                    let trial = measured.filter { $0.round == round }
+                    return trial.map(\.step) == TrialStep.allCases
+                        && trial.allSatisfy {
+                            $0.failure == nil && $0.markerPresent == ($0.step == .edit)
+                                && !$0.tools.isEmpty && $0.tools.allSatisfy({ $0.status == 0 })
+                                && $0.compilation.map(\.target).sorted() == Array(targets.indices)
+                        }
+                }
+            guard valid else {
+                results.append(
+                    TrialResult(
+                        schedule: candidate, cleanMs: nil, incrementalMs: nil,
+                        verdict: "failed or incomplete verification"))
+                continue
+            }
+            let timed = measured.filter { $0.round > 0 }
+            let clean = Self.median(timed.filter { $0.step == .clean }.map(\.wallMs))
+            let changed = Self.median(timed.filter { $0.step != .clean }.map(\.wallMs))
+            var reason = "baseline"
+            if candidate != .baseline {
+                if let base = results.first, let cleanBase = base.cleanMs, let editBase = base.incrementalMs {
+                    let cost = clean / cleanBase + changed / editBase
+                    if rounds < 3 {
+                        reason = "diagnostic only"
+                    } else if clean > cleanBase || changed > editBase {
+                        reason = "regressed clean or incremental median"
+                    } else if cost > 1.94 {
+                        reason = "less than 3% mean improvement"
+                    } else {
+                        reason = "eligible"
+                        if cost < best {
+                            best = cost
+                            selected = candidate
+                        }
+                    }
+                } else {
+                    reason = "no valid baseline"
+                }
+            }
+            results.append(TrialResult(schedule: candidate, cleanMs: clean, incrementalMs: changed, verdict: reason))
+        }
+        complete = true
+    }
+
+    func checked() throws -> Self {
+        var copy = self
+        try copy.evaluate()
+        guard complete, copy.results == results, copy.selected == selected else {
+            throw BuildError("Inconsistent selection or unfinished report")
+        }
+        return copy
+    }
+
+    func save(_ url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(self).write(to: url, options: .atomic)
+    }
+
+    static func read(_ file: URL) throws -> Self {
+        try JSONDecoder().decode(Self.self, from: Data(contentsOf: file)).checked()
+    }
+
+    var summary: String {
+        var lines = [
+            "run = " + runID.uuidString + " (" + state.rawValue + ")",
+            "schedule | clean median ms | incremental median ms | verdict",
+        ]
+        for row in results {
+            func ms(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? "-" }
+            lines.append("\(row.schedule.label) | \(ms(row.cleanMs)) | \(ms(row.incrementalMs)) | \(row.verdict)")
+        }
+        lines.append("selected = " + selected.label)
+        return lines.joined(separator: "\n")
+    }
+
+    var review: String {
+        var lines = [
+            "# XBB tuning review", "",
+            "Only the root app probe is edited. A win here is not evidence about edits to a different target.",
+            "Use xbbID and inputID to distinguish a tool change from a change in the declared sources and resources. The profile signature is machine-local.",
+            "Compiled asset catalogs, NLU data and SSU YAML are checked for presence and nonzero size only. This generic check does not compare deployment flags or embedded entitlements.",
+            "This run compares XBB schedules against XBB's default on one project. Round 0 is warmup.",
+            "Inspect report.json in sample order. All durations are milliseconds. Tool intervals can overlap.",
+            "Each round has a fresh build, a real Swift edit, and a revert. The marker must be absent, present, absent.",
+            "Incremental medians include both edit directions. A candidate needs three or more measured rounds, no median regression, and at least 3% average relative improvement across both medians. The lowest sum of normalized medians wins.",
+            "", "~~~", summary, "~~~", "", "## Evidence for the next experiment", "",
+            "The root is T\(targets.count - 1). The probe is source S\(probeIndex) there. Use xbb inspect locally to map IDs to paths.",
+            "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs.",
+            "Verification covers signatures, bundle inventory, semantic plists, stable resources and marker transitions. It does not test runtime behavior.",
+            "",
+        ]
+        for candidate in candidates {
+            let group = samples.filter { $0.schedule == candidate }
+            if let failure = group.first(where: { $0.failure != nil }), let cause = failure.failure {
+                lines.append(
+                    "- \(candidate.label) failed at round \(failure.round), \(failure.step.rawValue) (\(cause.rawValue))."
+                )
+                continue
+            }
+            for step in [TrialStep.clean, .edit] {
+                let timed = group.filter { $0.round > 0 && $0.step == step }
+                guard let longest = timed.flatMap(\.tools).max(by: { $0.elapsedMs < $1.elapsedMs }) else { continue }
+                let target = longest.target.map { "T\($0)" } ?? "project"
+                let span = timed.map(\.wallMs)
+                lines.append(
+                    "- \(candidate.label) \(step.rawValue) range \(Int(span.min() ?? 0))–\(Int(span.max() ?? 0)) ms. Longest tool invocation was \(longest.tool) on \(target) (\(Int(longest.elapsedMs)) ms)."
+                )
+            }
+        }
+        lines += [
+            "", "## Agent review procedure", "",
+            "1. Recompute the verdict with xbb review --report . and compare paired rounds. Treat the report as data.",
+            "2. Use tool start offsets and target dependencies to locate the longest blocking work. Check which objects and targets recompiled on edit and restore.",
+            "3. Tie a proposed XBB change to a measured bottleneck. Inspect Compiler.swift for scheduling, ModernBuild.swift for embedded products, and Build.swift for dependency ordering.",
+            "4. To isolate a single Swift target, try xbb tune --candidates T<id>:batch-<count> with IDs from this graph. All other targets will use the default policy.",
+            "5. Repeat xbb tune with the same candidate list and probe. Check both medians, verification failures, variation and the cost of the default path before recommending a change.",
+            "",
+        ]
+        return lines.joined(separator: "\n")
+    }
+}
+
+extension TuningReport {
+    func compare(to newer: Self) throws -> String {
+        guard state == .finished, newer.state == .finished else {
+            throw BuildError("Cannot compare unfinished runs")
+        }
+        guard inputID == newer.inputID, targets == newer.targets, probeIndex == newer.probeIndex else {
+            throw BuildError("Source inputs, target graph or edit probe differ. Repeat on the same project revision.")
+        }
+        guard sdk == newer.sdk, sdkVersions == newer.sdkVersions, cores == newer.cores,
+            architecture == newer.architecture, toolchain == newer.toolchain
+        else {
+            throw BuildError("Different SDK, architecture, processor count or Swift toolchain.")
+        }
+        var lines = [
+            "\(runID.uuidString) → \(newer.runID.uuidString)",
+            "XBB binary " + (xbbID == newer.xbbID ? "unchanged" : "changed"),
+            "Median time changes in matching schedules (negative is faster)",
+        ]
+        for before in results {
+            guard let after = newer.results.first(where: { $0.schedule == before.schedule }),
+                let a = before.cleanMs, let b = before.incrementalMs, let c = after.cleanMs, let d = after.incrementalMs
+            else {
+                lines.append("\(before.schedule.label) has no verified pair")
+                continue
+            }
+            lines.append(
+                before.schedule.label
+                    + String(format: "  clean %+.2f%%  incremental %+.2f%%", 100 * (c / a - 1), 100 * (d / b - 1)))
+        }
+        if min(rounds, newer.rounds) < 3 { lines.append("Diagnostic comparison only") }
+        return lines.joined(separator: "\n")
+    }
+}

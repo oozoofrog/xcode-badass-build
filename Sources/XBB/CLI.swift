@@ -1,0 +1,178 @@
+import Foundation
+
+struct BuildError: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String) { description = message }
+}
+
+enum SDK: String {
+    case macosx, iphonesimulator, watchsimulator, appletvsimulator, xrsimulator
+
+    var platform: (deployment: String, os: String) {
+        switch self {
+        case .macosx: ("MACOSX_DEPLOYMENT_TARGET", "macosx")
+        case .iphonesimulator: ("IPHONEOS_DEPLOYMENT_TARGET", "ios")
+        case .watchsimulator: ("WATCHOS_DEPLOYMENT_TARGET", "watchos")
+        case .appletvsimulator: ("TVOS_DEPLOYMENT_TARGET", "tvos")
+        case .xrsimulator: ("XROS_DEPLOYMENT_TARGET", "xros")
+        }
+    }
+
+    func triple(_ minimumOS: String) -> String {
+        #if arch(arm64)
+            let arch = "arm64"
+        #else
+            let arch = "x86_64"
+        #endif
+        return "\(arch)-apple-\(platform.os)\(minimumOS)" + (self == .macosx ? "" : "-simulator")
+    }
+}
+
+enum Mode: String, Codable { case auto, whole, incremental }
+
+struct Options {
+    static let usage = """
+        xbb build|inspect|tune|profile|export [--project App.xcodeproj] [--target Name]
+                  [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
+                  [--build-dir DIR] [--state-dir DIR] [--verbose]
+        xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N]
+        xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,T0:batch-6] [--probe Relative/File.swift]
+        xbb export  --to NEW_DIRECTORY
+        xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
+
+        Default target is the only app. Defaults to Debug, macosx and .xbb/<configuration>-<sdk>.
+        Tune measures fresh builds and reversible edits on isolated copies. A short trial
+        (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
+        Only build trusted projects. Export contains timing and anonymized graph data.
+        """
+    enum Command: String { case build, inspect, tune, profile, export, review }
+    let command: Command
+    var project: URL
+    let target: String?
+    let configuration: String
+    var output: URL
+    let sdk: SDK
+    let mode: Mode
+    let jobs: Int
+    let verbose: Bool
+    let stateDirectory: URL
+    let rounds: Int
+    let candidates: [Schedule]?
+    let probe: String?
+    let transfer: URL?
+    let comparison: URL?
+    let useProfile: Bool
+    var schedule = Schedule.baseline
+    var scheduledTarget: String?
+    var trace: BuildTrace?
+
+    init(_ args: [String]) throws {
+        guard let first = args.first, let action = Command(rawValue: first) else { throw BuildError(Self.usage) }
+        command = action
+        var it = args.dropFirst().makeIterator()
+        var flags: [String: String] = [:]
+        var allowed: Set<String> = [
+            "--project", "--target", "--configuration", "--sdk", "--build-dir", "--state-dir", "--verbose",
+        ]
+        switch action {
+        case .build: allowed.formUnion(["--mode", "--jobs", "--no-profile"])
+        case .inspect: allowed.formUnion(["--candidates", "--probe"])
+        case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe"])
+        case .export: allowed.insert("--to")
+        case .review: allowed = ["--report", "--compare"]
+        default: break
+        }
+        while let key = it.next() {
+            guard allowed.contains(key), flags[key] == nil else {
+                throw BuildError("Unknown or repeated option \(key)\n\(Self.usage)")
+            }
+            if key == "--verbose" || key == "--no-profile" {
+                flags[key] = "true"
+                continue
+            }
+            guard let value = it.next(), !value.hasPrefix("--"), !value.isEmpty else {
+                throw BuildError("Missing value for \(key)")
+            }
+            flags[key] = value
+        }
+        guard let runs = Int(flags["--rounds"] ?? "5"), (1...30).contains(runs) else {
+            throw BuildError("Expected 1...30 rounds")
+        }
+        rounds = runs
+        probe = flags["--probe"]
+        candidates = try flags["--candidates"].map { text in
+            let items = try text.split(separator: ",", omittingEmptySubsequences: false).map {
+                try Schedule.parse(String($0))
+            }
+            guard items.count <= 10, Set(items).count == items.count, !items.contains(.baseline) else {
+                throw BuildError("Choose up to ten distinct candidates. The baseline is always included.")
+            }
+            return items
+        }
+        comparison = flags["--compare"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+        transfer = (flags["--report"] ?? flags["--to"]).map { URL(fileURLWithPath: $0).standardizedFileURL }
+        if (action == .review || action == .export) && transfer == nil { throw BuildError(Self.usage) }
+        stateDirectory =
+            flags["--state-dir"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/XBB")
+        useProfile =
+            action == .build && flags["--no-profile"] == nil && flags["--mode"] == nil && flags["--jobs"] == nil
+        guard let platform = SDK(rawValue: flags["--sdk"] ?? "macosx"),
+            let method = Mode(rawValue: flags["--mode"] ?? "auto"),
+            let count = Int(flags["--jobs"] ?? String(ProcessInfo.processInfo.activeProcessorCount)),
+            (1...1024).contains(count)
+        else { throw BuildError(Self.usage) }
+        sdk = platform
+        mode = method
+        jobs = count
+        verbose = flags["--verbose"] != nil
+        target = flags["--target"]
+        configuration = try component(flags["--configuration"] ?? "Debug")
+        if action == .review {
+            project = URL(fileURLWithPath: "/unused.xcodeproj")
+        } else if let path = flags["--project"] {
+            project = URL(fileURLWithPath: path).standardizedFileURL
+        } else {
+            let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let candidates = try FileManager.default.contentsOfDirectory(at: cwd, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "xcodeproj" }
+            guard candidates.count == 1 else { throw BuildError("Select one .xcodeproj with --project") }
+            project = candidates[0]
+        }
+        guard project.pathExtension == "xcodeproj" else { throw BuildError("Expected an .xcodeproj directory") }
+        output =
+            flags["--build-dir"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+            ?? project.deletingLastPathComponent().appendingPathComponent(".xbb/\(configuration)-\(platform.rawValue)")
+    }
+}
+
+func component(_ value: String) throws -> String {
+    guard !["", ".", ".."].contains(value), !value.contains("/"), !value.contains("\0")
+    else { throw BuildError("Invalid path component: \(value)") }
+    return value
+}
+
+@main
+enum CLI {
+    static func main() async {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args.contains("--help") || args.contains("-h") {
+            print(Options.usage)
+            return
+        }
+        do {
+            let start = ContinuousClock.now
+            let options = try Options(args)
+            if options.command != .build {
+                try await Tuner.run(options)
+                return
+            }
+
+            let product = try await build(options)
+            print("\(product.path) (\(start.duration(to: .now)))")
+        } catch {
+            FileHandle.standardError.write(Data("xbb: \(error)\n".utf8))
+            exit(1)
+        }
+    }
+}

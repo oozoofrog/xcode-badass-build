@@ -1,0 +1,248 @@
+import Foundation
+
+struct ActiveProfile: Codable {
+    let schema: Int
+    let signature: String
+    let runID: UUID
+    let selected: Schedule
+    let evidenceDigest: String
+    init(_ report: TuningReport) throws {
+        schema = report.schema
+        signature = report.signature
+        runID = report.runID
+        selected = report.selected
+        evidenceDigest = try digest([String(schema), signature, runID.uuidString, selected.label])
+    }
+    func matches(_ graph: TuningGraph) throws -> Bool {
+        guard schema == TuningReport.schemaVersion, signature == graph.signature, selected.supports(graph.summary),
+            try Schedule.parse(selected.label) == selected
+        else { return false }
+        return try digest([String(schema), signature, runID.uuidString, selected.label]) == evidenceDigest
+    }
+}
+
+enum Tuner {
+    private static func storage(_ options: Options, target: String) throws -> URL {
+        let key = try digest([
+            options.project.resolvingSymlinksInPath().path, target, options.configuration,
+            options.sdk.rawValue,
+        ])
+        return options.stateDirectory.appendingPathComponent(key)
+    }
+
+    static func active(_ options: Options, graph: TuningGraph) throws -> Schedule {
+        let store = try storage(options, target: graph.targets.last!.name)
+        let file = store.appendingPathComponent("active.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return .baseline }
+        do {
+            let report = try JSONDecoder().decode(ActiveProfile.self, from: Data(contentsOf: file))
+            guard try report.matches(graph) else {
+                print("[profile] stale, using baseline")
+                return .baseline
+            }
+            print("[profile] " + report.selected.label)
+            return report.selected
+        } catch {
+            print("[profile] unreadable or invalid, using baseline")
+            return .baseline
+        }
+    }
+
+    static func run(_ options: Options) async throws {
+        let files = FileManager.default
+        if options.command == .review, let path = options.transfer {
+            func read(_ path: URL) throws -> TuningReport {
+                var folder: ObjCBool = false
+                guard files.fileExists(atPath: path.path, isDirectory: &folder) else {
+                    throw BuildError("Report not found")
+                }
+                return try TuningReport.read(folder.boolValue ? path.appendingPathComponent("report.json") : path)
+            }
+            let report = try read(path)
+            if let other = options.comparison {
+                print(try report.compare(to: read(other)))
+            } else {
+                print(report.review)
+            }
+            return
+        }
+        let scratch = options.stateDirectory.appendingPathComponent("inspect-" + UUID().uuidString)
+        defer { try? files.removeItem(at: scratch) }
+        // Explicitly naming the target keeps old reports exportable even if sources have since moved.
+        var prepared: TuningGraph?
+        if options.command != .export || options.target == nil {
+            prepared = try TuningGraph(options, scratch: scratch)
+        }
+        guard let target = prepared?.targets.last?.name ?? options.target else {
+            throw BuildError("Missing application")
+        }
+        let store = try storage(options, target: target)
+        let last = store.appendingPathComponent("latest.json")
+        if options.command == .export, let destination = options.transfer {
+            let report = try TuningReport.read(last)
+            guard !files.fileExists(atPath: destination.path) else { throw BuildError("Choose a new export directory") }
+            try files.createDirectory(at: destination, withIntermediateDirectories: false)
+            try report.save(destination.appendingPathComponent("report.json"))
+            try Data(report.review.utf8).write(to: destination.appendingPathComponent("review.md"), options: .atomic)
+            print("Exported \(destination.path)")
+            return
+        }
+        guard let graph = prepared else { throw BuildError("No project graph") }
+        if options.command == .profile {
+            let chosen = try active(options, graph: graph)
+            print("Current build schedule = \(chosen.label)")
+            if files.fileExists(atPath: last.path) {
+                print("Last tuning run\n" + (try TuningReport.read(last)).summary)
+            }
+            return
+        }
+        if options.command == .inspect {
+            for (target, summary) in zip(graph.targets, graph.summary) {
+                print(
+                    "T\(summary.id) \(target.name) [\(summary.sdk)] \(summary.kind) • \(summary.swiftFiles) Swift files • \(summary.resources) resources • depends on \(summary.dependencies)"
+                )
+                for (index, file) in target.sources.filter({ $0.pathExtension == "swift" }).enumerated()
+                where options.verbose {
+                    print("  S\(index) " + ((try? graph.relative(file)) ?? file.lastPathComponent))
+                }
+            }
+            if let (id, file) = try? graph.probe(options.probe) {
+                print("Probe S\(id) " + (try graph.relative(file)))
+            } else {
+                print("No eligible root-only Swift probe")
+            }
+            print(
+                "Candidates "
+                    + (options.candidates ?? graph.candidates(jobs: options.jobs)).map(\.label).joined(separator: ", "))
+            print("Active schedule = " + (try active(options, graph: graph)).label)
+            return
+        }
+        guard options.command == .tune, options.configuration == "Debug" else {
+            throw BuildError("Tuning supports Debug builds")
+        }
+        let input = graph.root.resolvingSymlinksInPath().pathComponents
+        guard !store.resolvingSymlinksInPath().pathComponents.starts(with: input) else {
+            throw BuildError("Use --state-dir outside the project for tuning")
+        }
+        try mkdir(store)
+        try await withWorkspace(store) { _ in
+            try await experiment(options, graph: graph, store: store)
+        }
+    }
+
+    private static func experiment(_ options: Options, graph: TuningGraph, store: URL) async throws {
+        let scratch = options.stateDirectory.appendingPathComponent("t-" + UUID().uuidString.prefix(12))
+        try FileManager.default.createDirectory(
+            at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let last = store.appendingPathComponent("latest.json")
+        let schedules = [Schedule.baseline] + (options.candidates ?? graph.candidates(jobs: options.jobs))
+        for candidate in schedules where !candidate.supports(graph.summary) {
+            throw BuildError("Invalid Swift target in \(candidate.label). Run xbb inspect for this project.")
+        }
+        let version = try graph.runner.execute(
+            graph.tools.bin.appendingPathComponent("swiftc").path, ["-version"], capture: true)
+        let numbers = version.split(separator: " ").first {
+            $0.first?.isNumber == true && $0.allSatisfy { $0.isNumber || $0 == "." }
+        }
+        var report = TuningReport(
+            schema: TuningReport.schemaVersion, xbbID: try executableID(),
+            inputID: try graph.inputDigest(), signature: graph.signature, sdk: options.sdk.rawValue,
+            sdkVersions: graph.versions, toolchain: numbers.map(String.init) ?? "unknown", cores: options.jobs,
+            architecture: options.sdk.triple("").components(separatedBy: "-")[0], targets: graph.summary,
+            probeIndex: -1,
+            rounds: options.rounds, candidates: schedules)
+        func checkpoint() throws {
+            var current = report
+            try current.evaluate()
+            try current.save(last)
+        }
+        try checkpoint()
+        do {
+            let (id, probe) = try graph.probe(options.probe)
+            report.probeIndex = id
+            let workspace = try TrialWorkspace(
+                project: options.project, directory: scratch.appendingPathComponent("input"),
+                source: probe, requiresGit: graph.requiresGit)
+            var trial = options
+            trial.project = workspace.project
+            let copy = try TuningGraph(trial, scratch: scratch.appendingPathComponent("inspect"))
+            try graph.validateCopy(copy, inputID: report.inputID)
+            report.state = .running
+            try checkpoint()
+            var verifier = TrialVerifier()
+            var excluded = Set<Schedule>()
+            for round in 0...options.rounds {
+                let offset = round % schedules.count
+                let order = Array(schedules[offset...] + schedules[..<offset])
+                for schedule in order where !excluded.contains(schedule) {
+                    try Task.checkCancellation()
+                    trial.schedule = schedule
+                    trial.output = scratch.appendingPathComponent("products-\(round)-\(schedule.label)")
+                    defer { try? FileManager.default.removeItem(at: trial.output) }
+                    for step in TrialStep.allCases {
+                        try workspace.setEdited(step == .edit)
+                        let trace = BuildTrace(copy.targets.map(\.name))
+                        trial.trace = trace
+                        let started = trace.start
+                        var elapsed: Double?
+                        var marker: Bool?
+                        var failure: TrialFailure?
+                        do {
+                            let app = try await build(trial)
+                            elapsed = milliseconds(started.duration(to: .now))
+                            marker = try verifier.check(
+                                app, graph: copy, marker: workspace.marker, edited: step == .edit)
+                        } catch {
+                            elapsed = elapsed ?? milliseconds(started.duration(to: .now))
+                            failure = (error as? TrialFailure) ?? .buildFailed
+                            print("Trial error: \(error)")
+                        }
+                        let (events, compiles) = trace.snapshot()
+                        if failure == nil && compiles.map(\.target) != Array(graph.targets.indices) {
+                            failure = .incompleteTrace
+                        }
+                        let sample = TrialSample(
+                            round: round, schedule: schedule, step: step, wallMs: elapsed!, tools: events,
+                            compilation: compiles, markerPresent: marker, failure: failure)
+                        report.samples.append(sample)
+                        print(
+                            "[tune] round \(round) \(schedule.label) \(step.rawValue) \(Int(sample.wallMs))ms \(failure?.rawValue ?? "verified")"
+                        )
+                        if failure != nil {
+                            excluded.insert(schedule)
+                            break
+                        }
+                    }
+                    try checkpoint()
+                    if excluded.contains(.baseline) { break }
+                }
+                if excluded.contains(.baseline) { break }
+            }
+            try workspace.setEdited(false)
+            let actual = try TuningGraph(options, scratch: scratch.appendingPathComponent("inspect"))
+            guard actual.signature == report.signature, try actual.inputDigest() == report.inputID else {
+                throw TrialFailure.changedInputs
+            }
+        } catch {
+            report.state = (error as? TrialFailure) == .changedInputs ? .changedInputs : .workspaceFailed
+            try checkpoint()
+            throw error
+        }
+        report.state = .finished
+        try report.evaluate()
+        try report.save(store.appendingPathComponent("latest.json"))
+        print(report.summary)
+        guard report.results.first?.cleanMs != nil, report.results.dropFirst().contains(where: { $0.cleanMs != nil })
+        else {
+            throw BuildError("No verified comparison. Export the latest report for failure evidence.")
+        }
+        guard report.rounds >= 3 else {
+            print("Diagnostic only. The active profile was not changed.")
+            return
+        }
+        let active = try ActiveProfile(report)
+        try JSONEncoder().encode(active).write(to: store.appendingPathComponent("active.json"), options: .atomic)
+        print("Applied \(report.selected.label) to future builds. Pass --no-profile to bypass.")
+    }
+}

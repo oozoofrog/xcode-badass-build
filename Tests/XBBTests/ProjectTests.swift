@@ -1,0 +1,261 @@
+import Foundation
+import XCTest
+
+@testable import XBB
+
+final class ProjectTests: XCTestCase {
+    func testLoadsClassicPhasesSettingsAndLocalLibraries() throws {
+        try fixture { project, root in
+            let targets = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")
+            XCTAssertEqual(targets.map(\.name), ["Core", "Example App"])
+            XCTAssertEqual(targets.map(\.isApp), [false, true])
+            XCTAssertEqual(targets[0].sources.map(\.path), [root.appending(path: "Core.c").path])
+
+            let app = try XCTUnwrap(targets.last)
+            XCTAssertEqual(app.dependencies, ["Core"])
+            XCTAssertEqual(app.frameworks, ["AppKit"])
+            XCTAssertEqual(app.sources.map(\.path), [root.appending(path: "Files/Main.swift").path])
+            XCTAssertEqual(
+                app.resources.map(\.path),
+                [
+                    root.appending(path: "Files/Media.xcassets").path,
+                    root.appending(path: "Files/en.lproj/Localizable.strings").path,
+                ])
+            XCTAssertEqual(app.settings["PRODUCT_NAME"], "Example App")
+            XCTAssertEqual(app.settings["APP_PATH"], root.appending(path: "Example App.app").path)
+            XCTAssertEqual(app.settings["OTHER_SWIFT_FLAGS"], "-D BASE -D MAC '-DSPACE=two words' -D APP")
+            XCTAssertEqual(app.settings["SDKROOT"], "macosx")
+        }
+    }
+
+    func testDiscoversSynchronizedSourcesAndResourcesAndRespectsExceptions() throws {
+        try fixture(appFields: "fileSystemSynchronizedGroups = (sync);") { project, root in
+            let files = [
+                "Synced/Info.plist",
+                "Synced/Ignore.swift",
+                "Synced/Excluded/Half.swift",
+                "Synced/Nested/Extra.swift",
+                "Synced/Assets.xcassets/Images.imageset/Contents.json",
+                "Synced/en.lproj/Start.storyboard",
+                "Synced/Raw/SwiftAsData.swift",
+                "Synced/Properties.entitlements",
+            ]
+            for path in files {
+                let file = root.appending(path: path)
+                try FileManager.default.createDirectory(
+                    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data().write(to: file)
+            }
+            let app = try XCTUnwrap(
+                Project.load(project, target: "Example App", configuration: "Debug", sdk: "macosx").last)
+            XCTAssertEqual(app.sources.map(\.lastPathComponent), ["Main.swift", "Extra.swift"])
+            XCTAssertEqual(
+                app.resources.map(\.lastPathComponent),
+                [
+                    "Media.xcassets", "Localizable.strings", "Assets.xcassets", "Raw", "Start.storyboard",
+                ])
+            XCTAssertEqual(
+                app.resources.first(where: { $0.lastPathComponent == "Raw" })?.path,
+                root.appending(path: "Synced/Raw").path)
+        }
+    }
+
+    func testReportsUnsupportedScriptAndFilteredBuildFile() throws {
+        try fixture(appPhases: "sources, resources, frameworks, script") { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
+                error in
+                guard case ProjectError.unsupported(let detail) = error else {
+                    return XCTFail("Unexpected error \(error)")
+                }
+                XCTAssertTrue(detail.contains("PBXShellScriptBuildPhase"))
+            }
+        }
+        try fixture(mainBuildFields: "platformFilters = (ios);") { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
+                error in
+                guard case ProjectError.unsupported(let detail) = error else {
+                    return XCTFail("Unexpected error \(error)")
+                }
+                XCTAssertTrue(detail.lowercased().contains("platform"))
+            }
+        }
+    }
+
+    func testReportsAmbiguousApplicationAndMissingConfiguration() throws {
+        try fixture(extraTarget: true) { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
+                error in
+                guard case ProjectError.target = error else { return XCTFail("Unexpected error \(error)") }
+            }
+            XCTAssertEqual(
+                try Project.load(project, target: "Example App", configuration: "Debug", sdk: "macosx").last?.name,
+                "Example App")
+            XCTAssertThrowsError(
+                try Project.load(project, target: "Example App", configuration: "Release", sdk: "macosx")
+            ) { error in
+                guard case ProjectError.configuration = error else { return XCTFail("Unexpected error \(error)") }
+            }
+        }
+    }
+
+    func testDetectsDependencyCycles() throws {
+        try fixture(libraryFields: "dependencies = (appDep);") { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
+                error in
+                guard case ProjectError.invalid(let detail) = error else { return XCTFail("Unexpected error \(error)") }
+                XCTAssertTrue(detail.contains("cycle"))
+            }
+        }
+    }
+
+    func testResolvesSDKRootAndVersionBeforeSettingsExpansion() throws {
+        try fixture { project, _ in
+            let app = try XCTUnwrap(
+                Project.load(
+                    project, target: nil, configuration: "Debug", sdk: "macosx",
+                    sdkRoot: "/Developer/SDKs/MacOSX SDK.sdk", sdkVersion: "26.0"
+                ).last)
+            XCTAssertEqual(app.settings["SDK_HEADER"], "/Developer/SDKs/MacOSX SDK.sdk/usr/include")
+            XCTAssertEqual(app.settings["SDK_BUILD"], "macosx26.0")
+            XCTAssertEqual(app.settings["DEVELOPMENT_LANGUAGE"], "fr")
+        }
+    }
+
+    func testResolvesAndDeduplicatesLocalSwiftPackageProducts() throws {
+        try fixture(
+            appFields: "packageProductDependencies = (declared, linked);",
+            projectFields: "packageReferences = (local, remote);",
+            frameworkFiles: "appKitBuild, libBuild, packageBuild",
+            extraObjects: """
+                local = { isa = XCLocalSwiftPackageReference; relativePath = "Packages/Example Package"; };
+                remote = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://example.com/remote.git"; };
+                declared = { isa = XCSwiftPackageProductDependency; productName = Explicit; package = local; };
+                linked = { isa = XCSwiftPackageProductDependency; productName = Inferred; };
+                packageBuild = { isa = PBXBuildFile; productRef = linked; };
+                """
+        ) { project, root in
+            let app = try XCTUnwrap(Project.load(project, target: nil, configuration: "Debug", sdk: "macosx").last)
+            let directory = root.appending(path: "Packages/Example Package")
+            XCTAssertEqual(
+                app.packages,
+                [
+                    LocalProduct(directory: directory, product: "Explicit"),
+                    LocalProduct(directory: directory, product: "Inferred"),
+                ])
+        }
+    }
+
+    func testRejectsRemoteAndAmbiguousPackageProducts() throws {
+        try fixture(
+            appFields: "packageProductDependencies = (dependency);",
+            projectFields: "packageReferences = (remote);",
+            extraObjects: """
+                remote = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://example.com/remote.git"; };
+                dependency = { isa = XCSwiftPackageProductDependency; productName = External; package = remote; };
+                """
+        ) { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
+                error in
+                guard case ProjectError.unsupported(let detail) = error else {
+                    return XCTFail("Unexpected error \(error)")
+                }
+                XCTAssertTrue(detail.contains("Remote Swift package product External"))
+            }
+        }
+        try fixture(
+            appFields: "packageProductDependencies = (dependency);",
+            projectFields: "packageReferences = (first, second);",
+            extraObjects: """
+                first = { isa = XCLocalSwiftPackageReference; relativePath = Packages/First; };
+                second = { isa = XCLocalSwiftPackageReference; relativePath = Packages/Second; };
+                dependency = { isa = XCSwiftPackageProductDependency; productName = Ambiguous; };
+                """
+        ) { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
+                error in
+                guard case ProjectError.unsupported(let detail) = error else {
+                    return XCTFail("Unexpected error \(error)")
+                }
+                XCTAssertTrue(detail.contains("Ambiguous"))
+            }
+        }
+    }
+
+    private func fixture(
+        appFields: String = "",
+        appPhases: String = "sources, resources, frameworks",
+        mainBuildFields: String = "",
+        extraTarget: Bool = false,
+        libraryFields: String = "",
+        projectFields: String = "",
+        frameworkFiles: String = "appKitBuild, libBuild",
+        extraObjects: String = "",
+        run: (URL, URL) throws -> Void
+    ) throws {
+        let root = FileManager.default.temporaryDirectory.appending(
+            path: "XBB Project \(UUID())", directoryHint: .isDirectory)
+        let project = root.appending(path: "Sample.xcodeproj", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let pbx = """
+            // !$*UTF8*$!
+            {
+                archiveVersion = 1;
+                objectVersion = 77;
+                objects = {
+                    project = { isa = PBXProject; mainGroup = root; targets = (app, lib\(extraTarget ? ", other" : "")); buildConfigurationList = projectList; developmentRegion = fr; \(projectFields) };
+                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (files, core, appProduct, libProduct, appKit, sync); };
+                    files = { isa = PBXGroup; name = VirtualName; path = Files; sourceTree = "<group>"; children = (main, catalog, localizations); };
+                    main = { isa = PBXFileReference; sourceTree = "<group>"; path = Main.swift; };
+                    catalog = { isa = PBXFileReference; sourceTree = "<group>"; path = Media.xcassets; };
+                    localizations = { isa = PBXVariantGroup; name = Localizable.strings; sourceTree = "<group>"; children = (english); };
+                    english = { isa = PBXFileReference; sourceTree = "<group>"; path = en.lproj/Localizable.strings; };
+                    core = { isa = PBXFileReference; sourceTree = SOURCE_ROOT; path = Core.c; };
+                    appKit = { isa = PBXFileReference; sourceTree = SDKROOT; path = System/Library/Frameworks/AppKit.framework; };
+                    appProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = "Example App.app"; };
+                    libProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = libCore.a; };
+                    sync = { isa = PBXFileSystemSynchronizedRootGroup; sourceTree = "<group>"; path = Synced; exceptions = (syncExceptions); explicitFolders = (Raw); };
+                    syncExceptions = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; membershipExceptions = (Ignore.swift, Excluded); };
+                    app = { isa = PBXNativeTarget; name = "Example App"; productType = "com.apple.product-type.application"; productReference = appProduct; buildConfigurationList = appList; buildPhases = (\(appPhases)); \(appFields) };
+                    lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static"; productReference = libProduct; buildConfigurationList = libList; buildPhases = (libSources); \(libraryFields) };
+                    other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.application"; buildConfigurationList = appList; buildPhases = (); };
+                    sources = { isa = PBXSourcesBuildPhase; files = (mainBuild); };
+                    resources = { isa = PBXResourcesBuildPhase; files = (catalogBuild, localizationBuild); };
+                    frameworks = { isa = PBXFrameworksBuildPhase; files = (\(frameworkFiles)); };
+                    script = { isa = PBXShellScriptBuildPhase; files = (); shellScript = "exit 0"; };
+                    libSources = { isa = PBXSourcesBuildPhase; files = (coreBuild); };
+                    appDep = { isa = PBXTargetDependency; target = app; };
+                    mainBuild = { isa = PBXBuildFile; fileRef = main; \(mainBuildFields) };
+                    catalogBuild = { isa = PBXBuildFile; fileRef = catalog; };
+                    localizationBuild = { isa = PBXBuildFile; fileRef = localizations; };
+                    appKitBuild = { isa = PBXBuildFile; fileRef = appKit; };
+                    libBuild = { isa = PBXBuildFile; fileRef = libProduct; };
+                    coreBuild = { isa = PBXBuildFile; fileRef = core; };
+                    projectList = { isa = XCConfigurationList; buildConfigurations = (projectDebug); };
+                    appList = { isa = XCConfigurationList; buildConfigurations = (appDebug); };
+                    libList = { isa = XCConfigurationList; buildConfigurations = (libDebug); };
+                    projectDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                        PRODUCT_NAME = "$(TARGET_NAME)";
+                        SDKROOT = iphoneos;
+                        OTHER_SWIFT_FLAGS = "-D BASE";
+                        "OTHER_SWIFT_FLAGS[sdk=macosx*]" = "$(inherited) -D MAC";
+                        "OTHER_SWIFT_FLAGS[sdk=iphoneos*]" = "$(inherited) -D DEVICE";
+                    }; };
+                    appDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                        INFOPLIST_FILE = "$(SRCROOT)/Synced/Info.plist";
+                        APP_PATH = "${PROJECT_DIR}/$(PRODUCT_NAME).app";
+                        SDK_HEADER = "$(SDKROOT)/usr/include";
+                        SDK_BUILD = "$(SDK_NAME)";
+                        OTHER_SWIFT_FLAGS = ("$(inherited)", "-DSPACE=two words", "-D", APP);
+                    }; };
+                    libDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {}; };
+                    \(extraObjects)
+                };
+                rootObject = project;
+            }
+            """
+        try pbx.write(to: project.appending(path: "project.pbxproj"), atomically: true, encoding: .utf8)
+        try run(project, root)
+    }
+}

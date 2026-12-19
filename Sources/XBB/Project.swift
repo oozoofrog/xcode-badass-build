@@ -1,0 +1,865 @@
+import Foundation
+
+struct BuildTarget: Sendable {
+    let name: String
+    let settings: [String: String]
+    let sources: [URL]
+    let resources: [URL]
+    let frameworks: [String]
+    let dependencies: [String]
+    let packages: [LocalProduct]
+    let isApp: Bool
+}
+
+struct LocalProduct: Hashable, Sendable {
+    let directory: URL
+    let product: String
+}
+
+enum ProjectError: LocalizedError, CustomStringConvertible {
+    case invalid(String)
+    case unsupported(String)
+    case target(String)
+    case configuration(String)
+
+    var errorDescription: String? { description }
+
+    var description: String {
+        switch self {
+        case .invalid(let detail): "Invalid Xcode project: \(detail)"
+        case .unsupported(let detail): "Unsupported Xcode project feature: \(detail)"
+        case .target(let detail): "Xcode target selection failed: \(detail)"
+        case .configuration(let detail): "Xcode configuration selection failed: \(detail)"
+        }
+    }
+}
+
+struct Project {
+    private let file: URL
+    private let root: URL
+    private let project: PBXObject
+    private let objects: [String: PBXObject]
+    private let parents: [String: [String]]
+    private let targets: [PBXObject]
+
+    static func load(
+        _ url: URL,
+        target: String?,
+        configuration: String,
+        sdk: String,
+        sdkRoot: String? = nil,
+        sdkVersion: String? = nil
+    ) throws -> [BuildTarget] {
+        try Project(url).buildTargets(
+            named: target, configuration: configuration, sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
+        )
+    }
+
+    private init(_ url: URL) throws {
+        guard url.isFileURL, url.pathExtension == "xcodeproj" else {
+            throw ProjectError.invalid("Expected a file URL for an .xcodeproj directory, got \(url)")
+        }
+
+        let file = url.standardizedFileURL
+        let plist: Any
+        do {
+            let data = try Data(contentsOf: file.appending(path: "project.pbxproj"))
+            plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        } catch {
+            throw ProjectError.invalid("Cannot read \(file.path)/project.pbxproj: \(error.localizedDescription)")
+        }
+        guard let top = plist as? [String: Any],
+            let definitions = top["objects"] as? [String: [String: Any]],
+            let rootID = top["rootObject"] as? String,
+            let rootFields = definitions[rootID],
+            rootFields["isa"] as? String == "PBXProject"
+        else {
+            throw ProjectError.invalid("Missing PBXProject or object table")
+        }
+        let objects = Dictionary(
+            uniqueKeysWithValues: definitions.map { id, fields in
+                (id, PBXObject(id: id, fields: fields))
+            })
+        let project = PBXObject(id: rootID, fields: rootFields)
+        let sourceRoot = file.deletingLastPathComponent()
+        let projectDirectory = try project.string("projectDirPath") ?? ""
+        guard !projectDirectory.contains("$("), !projectDirectory.contains("${") else {
+            throw ProjectError.unsupported("projectDirPath \(projectDirectory)")
+        }
+        let targets = try project.ids("targets").map { id in
+            guard let target = objects[id] else { throw ProjectError.invalid("Missing target \(id)") }
+            _ = try target.requiredString("name")
+            return target
+        }
+        var parents: [String: [String]] = [:]
+        for object in objects.values where object.isa == "PBXGroup" || object.isa == "PBXVariantGroup" {
+            for child in try object.ids("children") {
+                parents[child, default: []].append(object.id)
+            }
+        }
+        let mainGroup = try project.requiredString("mainGroup")
+        guard objects[mainGroup]?.isa == "PBXGroup" else {
+            throw ProjectError.invalid("Missing main group \(mainGroup)")
+        }
+        self.file = file
+        self.root = Self.absoluteURL(projectDirectory, relativeTo: sourceRoot)
+        self.project = project
+        self.objects = objects
+        self.parents = parents
+        self.targets = targets
+    }
+
+    private func buildTargets(
+        named name: String?,
+        configuration: String,
+        sdk: String,
+        sdkRoot: String?,
+        sdkVersion: String?
+    ) throws -> [BuildTarget] {
+        let applications = targets.filter { $0.isApplication }
+        let candidates = name.map { wanted in targets.filter { $0.name == wanted } } ?? applications
+        guard let target = candidates.first, candidates.count == 1 else {
+            let available = applications.map(\.name).sorted().joined(separator: ", ")
+            let requested = name.map { "\"\($0)\"" } ?? "the application"
+            throw ProjectError.target("Could not select \(requested). Application targets: \(available)")
+        }
+        guard target.isApplication else {
+            throw ProjectError.unsupported("Target \(target.name) has product type \(target.productType)")
+        }
+        let projectConfig = try config(for: project, named: configuration)
+        let allTargetIDs = Set(targets.map(\.id))
+        var productOwners: [String: String] = [:]
+        for target in targets {
+            if let product = try target.string("productReference") {
+                guard productOwners.updateValue(target.id, forKey: product) == nil else {
+                    throw ProjectError.invalid("Multiple targets own product \(product)")
+                }
+            }
+        }
+
+        var active: Set<String> = []
+        var complete: Set<String> = []
+        var usedNames: Set<String> = []
+        var result: [BuildTarget] = []
+        func visit(_ id: String) throws {
+            if complete.contains(id) { return }
+            guard allTargetIDs.contains(id) else {
+                throw ProjectError.unsupported("External target dependency \(id)")
+            }
+            let current = try object(id)
+            guard active.insert(id).inserted else {
+                throw ProjectError.invalid("Target dependency cycle at \(current.name)")
+            }
+            guard current.isApplication || current.isStaticLibrary, current.isa == "PBXNativeTarget" else {
+                throw ProjectError.unsupported("Target \(current.name) has product type \(current.productType)")
+            }
+            guard id == target.id || current.isStaticLibrary else {
+                throw ProjectError.unsupported("Non-static target dependency \(current.name)")
+            }
+            guard usedNames.insert(current.name).inserted else {
+                throw ProjectError.target("Multiple selected targets are named \(current.name)")
+            }
+            try current.rejectPlatformFilters()
+            if try !current.ids("buildRules").isEmpty {
+                throw ProjectError.unsupported("Custom build rules in \(current.name)")
+            }
+
+            let targetConfig = try config(for: current, named: configuration)
+            let settings = try buildSettings(
+                projectConfig, targetConfig, target: current, configuration: configuration,
+                sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
+            )
+            let inputs = try buildInputs(current, settings: settings, productOwners: productOwners)
+            var explicit: [String] = []
+            var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
+            for id in try current.ids("dependencies") {
+                let dependency = try object(id, kind: "PBXTargetDependency")
+                try dependency.rejectPlatformFilters()
+                if let product = try dependency.string("productRef") {
+                    products.append(product)
+                } else {
+                    explicit.append(try dependencyID(dependency))
+                }
+            }
+            let dependencies = unique(explicit + inputs.linkedTargets, by: { $0 })
+            let packages = try unique(
+                unique(products, by: { $0 }).map { try localProduct($0, settings: settings) }, by: { $0 })
+            for dependency in dependencies { try visit(dependency) }
+            result.append(
+                BuildTarget(
+                    name: current.name,
+                    settings: settings,
+                    sources: unique(inputs.sources, by: \.path),
+                    resources: unique(inputs.resources, by: \.path),
+                    frameworks: unique(inputs.frameworks, by: { $0 }),
+                    dependencies: try dependencies.map { try object($0).name },
+                    packages: packages,
+                    isApp: current.isApplication
+                ))
+            active.remove(id)
+            complete.insert(id)
+        }
+        try visit(target.id)
+        return result
+    }
+
+    private func config(for owner: PBXObject, named name: String) throws -> PBXObject {
+        let list = try object(owner.requiredString("buildConfigurationList"), kind: "XCConfigurationList")
+        let matches = try list.ids("buildConfigurations")
+            .map { try object($0, kind: "XCBuildConfiguration") }
+            .filter { $0.name == name }
+        guard let config = matches.first, matches.count == 1 else {
+            throw ProjectError.configuration(
+                "Expected one \(name) configuration in \(owner.isa == "PBXProject" ? file.lastPathComponent : owner.name)"
+            )
+        }
+        return config
+    }
+
+    private func buildSettings(
+        _ projectConfig: PBXObject,
+        _ targetConfig: PBXObject,
+        target: PBXObject,
+        configuration: String,
+        sdk: String,
+        sdkRoot: String?,
+        sdkVersion: String?
+    ) throws -> [String: String] {
+        var resolver = BuildSettings(root: root, file: file, target: target, configuration: configuration, sdk: sdk)
+        resolver.assign(.scalar(try project.string("developmentRegion") ?? "en"), to: "DEVELOPMENT_LANGUAGE")
+        for config in [projectConfig, targetConfig] {
+            try resolver.apply(baseSettings(for: config), sdk: sdk)
+            try resolver.apply(config.dictionary("buildSettings"), sdk: sdk)
+        }
+        resolver.assign(.scalar(sdkRoot ?? sdk), to: "SDKROOT")
+        if let sdkVersion {
+            resolver.assign(.scalar(sdkVersion), to: "SDK_VERSION")
+            resolver.assign(.scalar(sdk + sdkVersion), to: "SDK_NAME")
+        }
+        let settings = try resolver.resolve()
+        if let platforms = settings["SUPPORTED_PLATFORMS"], !platforms.isEmpty,
+            !platforms.split(whereSeparator: \.isWhitespace).contains(Substring(sdk))
+        {
+            throw ProjectError.unsupported("SDK \(sdk) is outside \(target.name)'s SUPPORTED_PLATFORMS (\(platforms))")
+        }
+        for key in ["EXCLUDED_SOURCE_FILE_NAMES", "INCLUDED_SOURCE_FILE_NAMES"] {
+            if let pattern = settings[key], !pattern.isEmpty {
+                throw ProjectError.unsupported("\(key) in \(target.name)")
+            }
+        }
+        return settings
+    }
+
+    private func baseSettings(for config: PBXObject) throws -> [XCConfig.Setting] {
+        let projectPath = file.appending(path: "project.pbxproj").path
+        if config.hasContent("baseConfigurationReferenceAnchor")
+            || config.hasContent("baseConfigurationReferenceRelativePath")
+        {
+            let path = try config.string("baseConfigurationReferenceRelativePath") ?? config.id
+            throw ProjectError.unsupported("\(projectPath): anchored xcconfig reference \(path)")
+        }
+        guard let id = try config.string("baseConfigurationReference"), !id.isEmpty else { return [] }
+        let url: URL
+        do {
+            let ref = try object(id, kind: "PBXFileReference")
+            let roots = ["SRCROOT": root.path, "SOURCE_ROOT": root.path, "PROJECT_DIR": root.path]
+            url = try fileURL(ref, settings: roots)
+        } catch let error as ProjectError {
+            switch error {
+            case .unsupported(let detail):
+                throw ProjectError.unsupported("\(projectPath): xcconfig reference \(id): \(detail)")
+            default:
+                throw ProjectError.invalid("\(projectPath): xcconfig reference \(id): \(error)")
+            }
+        }
+        return try XCConfig.load(url)
+    }
+
+    private func localProduct(_ id: String, settings: [String: String]) throws -> LocalProduct {
+        let dependency = try object(id, kind: "XCSwiftPackageProductDependency")
+        try dependency.rejectPlatformFilters()
+        let product = try dependency.requiredString("productName")
+        let reference: PBXObject
+        if let package = try dependency.string("package") {
+            reference = try object(package)
+        } else {
+            let localReferences = try project.ids("packageReferences")
+                .map { try object($0) }
+                .filter { $0.isa == "XCLocalSwiftPackageReference" }
+            guard let only = localReferences.first, localReferences.count == 1 else {
+                throw ProjectError.unsupported("Cannot select one local Swift package for product \(product)")
+            }
+            reference = only
+        }
+        guard reference.isa == "XCLocalSwiftPackageReference" else {
+            throw ProjectError.unsupported("Remote Swift package product \(product)")
+        }
+        let path = try reference.requiredString("relativePath")
+        let directory = try inputURL(path, relativeTo: root, settings: settings)
+        return LocalProduct(directory: directory, product: product)
+    }
+
+    private func dependencyID(_ dependency: PBXObject) throws -> String {
+        let id = dependency.id
+        let target = try dependency.string("target")
+        if let proxyID = try dependency.string("targetProxy") {
+            let proxy = try object(proxyID, kind: "PBXContainerItemProxy")
+            guard try proxy.requiredString("containerPortal") == project.id else {
+                throw ProjectError.unsupported("Cross-project target dependency \(id)")
+            }
+            let remoteID = try proxy.requiredString("remoteGlobalIDString")
+            guard target == nil || target == remoteID else {
+                throw ProjectError.invalid("Mismatched target and proxy in dependency \(id)")
+            }
+            return remoteID
+        }
+        guard let target else {
+            throw ProjectError.invalid("Dependency \(id) has no target")
+        }
+        return target
+    }
+
+    private func buildInputs(_ target: PBXObject, settings: [String: String], productOwners: [String: String]) throws
+        -> BuildInputs
+    {
+        var result = BuildInputs()
+        var phaseKinds: [String: String] = [:]
+        for phaseID in try target.ids("buildPhases") {
+            let phase = try object(phaseID)
+            try phase.rejectPlatformFilters()
+            if let deploymentOnly = try phase.string("runOnlyForDeploymentPostprocessing"), deploymentOnly != "0" {
+                throw ProjectError.unsupported("Deployment-only build phase \(phase.isa) in \(target.name)")
+            }
+            if let mask = try phase.string("buildActionMask"), mask != "2147483647" {
+                throw ProjectError.unsupported("Custom build action mask on \(phase.isa) in \(target.name)")
+            }
+            phaseKinds[phaseID] = phase.isa
+            let files = try phase.ids("files")
+            switch phase.isa {
+            case "PBXSourcesBuildPhase", "PBXResourcesBuildPhase", "PBXFrameworksBuildPhase":
+                break
+            case "PBXHeadersBuildPhase" where files.isEmpty:
+                continue
+            default:
+                throw ProjectError.unsupported("Build phase \(phase.isa) in \(target.name)")
+            }
+            for buildFileID in files {
+                let buildFile = try object(buildFileID, kind: "PBXBuildFile")
+                try buildFile.rejectPlatformFilters()
+                let attributes = try buildFile.dictionary("settings")
+                let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
+                guard !attributes.keys.contains(where: { perFileSettings.hasContent($0) }) else {
+                    throw ProjectError.unsupported("Per-file build settings on \(buildFileID) in \(target.name)")
+                }
+                if let product = try buildFile.string("productRef") {
+                    guard phase.isa == "PBXFrameworksBuildPhase", !buildFile.hasContent("fileRef") else {
+                        throw ProjectError.unsupported("Swift package build product in \(phase.isa) of \(target.name)")
+                    }
+                    result.linkedProducts.append(product)
+                    continue
+                }
+                let ref = try object(buildFile.requiredString("fileRef"))
+                switch phase.isa {
+                case "PBXSourcesBuildPhase":
+                    guard ref.isa == "PBXFileReference" else {
+                        throw ProjectError.unsupported("Source reference \(ref.isa) in \(target.name)")
+                    }
+                    let url = try fileURL(ref, settings: settings)
+                    if Metal.isSource(url) {
+                        result.resources.append(url)
+                    } else if Self.sourceExtensions.contains(url.pathExtension) {
+                        result.sources.append(url)
+                    } else {
+                        throw ProjectError.unsupported("Source type of \(url.lastPathComponent)")
+                    }
+                case "PBXResourcesBuildPhase":
+                    switch ref.isa {
+                    case "PBXFileReference":
+                        result.resources.append(try fileURL(ref, settings: settings))
+                    case "PBXVariantGroup":
+                        for child in try ref.ids("children") {
+                            result.resources.append(
+                                try fileURL(object(child, kind: "PBXFileReference"), settings: settings))
+                        }
+                    default:
+                        throw ProjectError.unsupported("Resource reference \(ref.isa) in \(target.name)")
+                    }
+                default:
+                    if let owner = productOwners[ref.id] {
+                        let library = try object(owner)
+                        guard library.isStaticLibrary else {
+                            throw ProjectError.unsupported(
+                                "Linked target \(library.name) has product type \(library.productType)")
+                        }
+                        result.linkedTargets.append(owner)
+                    } else {
+                        let path = try ref.requiredString("path")
+                        guard ref.isa == "PBXFileReference",
+                            try ref.string("sourceTree") == "SDKROOT",
+                            path.hasSuffix(".framework")
+                        else {
+                            throw ProjectError.unsupported("Linked artifact \(path) in \(target.name)")
+                        }
+                        result.frameworks.append(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
+                    }
+                }
+            }
+        }
+
+        let groups = try target.ids("fileSystemSynchronizedGroups")
+        for id in groups {
+            let group = try object(id, kind: "PBXFileSystemSynchronizedRootGroup")
+            let groupURL = try fileURL(group, settings: settings)
+            let inferred = try synchronizedInputs(
+                group, at: groupURL, target: target, phaseKinds: phaseKinds, settings: settings
+            )
+            result.sources.append(contentsOf: inferred.sources)
+            result.resources.append(contentsOf: inferred.resources)
+        }
+        return result
+    }
+
+    private func synchronizedInputs(
+        _ group: PBXObject,
+        at folder: URL,
+        target: PBXObject,
+        phaseKinds: [String: String],
+        settings: [String: String]
+    ) throws -> BuildInputs {
+        var excluded: Set<String> = []
+        for id in try group.ids("exceptions") {
+            let exception = try object(id)
+            switch exception.isa {
+            case "PBXFileSystemSynchronizedBuildFileExceptionSet":
+                guard try exception.requiredString("target") == target.id else { continue }
+                let supported = Set(["isa", "target", "membershipExceptions"])
+                if let field = exception.fields.keys.sorted().first(where: {
+                    !supported.contains($0) && exception.hasContent($0)
+                }) {
+                    throw ProjectError.unsupported("Synchronized file exception \(field) in \(target.name)")
+                }
+                excluded.formUnion(try exception.ids("membershipExceptions"))
+            case "PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet":
+                if phaseKinds[try exception.requiredString("buildPhase")] != nil {
+                    throw ProjectError.unsupported("Synchronized build phase membership exceptions in \(target.name)")
+                }
+            default:
+                throw ProjectError.unsupported("Synchronized group exception \(exception.isa)")
+            }
+        }
+        let explicitFolders = Set(try group.ids("explicitFolders"))
+        let explicitTypes = try group.dictionary("explicitFileTypes")
+        let infoPlistPath = try settings["INFOPLIST_FILE"].flatMap { path -> String? in
+            guard !path.isEmpty else { return nil }
+            return try inputURL(path, relativeTo: root, settings: settings).path
+        }
+        let entitlementsPath = try settings["CODE_SIGN_ENTITLEMENTS"].flatMap { path -> String? in
+            guard !path.isEmpty else { return nil }
+            return try inputURL(path, relativeTo: root, settings: settings).path
+        }
+        let fileManager = FileManager.default
+        var result = BuildInputs()
+        func scan(_ directory: URL, prefix: String) throws {
+            let contents: [URL]
+            do {
+                contents = try fileManager.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                ).sorted { $0.lastPathComponent < $1.lastPathComponent }
+            } catch {
+                throw ProjectError.invalid(
+                    "Cannot read synchronized folder \(directory.path): \(error.localizedDescription)")
+            }
+            for entry in contents {
+                let name = entry.lastPathComponent
+                let path = prefix + name
+                let url = directory.appending(
+                    path: name, directoryHint: entry.hasDirectoryPath ? .isDirectory : .notDirectory)
+                guard !excluded.contains(path), url.path != infoPlistPath, url.path != entitlementsPath else {
+                    continue
+                }
+                let fileExtension = url.pathExtension.lowercased()
+                let type = explicitTypes[path] as? String
+                if explicitTypes[path] != nil, type == nil {
+                    throw ProjectError.invalid("Invalid explicit file type for \(path)")
+                }
+                let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if explicitFolders.contains(path) || type == "folder" {
+                    guard values.isDirectory == true else {
+                        throw ProjectError.invalid("Synchronized folder reference \(path) is not a directory")
+                    }
+                    result.resources.append(url)
+                } else if Self.sourceExtensions.contains(url.pathExtension) || Metal.isSource(url) {
+                    if let type, !type.hasPrefix("sourcecode.") {
+                        throw ProjectError.unsupported("Explicit synchronized file type \(type) for \(path)")
+                    }
+                    guard values.isDirectory != true else {
+                        throw ProjectError.unsupported("Source file path \(path) is a directory")
+                    }
+                    if Metal.isSource(url) {
+                        result.resources.append(url)
+                    } else {
+                        result.sources.append(url)
+                    }
+                } else if Self.nonBuildExtensions.contains(fileExtension) {
+                    continue
+                } else if Self.unsupportedSynchronizedExtensions.contains(fileExtension)
+                    || type?.hasPrefix("sourcecode.") == true
+                {
+                    throw ProjectError.unsupported("Synchronized file type of \(path) in \(target.name)")
+                } else if Self.resourcePackages.contains(fileExtension) || values.isDirectory != true {
+                    result.resources.append(url)
+                } else {
+                    guard values.isSymbolicLink != true else {
+                        throw ProjectError.unsupported("Synchronized folder symbolic link \(path)")
+                    }
+                    try scan(url, prefix: path + "/")
+                }
+            }
+        }
+        try scan(folder, prefix: "")
+        return result
+    }
+
+    private func fileURL(_ file: PBXObject, settings: [String: String], active: Set<String> = []) throws -> URL {
+        guard !active.contains(file.id) else {
+            throw ProjectError.invalid("Group hierarchy cycle at \(file.id)")
+        }
+        let tree = try file.string("sourceTree") ?? "<group>"
+        let path = try file.string("path") ?? (file.isa == "PBXFileReference" ? file.requiredString("name") : "")
+        switch tree {
+        case "<group>":
+            let parentIDs = parents[file.id, default: []]
+            guard parentIDs.count <= 1 else {
+                throw ProjectError.invalid("Reference \(file.id) has more than one parent group")
+            }
+            let directory =
+                try parentIDs.first.map {
+                    try fileURL(object($0), settings: settings, active: active.union([file.id]))
+                } ?? root
+            return try inputURL(path, relativeTo: directory, settings: settings)
+        case "SOURCE_ROOT", "SRCROOT", "PROJECT_DIR":
+            return try inputURL(path, relativeTo: root, settings: settings)
+        case "<absolute>":
+            let url = try inputURL(path, relativeTo: root, settings: settings)
+            guard BuildSettings.substitute(path, values: settings).hasPrefix("/") else {
+                throw ProjectError.invalid("Absolute reference path is relative: \(path)")
+            }
+            return url
+        default:
+            throw ProjectError.unsupported("Source tree \(tree) for \(path)")
+        }
+    }
+
+    private func inputURL(_ path: String, relativeTo root: URL, settings: [String: String]) throws -> URL {
+        let expanded = BuildSettings.substitute(path, values: settings)
+        guard !expanded.contains("$("), !expanded.contains("${") else {
+            throw ProjectError.unsupported("Unresolved variable in path \(path)")
+        }
+        return Self.absoluteURL(expanded, relativeTo: root)
+    }
+
+    private static func absoluteURL(_ path: String, relativeTo root: URL) -> URL {
+        if path.isEmpty { return root }
+        if path.hasPrefix("/") { return URL(fileURLWithPath: path).standardizedFileURL }
+        return root.appending(path: path).standardizedFileURL
+    }
+
+    private func object(_ id: String, kind: String? = nil) throws -> PBXObject {
+        guard let object = objects[id], let isa = object.fields["isa"] as? String else {
+            throw ProjectError.invalid("Missing or malformed object \(id)")
+        }
+        if let kind, isa != kind {
+            throw ProjectError.invalid("Expected \(kind) for \(id), found \(isa)")
+        }
+        return object
+    }
+
+    private func unique<Element, Key: Hashable>(_ elements: [Element], by key: (Element) -> Key) -> [Element] {
+        var seen: Set<Key> = []
+        return elements.filter { seen.insert(key($0)).inserted }
+    }
+
+    private static let sourceExtensions: Set<String> = ["swift", "m", "mm", "c", "cc", "cpp", "cxx", "s", "S"]
+    private static let nonBuildExtensions: Set<String> = [
+        "h", "hh", "hpp", "hxx", "pch", "xcconfig", "entitlements", "modulemap",
+    ]
+    private static let resourcePackages: Set<String> = ["xcassets", "icon", "bundle", "mlmodelc"]
+    private static let unsupportedSynchronizedExtensions: Set<String> = [
+        "a", "dylib", "tbd", "framework", "xcframework", "intentdefinition", "xcmappingmodel",
+        "xcdatamodel", "xcdatamodeld", "mlmodel", "mlpackage", "atlas", "scnassets", "xcdoc", "xcodeproj",
+    ]
+}
+
+private struct BuildInputs {
+    var sources: [URL] = []
+    var resources: [URL] = []
+    var frameworks: [String] = []
+    var linkedTargets: [String] = []
+    var linkedProducts: [String] = []
+}
+
+struct PBXObject {
+    let id: String
+    let fields: [String: Any]
+
+    var isa: String { (fields["isa"] as? String) ?? "(missing isa)" }
+    var name: String { (fields["name"] as? String) ?? id }
+    var productType: String { (fields["productType"] as? String) ?? "(none)" }
+    var isApplication: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.application" }
+    var isStaticLibrary: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.library.static" }
+
+    func string(_ key: String) throws -> String? {
+        guard let value = fields[key] else { return nil }
+        if let value = value as? String { return value }
+        if let value = value as? NSNumber { return value.stringValue }
+        throw ProjectError.invalid("Expected a string for \(key) in \(id)")
+    }
+
+    func requiredString(_ key: String) throws -> String {
+        guard let value = try string(key), !value.isEmpty else {
+            throw ProjectError.invalid("Missing \(key) in \(id)")
+        }
+        return value
+    }
+
+    func ids(_ key: String) throws -> [String] {
+        guard let value = fields[key] else { return [] }
+        guard let ids = value as? [String] else {
+            throw ProjectError.invalid("Expected a list for \(key) in \(id)")
+        }
+        return ids
+    }
+
+    func dictionary(_ key: String) throws -> [String: Any] {
+        guard let value = fields[key] else { return [:] }
+        guard let dictionary = value as? [String: Any] else {
+            throw ProjectError.invalid("Expected a dictionary for \(key) in \(id)")
+        }
+        return dictionary
+    }
+
+    func hasContent(_ key: String) -> Bool {
+        guard let field = fields[key] else { return false }
+        if let value = field as? String { return !value.isEmpty }
+        if let value = field as? [Any] { return !value.isEmpty }
+        if let value = field as? [String: Any] { return !value.isEmpty }
+        return true
+    }
+
+    func rejectPlatformFilters() throws {
+        if hasContent("platformFilter") || hasContent("platformFilters") {
+            throw ProjectError.unsupported("Platform filters on \(isa) \(id)")
+        }
+    }
+}
+
+struct BuildSettings {
+    enum Value {
+        case scalar(String)
+        case words([String])
+
+        init(_ raw: Any, key: String) throws {
+            if let string = raw as? String {
+                self = .scalar(string)
+            } else if let words = raw as? [String] {
+                self = .words(words)
+            } else if let number = raw as? NSNumber {
+                self = .scalar(number.stringValue)
+            } else {
+                throw ProjectError.invalid("Invalid build setting value for \(key)")
+            }
+        }
+    }
+
+    private indirect enum Assignment {
+        case value(Value, inherited: Assignment?)
+    }
+
+    private var assignments: [String: Assignment] = [:]
+
+    init(root: URL, file: URL, target: PBXObject, configuration: String, sdk: String) {
+        let defaults = [
+            "PROJECT_DIR": root.path,
+            "PROJECT_FILE_PATH": file.path,
+            "PROJECT_NAME": file.deletingPathExtension().lastPathComponent,
+            "SRCROOT": root.path,
+            "SOURCE_ROOT": root.path,
+            "TARGET_NAME": target.name,
+            "CONFIGURATION": configuration,
+            "PLATFORM_NAME": sdk,
+            "EFFECTIVE_PLATFORM_NAME": sdk == "macosx" ? "" : "-" + sdk,
+            "SDKROOT": sdk,
+            "PRODUCT_NAME": "$(TARGET_NAME)",
+            "PRODUCT_MODULE_NAME": "$(PRODUCT_NAME:c99extidentifier)",
+            "EXECUTABLE_NAME": target.isApplication ? "$(PRODUCT_NAME)" : "lib$(PRODUCT_NAME).a",
+            "FULL_PRODUCT_NAME": target.isApplication ? "$(PRODUCT_NAME).app" : "lib$(PRODUCT_NAME).a",
+            "WRAPPER_EXTENSION": target.isApplication ? "app" : "",
+        ]
+        for (key, value) in defaults {
+            assign(.scalar(value), to: key)
+        }
+    }
+
+    mutating func assign(_ value: Value, to key: String) {
+        assignments[key] = .value(value, inherited: assignments[key])
+    }
+
+    mutating func apply(_ settings: [XCConfig.Setting], sdk: String) throws {
+        for setting in settings {
+            let selector = try Self.selector(setting.key, location: setting.location)
+            if selector.sdk.map({ Self.matches(sdk, glob: $0) }) ?? true {
+                assign(.scalar(setting.value), to: selector.key)
+            }
+        }
+    }
+
+    mutating func apply(_ raw: [String: Any], sdk: String) throws {
+        var matching: [String: [(pattern: String, value: Value)]] = [:]
+        for (key, rawValue) in raw {
+            let value = try Value(rawValue, key: key)
+            let selector = try Self.selector(key)
+            if let pattern = selector.sdk {
+                if Self.matches(sdk, glob: pattern) {
+                    matching[selector.key, default: []].append((pattern, value))
+                }
+            } else {
+                assign(value, to: selector.key)
+            }
+        }
+        for (key, matches) in matching {
+            // Apply broad SDK settings before narrower settings so inherited is available.
+            let sorted = matches.sorted { Self.specificity($0.pattern) < Self.specificity($1.pattern) }
+            var previous: Int?
+            for candidate in sorted {
+                let specificity = Self.specificity(candidate.pattern)
+                guard specificity != previous else {
+                    throw ProjectError.unsupported("Ambiguous SDK conditions for \(key) on \(sdk)")
+                }
+                assign(candidate.value, to: key)
+                previous = specificity
+            }
+        }
+    }
+
+    private static func selector(_ key: String, location: String = "") throws -> (key: String, sdk: String?) {
+        guard let start = key.firstIndex(of: "[") else { return (key, nil) }
+        let condition = key[start...]
+        let prefix = location.isEmpty ? "" : "\(location): "
+        guard condition.hasPrefix("[sdk="), condition.last == "]",
+            !condition.dropFirst().dropLast().contains("["),
+            !condition.dropFirst().dropLast().contains("]")
+        else {
+            throw ProjectError.unsupported("\(prefix)Build setting condition \(key)")
+        }
+        let pattern = String(condition.dropFirst(5).dropLast())
+        guard !pattern.isEmpty else {
+            throw ProjectError.invalid("\(prefix)Empty SDK condition in \(key)")
+        }
+        return (String(key[..<start]), pattern)
+    }
+
+    func resolve() throws -> [String: String] {
+        var resolved: [String: String] = [:]
+        var active: Set<String> = []
+
+        func render(_ assignment: Assignment?) throws -> String {
+            guard case .value(let value, let previous) = assignment else { return "" }
+            func expand(_ expression: String) throws -> String {
+                try Self.replaceVariables(in: expression) { token in
+                    if token == "inherited" { return try render(previous) }
+                    return try Self.expand(token, lookup: resolveKey)
+                }
+            }
+            switch value {
+            case .scalar(let string):
+                return try expand(string).trimmingCharacters(in: .whitespacesAndNewlines)
+            case .words(let words):
+                return try words.compactMap { word in
+                    let expanded = try expand(word)
+                    if word == "$(inherited)" || word == "${inherited}" {
+                        return expanded.isEmpty ? nil : expanded
+                    }
+                    return Self.quoteWord(expanded)
+                }.joined(separator: " ")
+            }
+        }
+
+        func resolveKey(_ key: String) throws -> String? {
+            if let value = resolved[key] { return value }
+            guard let assignment = assignments[key] else { return nil }
+            guard active.insert(key).inserted else {
+                throw ProjectError.invalid("Build setting variable cycle at \(key)")
+            }
+            defer { active.remove(key) }
+            let value = try render(assignment)
+            resolved[key] = value
+            return value
+        }
+
+        for key in assignments.keys.sorted() {
+            _ = try resolveKey(key)
+        }
+        return resolved
+    }
+
+    static func substitute(_ expression: String, values: [String: String]) -> String {
+        replaceVariables(in: expression) { token in expand(token) { values[$0] } }
+    }
+
+    private static func matches(_ value: String, glob: String) -> Bool {
+        let pattern = NSRegularExpression.escapedPattern(for: glob)
+            .replacingOccurrences(of: "\\*", with: ".*")
+            .replacingOccurrences(of: "\\?", with: ".")
+        return value.range(of: "^" + pattern + "$", options: .regularExpression) != nil
+    }
+
+    private static func specificity(_ pattern: String) -> Int {
+        pattern.filter { $0 != "*" && $0 != "?" }.count * 2 + (pattern.contains("*") || pattern.contains("?") ? 0 : 1)
+    }
+
+    private static func quoteWord(_ word: String) -> String {
+        guard !word.isEmpty, !word.contains(where: { $0.isWhitespace || $0 == "'" || $0 == "\"" || $0 == "\\" }) else {
+            return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        return word
+    }
+
+    private static let variablePattern = try! NSRegularExpression(pattern: #"\$\(([^()]+)\)|\$\{([^{}]+)\}"#)
+
+    private static func replaceVariables(in expression: String, lookup: (String) throws -> String?) rethrows -> String {
+        let matches = variablePattern.matches(in: expression, range: NSRange(expression.startIndex..., in: expression))
+        var result = ""
+        var start = expression.startIndex
+        for match in matches {
+            guard let full = Range(match.range, in: expression),
+                let token = Range(match.range(at: 1), in: expression) ?? Range(match.range(at: 2), in: expression)
+            else {
+                continue
+            }
+            result += expression[start..<full.lowerBound]
+            result += try lookup(String(expression[token])) ?? String(expression[full])
+            start = full.upperBound
+        }
+        result += expression[start...]
+        return result
+    }
+
+    private static func expand(_ token: String, lookup: (String) throws -> String?) rethrows -> String? {
+        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard let key = parts.first, var value = try lookup(String(key)) else { return nil }
+        for modifier in parts.dropFirst() {
+            switch modifier {
+            case "lower": value = value.lowercased()
+            case "upper": value = value.uppercased()
+            case "identifier", "c99extidentifier":
+                value = value.replacingOccurrences(of: "[^A-Za-z0-9_]", with: "_", options: .regularExpression)
+                if value.first?.isNumber == true { value = "_" + value }
+            case "rfc1034identifier":
+                value = value.replacingOccurrences(of: "[^A-Za-z0-9-]", with: "-", options: .regularExpression)
+            default: return nil
+            }
+        }
+        return value
+    }
+}

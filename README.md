@@ -1,0 +1,57 @@
+# XBB로 Swift 앱 빌드하기
+
+XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로젝트 파일을 직접 읽고 Swift 컴파일, 링크, 리소스 처리, 앱 조립과 서명을 실행한다. `xcodebuild`는 비교 실험에서만 호출한다. 컴파일러와 SDK, 리소스 도구는 설치된 Xcode에서 가져온다.
+
+검증 대상은 러너스 하트 3.1.0 (105)의 arm64 Debug 시뮬레이터 빌드다. iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [측정 결과와 조건](Benchmarks/README.md)에서 클린 빌드, 소스 변경 후 증분 빌드, 무변경 재빌드를 구분한다.
+
+## 프로젝트별 자동 최적화
+
+[외부 프로젝트 사용법과 에이전트 검토 절차](TUNING.md)에 설치, 측정 조건, 프로필 선택 기준과 결과 공유 방법을 정리했다. `xbb inspect`로 타깃을 확인하고 `xbb tune`으로 후보를 비교한다. 이후 `xbb build`가 검증된 프로필을 자동 적용한다. `xbb export`로 내보낸 자료는 앱 소스 없이 `xbb review`에서 다시 검토할 수 있다. 검토 후 `--candidates T3:batch-6`처럼 특정 타깃만 바꾸는 후보를 지정해 다시 측정할 수 있다.
+
+## 예제 앱 빌드
+
+macOS에서 Xcode를 설치하고 저장소 루트에서 실행한다.
+
+```bash
+swift build -c release
+.build/release/xbb build --project Fixtures/Pocket/Pocket.xcodeproj \
+  --sdk iphonesimulator --build-dir "$HOME/Builds/Pocket"
+```
+
+## 러너스 하트 빌드
+
+러너스 하트 앱 소스는 공개 저장소에 포함하지 않았다. 아래 스크립트는 앱 저장소와 `eyebuild`, 앱이 지정한 SwiftLint가 있는 환경에서 사용한다. 앱의 작업 트리가 깨끗한지 확인한 다음 실행한다.
+
+```bash
+Scripts/build-tool.sh
+Scripts/build-runners-heart.sh "$HOME/develop/apps/RunnersHeart"
+```
+
+두 번째 명령은 앱의 Git 커밋을 출력하고 서명과 커밋 정보를 검사한다. 결과는 앱 저장소에서 `eyebuild dir xbb-runners-heart`로 확인한 폴더의 `Products/RunnersHeart.app`에 있다. 같은 경로로 다시 빌드하면 증분 상태를 사용한다. 완전히 새로운 빌드는 사용한 적 없는 용도 이름으로 시작한다.
+
+```bash
+XBB_USAGE="xbb-clean-$(date +%s)" Scripts/build-runners-heart.sh
+```
+
+다른 환경에서는 `swift build -c release`로 도구를 생성할 수 있다. 직접 실행할 때도 출력은 저장소 밖에 둔다. `--verbose`로 컴파일러와 각 도구에 전달한 인수, 소요 시간, 재사용한 타깃을 확인할 수 있다.
+
+```bash
+.build/release/xbb build \
+  --project "$HOME/develop/apps/RunnersHeart/RunnersHeart.xcodeproj" \
+  --target RunnersHeart --configuration Debug --sdk iphonesimulator \
+  --build-dir "$HOME/Builds/RunnersHeart/Debug" --verbose
+```
+
+## 빌드 순서를 정하는 방법
+
+- [ModernProject.swift](Sources/XBB/ModernProject.swift)가 Xcode 27의 `project.xcproj`를 읽는다. 타깃별 파일 소속과 예외, SDK, 구성별 설정, 위젯과 Watch 앱의 포함 관계를 해석한다.
+- [ModernBuild.swift](Sources/XBB/ModernBuild.swift)가 네 타깃의 컴파일과 리소스 작업을 겹쳐 실행한다. 94개 클립은 한 번 압축해 양쪽 앱에 복사한다. 위젯 서명이 끝나면 해당 앱에 넣는다. SwiftLint와 두 앱의 빌드 출처 기록은 매번 실행한다.
+- [Compiler.swift](Sources/XBB/Compiler.swift)가 기본 설정에서 두 앱에 타깃당 최대 다섯 개의 Swift 배치를 사용한다. 각 앱은 별도의 오브젝트와 Swift 의존성 그래프를 유지한다. 작은 위젯은 모듈 전체를 한 번에 컴파일한다. `--mode incremental`과 `--mode whole`로 전략을 지정할 수 있다.
+- [IntentMetadata.swift](Sources/XBB/IntentMetadata.swift)가 시뮬레이터 권한을 실행 파일에 넣고, 컴파일러가 생성한 상수와 하위 번들의 메타데이터로 App Intents를 처리한다.
+- [Cache.swift](Sources/XBB/Cache.swift)가 입력과 출력 내용, 컴파일러와 SDK 식별 정보로 재사용 여부를 판단한다. 컴파일 도중 실패했거나 출력이 손상됐으면 영향을 받는 타깃을 다시 만든다. 같은 출력 폴더는 잠금으로 보호하고 모든 작업이 성공한 뒤 앱을 교체한다.
+
+## 지원 범위
+
+프로젝트 스크립트와 로컬 패키지 매니페스트를 실행하므로 신뢰하는 소스만 사용한다. Xcode 27 경로는 러너스 하트의 세 스크립트와 앱 및 확장 조합에 맞췄다. 알 수 없는 스크립트는 오류로 처리한다. 기존 `project.pbxproj` 경로에는 macOS와 시뮬레이터 예제, 로컬 Swift 패키지와 정적 라이브러리 테스트가 있다.
+
+실기기용 프로비저닝, 배포 서명, 아카이브, 원격 패키지 해석과 임의의 Xcode 프로젝트 설정 전체는 지원 범위 밖이다. 빌드 비교는 앱 실행이나 운동 기능의 동작을 검증하지 않는다.

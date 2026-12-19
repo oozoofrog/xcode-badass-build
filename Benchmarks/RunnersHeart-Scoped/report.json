@@ -1,0 +1,8785 @@
+{
+  "architecture" : "arm64",
+  "candidates" : [
+    {
+      "baseline" : {
+
+      }
+    },
+    {
+      "targetBatch" : {
+        "count" : 6,
+        "target" : 3
+      }
+    }
+  ],
+  "complete" : true,
+  "cores" : 12,
+  "inputID" : "8a6e4920efe565b7f30bf9839771d73274760cff5798541f1b2c2b43c6eca2ca",
+  "probeIndex" : 31,
+  "results" : [
+    {
+      "cleanMs" : 11906.005208,
+      "incrementalMs" : 4339.929458,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "verdict" : "baseline"
+    },
+    {
+      "cleanMs" : 12992.548999999999,
+      "incrementalMs" : 4352.681646,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "verdict" : "regressed clean or incremental median"
+    }
+  ],
+  "rounds" : 3,
+  "runID" : "50A8D80B-9572-4309-A5BE-5C8F30F2F6CC",
+  "samples" : [
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 0,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 7.484166,
+          "startMs" : 0.297042,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 8.092667,
+          "startMs" : 7.974458,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 7.243375,
+          "startMs" : 30.19875,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 8.204792,
+          "startMs" : 37.541125,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 6667.244834,
+          "startMs" : 52.433583,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 68.867084,
+          "startMs" : 56.606208,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 35.528166,
+          "startMs" : 56.661292,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 11260.803709,
+          "startMs" : 60.424833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1254.135416,
+          "startMs" : 61.852292,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 1285.023583,
+          "startMs" : 61.934,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 30.019291,
+          "startMs" : 62.461792,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 74.409917,
+          "startMs" : 93.292708,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 152.987041,
+          "startMs" : 93.381667,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 51.794792,
+          "startMs" : 128.167,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 7352.851833,
+          "startMs" : 141.071375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 4.336958,
+          "startMs" : 149.280292,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 210.052625,
+          "startMs" : 154.585333,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 90.122792,
+          "startMs" : 168.930333,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 5.35675,
+          "startMs" : 175.733625,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 194.90475,
+          "startMs" : 182.522792,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 78.527166,
+          "startMs" : 251.150542,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 37.706125,
+          "startMs" : 265.2765,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 5.10575,
+          "startMs" : 278.4865,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 43277.80075,
+          "startMs" : 286.066375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 3472.4545,
+          "startMs" : 333.917875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 33617.55375,
+          "startMs" : 369.6155,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 37288.556167,
+          "startMs" : 383.71325,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 448.355417,
+          "startMs" : 11351.89175,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 279.961875,
+          "startMs" : 11806.532875,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 86.159875,
+          "startMs" : 12000.992208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3709.926209,
+          "startMs" : 12095.832708,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 32782.899292,
+          "startMs" : 12104.835,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 1134.31825,
+          "startMs" : 33987.745417,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 409.443958,
+          "startMs" : 35191.896875,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 191.997208,
+          "startMs" : 35615.287667,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 598.0475,
+          "startMs" : 37672.531958,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 235.884542,
+          "startMs" : 38324.87475,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 415.98875,
+          "startMs" : 38561.049833,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 77.438833,
+          "startMs" : 38997.345042,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 117.32075,
+          "startMs" : 43733.812375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 371.887833,
+          "startMs" : 43853.969792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 126.669709,
+          "startMs" : 45086.875333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 177.758375,
+          "startMs" : 45213.847958,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 390.148833,
+          "startMs" : 45400.50525,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 45796.817333
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 0,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 6.195625,
+          "startMs" : 0.229541,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 6.397167,
+          "startMs" : 6.564708,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 6.1665,
+          "startMs" : 35.474166,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 7.6135,
+          "startMs" : 41.751791,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1722.70125,
+          "startMs" : 58.495458,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 241.747875,
+          "startMs" : 59.767166,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 244.68325,
+          "startMs" : 60.214708,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 56.767083,
+          "startMs" : 87.787458,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 38.5515,
+          "startMs" : 160.321333,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 5.674917,
+          "startMs" : 198.223791,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 6108.861417,
+          "startMs" : 205.420208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 550.531958,
+          "startMs" : 404.731,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 91.87025,
+          "startMs" : 6418.861166,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 163.467292,
+          "startMs" : 6510.932791,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 300.601541,
+          "startMs" : 6680.53925,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 6994.403916
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 0,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 5.230458,
+          "startMs" : 0.181334,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.811542,
+          "startMs" : 5.512542,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 5.201459,
+          "startMs" : 22.761125,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.171417,
+          "startMs" : 28.061167,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 936.443,
+          "startMs" : 38.034834,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 169.483459,
+          "startMs" : 39.453625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 157.581125,
+          "startMs" : 39.620292,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 57.014542,
+          "startMs" : 60.375542,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 35.384833,
+          "startMs" : 121.502042,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 2.86075,
+          "startMs" : 150.725334,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 4818.7369579999995,
+          "startMs" : 154.932084,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 297.136959,
+          "startMs" : 221.485,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 77.599125,
+          "startMs" : 5061.3465,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 158.840791,
+          "startMs" : 5139.118334,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 318.689708,
+          "startMs" : 5304.496209,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 5634.527459
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 0,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.853875,
+          "startMs" : 0.214375,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 11.944667,
+          "startMs" : 5.128667,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.744291,
+          "startMs" : 28.093209,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.619959,
+          "startMs" : 32.906875,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1848.295875,
+          "startMs" : 42.778542,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 186.501708,
+          "startMs" : 43.077209,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 41.198625,
+          "startMs" : 43.461167,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 187.086334,
+          "startMs" : 43.65925,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 37.819375,
+          "startMs" : 44.088334,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 60.256833,
+          "startMs" : 45.415209,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 60.055708,
+          "startMs" : 45.658292,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 53.58225,
+          "startMs" : 82.70975,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2763.520958,
+          "startMs" : 82.883292,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 57.7085,
+          "startMs" : 86.227875,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 12.611583,
+          "startMs" : 93.304667,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 133.877916,
+          "startMs" : 106.355834,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 114.327667,
+          "startMs" : 106.364542,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 107.528542,
+          "startMs" : 107.341792,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 49.007792,
+          "startMs" : 138.749792,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 18.620917,
+          "startMs" : 149.189,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 419.718583,
+          "startMs" : 168.374417,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 22.829917,
+          "startMs" : 192.436542,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 9336.62425,
+          "startMs" : 216.8875,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 53.115166,
+          "startMs" : 221.823459,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 3.948916,
+          "startMs" : 237.717459,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 48.60475,
+          "startMs" : 241.427042,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 14972.691667,
+          "startMs" : 243.567792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 2.904458,
+          "startMs" : 262.717834,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 1601.201125,
+          "startMs" : 283.305542,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1988.404084,
+          "startMs" : 295.8885,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 14796.612916,
+          "startMs" : 304.904084,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 11060.654584,
+          "startMs" : 590.11025,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 285.805834,
+          "startMs" : 9553.686875,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 391.32725,
+          "startMs" : 9864.19025,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 218.235208,
+          "startMs" : 10256.657917,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 294.5365,
+          "startMs" : 11650.938084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 146.684375,
+          "startMs" : 11968.436834,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 183.499208,
+          "startMs" : 12115.380709,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 33.948875,
+          "startMs" : 12304.618125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 88.141167,
+          "startMs" : 15327.18475,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 162.998042,
+          "startMs" : 15417.362792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 83.201709,
+          "startMs" : 15598.319625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 162.260375,
+          "startMs" : 15681.688917,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 321.571584,
+          "startMs" : 15848.8645,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 16176.025459
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 0,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.71225,
+          "startMs" : 0.16675,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.896625,
+          "startMs" : 4.952667,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.884083,
+          "startMs" : 21.788167,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.747083,
+          "startMs" : 26.796042,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 810.185875,
+          "startMs" : 37.409208,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 157.298042,
+          "startMs" : 37.935833,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 156.65775,
+          "startMs" : 38.288375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 25.912,
+          "startMs" : 53.128917,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 32.473417,
+          "startMs" : 103.5855,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 10.611792,
+          "startMs" : 143.7355,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3185.270375,
+          "startMs" : 156.314917,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 166.370792,
+          "startMs" : 240.485958,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.077042,
+          "startMs" : 3428.998708,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 154.993084,
+          "startMs" : 3505.242958,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 266.745167,
+          "startMs" : 3666.2182080000002,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 3944.707333
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 0,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.886375,
+          "startMs" : 0.187875,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.54125,
+          "startMs" : 5.196334,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.763083,
+          "startMs" : 21.071834,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.939542,
+          "startMs" : 25.912417,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 751.815458,
+          "startMs" : 35.130959,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 198.222583,
+          "startMs" : 35.891292,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 198.037042,
+          "startMs" : 36.155125,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 32.115833,
+          "startMs" : 49.794417,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 75.411958,
+          "startMs" : 89.969584,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 5.141792,
+          "startMs" : 156.874375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3673.886375,
+          "startMs" : 163.30625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 170.343125,
+          "startMs" : 245.632834,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 79.900916,
+          "startMs" : 3927.273834,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 157.005209,
+          "startMs" : 4007.355375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 277.542208,
+          "startMs" : 4170.663417,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4460.326542
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 1,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.649417,
+          "startMs" : 0.238417,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.887709,
+          "startMs" : 4.97325,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.956958,
+          "startMs" : 19.941292,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.35625,
+          "startMs" : 24.982375,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1562.134458,
+          "startMs" : 34.990584,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 233.76525,
+          "startMs" : 35.501334,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 308.753791,
+          "startMs" : 35.501334,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 22.153334,
+          "startMs" : 35.705375,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 15.366166,
+          "startMs" : 36.767084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 14.557916,
+          "startMs" : 37.467459,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 15.789834,
+          "startMs" : 37.736375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 22.389792,
+          "startMs" : 52.74075,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 49.730292,
+          "startMs" : 52.85925,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 48.415459,
+          "startMs" : 54.190375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 26.949041,
+          "startMs" : 58.620334,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 4.295125,
+          "startMs" : 62.411917,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 188.744917,
+          "startMs" : 67.388292,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 36.089291,
+          "startMs" : 75.937459,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2706.042875,
+          "startMs" : 78.273334,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 3.853125,
+          "startMs" : 80.770459,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 185.045541,
+          "startMs" : 85.231584,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 69.150041,
+          "startMs" : 104.272834,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 71.64775,
+          "startMs" : 104.324709,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 35.750292,
+          "startMs" : 119.68625,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 5.232917,
+          "startMs" : 131.097875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 5.627416,
+          "startMs" : 134.156584,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 12180.51875,
+          "startMs" : 138.380834,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 12080.004083,
+          "startMs" : 141.702334,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 1261.249,
+          "startMs" : 177.760667,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1537.922417,
+          "startMs" : 179.106375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 7816.796667,
+          "startMs" : 257.980042,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 8957.106542,
+          "startMs" : 273.445167,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 299.721708,
+          "startMs" : 8075.164792,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 83.286291,
+          "startMs" : 8394.094084,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 30.69375,
+          "startMs" : 8479.180792,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 256.043125,
+          "startMs" : 9230.721,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 77.895541,
+          "startMs" : 9505.675084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 163.73775,
+          "startMs" : 9583.790584,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 24.309417,
+          "startMs" : 9753.169417,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 79.166,
+          "startMs" : 12397.766209,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 167.326458,
+          "startMs" : 12478.696959,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 78.255834,
+          "startMs" : 12663.635,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 155.299791,
+          "startMs" : 12742.080959,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 286.369875,
+          "startMs" : 12902.197584,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 13193.641667
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 1,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.290042,
+          "startMs" : 0.171333,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.219083,
+          "startMs" : 4.543292,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.763125,
+          "startMs" : 20.634792,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.392792,
+          "startMs" : 25.485208,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1064.193125,
+          "startMs" : 35.112417,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 200.592708,
+          "startMs" : 35.869,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 204.408875,
+          "startMs" : 35.8755,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 28.214208,
+          "startMs" : 52.028625,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 40.770625,
+          "startMs" : 106.753875,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 3.943916,
+          "startMs" : 148.665792,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 4134.143292,
+          "startMs" : 154.978083,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 252.95075,
+          "startMs" : 252.23875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.8355,
+          "startMs" : 4377.243333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 159.702375,
+          "startMs" : 4454.243042,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 329.045333,
+          "startMs" : 4620.118125,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4960.594542
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 1,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.073166,
+          "startMs" : 0.178125,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.950375,
+          "startMs" : 4.317708,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.715,
+          "startMs" : 19.390958,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.069584,
+          "startMs" : 24.183541,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 723.556125,
+          "startMs" : 33.317166,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 149.929541,
+          "startMs" : 33.768375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 146.807834,
+          "startMs" : 34.122541,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 21.9695,
+          "startMs" : 48.7815,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 40.136292,
+          "startMs" : 83.205666,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 2.27725,
+          "startMs" : 150.719708,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3648.809625,
+          "startMs" : 154.208833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 185.473917,
+          "startMs" : 192.149541,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 81.981625,
+          "startMs" : 3893.514166,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 162.747667,
+          "startMs" : 3975.701333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 337.529625,
+          "startMs" : 4143.9305,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4493.11225
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 1,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.862375,
+          "startMs" : 0.211083,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.467125,
+          "startMs" : 5.154542,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.725542,
+          "startMs" : 21.640458,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.821709,
+          "startMs" : 26.454458,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1566.151208,
+          "startMs" : 35.688375,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 257.541958,
+          "startMs" : 36.209667,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 279.415333,
+          "startMs" : 36.257625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 23.217583,
+          "startMs" : 36.982625,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 16.759625,
+          "startMs" : 37.7545,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 14.351875,
+          "startMs" : 38.384167,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 14.267583,
+          "startMs" : 40.48275,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 80.096208,
+          "startMs" : 53.54175,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 24.158542,
+          "startMs" : 55.1245,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 71.093208,
+          "startMs" : 56.0165,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 26.147625,
+          "startMs" : 61.072958,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 5.483542,
+          "startMs" : 70.558708,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 143.785542,
+          "startMs" : 76.560333,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 51.8315,
+          "startMs" : 80.091208,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2541.904375,
+          "startMs" : 80.346792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 2.933709,
+          "startMs" : 85.954333,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 132.306167,
+          "startMs" : 89.681333,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 67.499917,
+          "startMs" : 128.894833,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 34.873792,
+          "startMs" : 133.872125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 79.101959,
+          "startMs" : 134.700833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 11.897667,
+          "startMs" : 149.290833,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 10877.154833,
+          "startMs" : 162.935917,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 7.201917,
+          "startMs" : 163.226083,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 10863.171209,
+          "startMs" : 171.626958,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 1090.742791,
+          "startMs" : 199.867667,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1527.2324170000002,
+          "startMs" : 218.201333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 6635.882583,
+          "startMs" : 222.041167,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 7600.948042,
+          "startMs" : 223.8495,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 279.017542,
+          "startMs" : 6858.79225,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 100.342875,
+          "startMs" : 7154.329125,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 27.480208,
+          "startMs" : 7256.2723750000005,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 210.489458,
+          "startMs" : 7824.954,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 109.0715,
+          "startMs" : 8052.5805,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 163.095791,
+          "startMs" : 8161.837542,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 25.971083,
+          "startMs" : 8330.753125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 75.548167,
+          "startMs" : 11120.165958,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 162.642834,
+          "startMs" : 11197.415958,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.012416,
+          "startMs" : 11378.090792,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 158.070084,
+          "startMs" : 11454.271833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 284.470417,
+          "startMs" : 11616.69325,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 11906.005208
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 1,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.764083,
+          "startMs" : 0.147625,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.220625,
+          "startMs" : 4.995291,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.690417,
+          "startMs" : 20.842291,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.046125,
+          "startMs" : 25.601041,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 745.0705,
+          "startMs" : 34.881041,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 158.063084,
+          "startMs" : 36.345541,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 154.096584,
+          "startMs" : 36.747291,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 24.438167,
+          "startMs" : 50.931291,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 42.202042,
+          "startMs" : 90.019083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 2.106625,
+          "startMs" : 166.685125,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3619.058458,
+          "startMs" : 170.09,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 180.233125,
+          "startMs" : 202.489416,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 78.027042,
+          "startMs" : 3876.817416,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 162.078333,
+          "startMs" : 3955.012208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 276.731833,
+          "startMs" : 4123.338333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4412.122166
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 1,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.494541,
+          "startMs" : 0.212417,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.200125,
+          "startMs" : 4.7855,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.737917,
+          "startMs" : 20.526083,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.841708,
+          "startMs" : 25.338,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 693.8255,
+          "startMs" : 34.33025,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 150.630791,
+          "startMs" : 35.026917,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 150.631042,
+          "startMs" : 35.082,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 23.828834,
+          "startMs" : 49.943708,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 48.728583,
+          "startMs" : 100.905875,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 9.099542,
+          "startMs" : 142.149208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3555.374375,
+          "startMs" : 152.56575,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 172.816125,
+          "startMs" : 194.7195,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.132125,
+          "startMs" : 3795.868875,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 159.256459,
+          "startMs" : 3872.229708,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 277.646208,
+          "startMs" : 4037.801292,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4327.438458
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 2,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.539125,
+          "startMs" : 0.218916,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.488125,
+          "startMs" : 4.828291,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.167375,
+          "startMs" : 19.21675,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.941833,
+          "startMs" : 23.44475,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1361.379541,
+          "startMs" : 32.78975,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 225.381458,
+          "startMs" : 33.2975,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 211.227834,
+          "startMs" : 33.529041,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 19.69575,
+          "startMs" : 33.761916,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 11.868708,
+          "startMs" : 34.455083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 11.380792,
+          "startMs" : 35.266791,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 14.536042,
+          "startMs" : 37.981166,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 23.121291,
+          "startMs" : 47.092875,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 56.99475,
+          "startMs" : 47.307791,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 50.982125,
+          "startMs" : 53.171916,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 22.033042,
+          "startMs" : 54.118083,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2.548875,
+          "startMs" : 60.500416,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 194.87725,
+          "startMs" : 63.793708,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 48.611167,
+          "startMs" : 71.035666,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2571.551958,
+          "startMs" : 74.5515,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 2.452042,
+          "startMs" : 78.073333,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 201.970208,
+          "startMs" : 80.961083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 57.625458,
+          "startMs" : 105.501875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 80.370125,
+          "startMs" : 107.308541,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 49.38675,
+          "startMs" : 122.379916,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 5.790417,
+          "startMs" : 125.554333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 6.132541,
+          "startMs" : 127.051875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 11405.763583,
+          "startMs" : 133.442583,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 11617.853167,
+          "startMs" : 135.539416,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 981.057417,
+          "startMs" : 166.469708,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1292.598625,
+          "startMs" : 200.068958,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 7061.244667,
+          "startMs" : 261.388666,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 8289.815958,
+          "startMs" : 286.678708,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 222.502875,
+          "startMs" : 7322.961,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 106.372792,
+          "startMs" : 7562.723791,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 90.519792,
+          "startMs" : 7670.398958,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 216.531208,
+          "startMs" : 8576.67675,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 76.572417,
+          "startMs" : 8810.200208,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 173.434833,
+          "startMs" : 8886.937083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 33.738708,
+          "startMs" : 9068.445708,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.377417,
+          "startMs" : 11827.482208,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 161.688208,
+          "startMs" : 11905.4895,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 73.886959,
+          "startMs" : 12084.046416,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 164.710792,
+          "startMs" : 12158.072083,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 273.745584,
+          "startMs" : 12326.963916,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 12605.571666
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 2,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.60725,
+          "startMs" : 0.15875,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.76175,
+          "startMs" : 4.857667,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.863333,
+          "startMs" : 19.734792,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.644125,
+          "startMs" : 24.655167,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 729.71675,
+          "startMs" : 33.318292,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 148.02575,
+          "startMs" : 34.232333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 148.36,
+          "startMs" : 34.390583,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 24.757292,
+          "startMs" : 48.36675,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 46.037834,
+          "startMs" : 80.919208,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 3.801833,
+          "startMs" : 132.459292,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3575.646833,
+          "startMs" : 137.464542,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 231.775917,
+          "startMs" : 190.831125,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.033917,
+          "startMs" : 3802.103833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 167.553708,
+          "startMs" : 3878.390167,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 289.253,
+          "startMs" : 4052.1815,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4352.420458
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 2,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.740459,
+          "startMs" : 0.174666,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.139334,
+          "startMs" : 5.006416,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.674542,
+          "startMs" : 19.893583,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.999042,
+          "startMs" : 24.645166,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 704.455791,
+          "startMs" : 33.90375,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 154.476875,
+          "startMs" : 34.854791,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 157.882209,
+          "startMs" : 35.062916,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 22.948916,
+          "startMs" : 51.70375,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 55.106125,
+          "startMs" : 93.281125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 4.18025,
+          "startMs" : 144.701583,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3475.358166,
+          "startMs" : 150.096375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 182.541375,
+          "startMs" : 200.871875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.247916,
+          "startMs" : 3713.33425,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 169.454167,
+          "startMs" : 3789.749208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 292.403,
+          "startMs" : 3964.67675,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4268.871875
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 2,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.442417,
+          "startMs" : 0.250291,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.733625,
+          "startMs" : 4.755625,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.473375,
+          "startMs" : 19.923333,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.232916,
+          "startMs" : 24.464875,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1521.067833,
+          "startMs" : 33.076375,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 229.869667,
+          "startMs" : 33.513583,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 232.484167,
+          "startMs" : 33.683416,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 20.681458,
+          "startMs" : 33.8235,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 10.6685,
+          "startMs" : 34.598083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 12.275125,
+          "startMs" : 35.823708,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 11.846041,
+          "startMs" : 35.96125,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 21.694083,
+          "startMs" : 46.316083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 63.249291,
+          "startMs" : 48.453625,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 61.724292,
+          "startMs" : 48.683916,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 19.658958,
+          "startMs" : 55.30625,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2.382334,
+          "startMs" : 58.897416,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 209.946958,
+          "startMs" : 61.975833,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 48.813084,
+          "startMs" : 69.547666,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2578.952542,
+          "startMs" : 74.299958,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 4.952,
+          "startMs" : 78.003958,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 258.758708,
+          "startMs" : 83.429125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 75.566166,
+          "startMs" : 112.785875,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 70.779584,
+          "startMs" : 114.998666,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 52.790834,
+          "startMs" : 121.899666,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 20.438084,
+          "startMs" : 131.687791,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 21.597584,
+          "startMs" : 140.681416,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 11965.689624999999,
+          "startMs" : 163.501958,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 11662.872792,
+          "startMs" : 169.402833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 1041.723417,
+          "startMs" : 189.677583,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1444.9434999999999,
+          "startMs" : 191.932583,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 7471.649666,
+          "startMs" : 274.829,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 8792.281041,
+          "startMs" : 346.489375,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 224.638542,
+          "startMs" : 7746.759458,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 151.713458,
+          "startMs" : 7995.12275,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 38.439958,
+          "startMs" : 8149.03225,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 207.670791,
+          "startMs" : 9138.971375,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 76.624834,
+          "startMs" : 9365.759291,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 171.244916,
+          "startMs" : 9442.628125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 23.495417,
+          "startMs" : 9618.917333,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 74.340375,
+          "startMs" : 12204.027375,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 163.818709,
+          "startMs" : 12280.160416,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.344166,
+          "startMs" : 12461.332875,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 167.165292,
+          "startMs" : 12537.855916,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 278.410584,
+          "startMs" : 12709.555041,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 12992.548999999999
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 2,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.4595,
+          "startMs" : 0.171709,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.24775,
+          "startMs" : 4.709792,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.545125,
+          "startMs" : 20.3405,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.481791,
+          "startMs" : 24.948209,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 663.827166,
+          "startMs" : 33.735209,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 144.925667,
+          "startMs" : 34.20075,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 144.521667,
+          "startMs" : 34.711,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 22.617166,
+          "startMs" : 47.741459,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 36.024084,
+          "startMs" : 86.113125,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 4.36825,
+          "startMs" : 134.832542,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3500.340833,
+          "startMs" : 140.451167,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 249.75875,
+          "startMs" : 187.047959,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.696417,
+          "startMs" : 3727.787167,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 169.268041,
+          "startMs" : 3804.640084,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 291.788041,
+          "startMs" : 3979.662709,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4281.929667
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 2,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.193333,
+          "startMs" : 0.15125,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.001583,
+          "startMs" : 4.408,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.196792,
+          "startMs" : 18.980333,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.93575,
+          "startMs" : 23.24425,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 697.016792,
+          "startMs" : 32.552,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 153.119708,
+          "startMs" : 32.984792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 152.8175,
+          "startMs" : 33.133458,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 21.9685,
+          "startMs" : 48.831,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 43.124125,
+          "startMs" : 78.429875,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 5.011292,
+          "startMs" : 129.043208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3417.296708,
+          "startMs" : 135.225625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 254.238542,
+          "startMs" : 203.243083,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 77.421875,
+          "startMs" : 3640.982083,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 170.684042,
+          "startMs" : 3718.571,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 287.841417,
+          "startMs" : 3895.040083,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4194.0088749999995
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 3,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.471333,
+          "startMs" : 0.241917,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.502417,
+          "startMs" : 4.770625,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.481375,
+          "startMs" : 19.170084,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.278583,
+          "startMs" : 23.726042,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1602.933125,
+          "startMs" : 33.304334,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 211.114542,
+          "startMs" : 33.735625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 213.074458,
+          "startMs" : 33.772834,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 21.586792,
+          "startMs" : 34.015125,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 12.447209,
+          "startMs" : 34.619625,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 13.5585,
+          "startMs" : 35.71575,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 12.754,
+          "startMs" : 35.84325,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 28.444083,
+          "startMs" : 47.720084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 51.924708,
+          "startMs" : 49.838417,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 53.274,
+          "startMs" : 50.360542,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 38.531458,
+          "startMs" : 57.650459,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2.693167,
+          "startMs" : 61.30625,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 149.921833,
+          "startMs" : 64.511542,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 2716.411875,
+          "startMs" : 75.177,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 51.836083,
+          "startMs" : 77.093584,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 6.102166,
+          "startMs" : 94.931959,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 216.398708,
+          "startMs" : 101.782084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 63.191583,
+          "startMs" : 103.227792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 62.078833,
+          "startMs" : 105.696709,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 4.056208,
+          "startMs" : 127.671792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 28.79825,
+          "startMs" : 132.110084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 11297.250209,
+          "startMs" : 133.6135,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 3.643333,
+          "startMs" : 142.472292,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 10977.326917,
+          "startMs" : 148.638417,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 1037.321791,
+          "startMs" : 169.674459,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1395.971542,
+          "startMs" : 173.691,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 7054.862291,
+          "startMs" : 216.441834,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 8045.04875,
+          "startMs" : 321.574375,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 355.339625,
+          "startMs" : 7271.5945,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 106.349375,
+          "startMs" : 7646.570375,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 29.432667,
+          "startMs" : 7754.532167,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 186.562334,
+          "startMs" : 8366.79775,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 74.531708,
+          "startMs" : 8570.112334,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 173.670875,
+          "startMs" : 8644.823459,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 26.064041,
+          "startMs" : 8823.346834,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 74.082167,
+          "startMs" : 11504.666625,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 152.360292,
+          "startMs" : 11580.470792,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.625875,
+          "startMs" : 11751.063542,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 162.355583,
+          "startMs" : 11827.854209,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 269.099833,
+          "startMs" : 11994.925209,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 12268.669084
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 3,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.0725,
+          "startMs" : 0.149292,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.870667,
+          "startMs" : 4.284792,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.354917,
+          "startMs" : 19.38025,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.624083,
+          "startMs" : 23.796459,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 717.200583,
+          "startMs" : 32.441792,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 153.867542,
+          "startMs" : 32.970792,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 153.535208,
+          "startMs" : 33.303167,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 25.175584,
+          "startMs" : 46.87575,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 34.171291,
+          "startMs" : 98.309584,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 5.129083,
+          "startMs" : 132.081334,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3605.166875,
+          "startMs" : 138.454334,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 220.091333,
+          "startMs" : 203.550709,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 77.586583,
+          "startMs" : 3832.279459,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 161.761333,
+          "startMs" : 3910.048917,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 274.393708,
+          "startMs" : 4077.585459,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4362.848125
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 6,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 3,
+      "schedule" : {
+        "targetBatch" : {
+          "count" : 6,
+          "target" : 3
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.2815,
+          "startMs" : 0.153208,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.203792,
+          "startMs" : 4.512875,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.582667,
+          "startMs" : 20.114208,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.800084,
+          "startMs" : 24.766833,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 693.072542,
+          "startMs" : 33.923083,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 155.480792,
+          "startMs" : 34.47775,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 154.78375,
+          "startMs" : 35.160583,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 25.076541,
+          "startMs" : 49.598917,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 46.079084,
+          "startMs" : 100.012083,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 2.823291,
+          "startMs" : 151.388167,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3544.725667,
+          "startMs" : 155.620625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 286.364166,
+          "startMs" : 201.229667,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 77.379584,
+          "startMs" : 3788.269333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 169.876333,
+          "startMs" : 3865.812125,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 288.247,
+          "startMs" : 4041.589375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4342.515167
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "fresh",
+          "rewrittenObjects" : [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 3,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "clean",
+      "tools" : [
+        {
+          "elapsedMs" : 4.818334,
+          "startMs" : 0.289875,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.123708,
+          "startMs" : 5.195792,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.478834,
+          "startMs" : 20.020875,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.508334,
+          "startMs" : 24.5515,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 1396.804459,
+          "startMs" : 34.54125,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 252.513416,
+          "startMs" : 34.745584,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 277.850167,
+          "startMs" : 35.059625,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 21.206875,
+          "startMs" : 35.215167,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 10.715667,
+          "startMs" : 35.99325,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 12.636375,
+          "startMs" : 37.283125,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 14.307667,
+          "startMs" : 37.4515,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 22.160583,
+          "startMs" : 47.611834,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 51.077583,
+          "startMs" : 50.959042,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 48.475708,
+          "startMs" : 52.618209,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 38.422333,
+          "startMs" : 57.204334,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 2.335166,
+          "startMs" : 61.572084,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 113.089584,
+          "startMs" : 64.422375,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 49.501167,
+          "startMs" : 71.37075,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 19.197041,
+          "startMs" : 75.709084,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 2600.945959,
+          "startMs" : 76.072625,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "pack_mate_clips.sh"
+        },
+        {
+          "elapsedMs" : 171.140417,
+          "startMs" : 95.900417,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 66.366166,
+          "startMs" : 102.647709,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 61.16425,
+          "startMs" : 104.366459,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "xcstringstool"
+        },
+        {
+          "elapsedMs" : 5.850125,
+          "startMs" : 127.759292,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 43.241917,
+          "startMs" : 130.022667,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 4.524,
+          "startMs" : 130.042542,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 10846.999083,
+          "startMs" : 134.753667,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 11052.239708,
+          "startMs" : 136.078459,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 1312.797,
+          "startMs" : 172.00575,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 1051.138875,
+          "startMs" : 172.19775,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "actool"
+        },
+        {
+          "elapsedMs" : 6621.4845000000005,
+          "startMs" : 179.172917,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 7593.979459,
+          "startMs" : 269.57225,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "swift-frontend"
+        },
+        {
+          "elapsedMs" : 362.555459,
+          "startMs" : 6801.188875,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 119.89775,
+          "startMs" : 7183.216667,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 42.79325,
+          "startMs" : 7304.317875,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 221.516917,
+          "startMs" : 7863.765042,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "clang"
+        },
+        {
+          "elapsedMs" : 73.688875,
+          "startMs" : 8101.59775,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 178.323125,
+          "startMs" : 8175.800292,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 25.550042,
+          "startMs" : 8359.085167,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 74.338125,
+          "startMs" : 11059.619875,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 165.421459,
+          "startMs" : 11135.509625,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.175167,
+          "startMs" : 11318.958792,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 161.959458,
+          "startMs" : 11395.295542,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 302.492167,
+          "startMs" : 11562.149375,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 11869.656584
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : true,
+      "round" : 3,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "edit",
+      "tools" : [
+        {
+          "elapsedMs" : 4.337417,
+          "startMs" : 0.1655,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.115916,
+          "startMs" : 4.574917,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.656167,
+          "startMs" : 19.859875,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.654208,
+          "startMs" : 24.615375,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 654.590125,
+          "startMs" : 33.7495,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 156.614167,
+          "startMs" : 34.182,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 156.429042,
+          "startMs" : 34.367208,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 24.460625,
+          "startMs" : 48.787375,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 41.519834,
+          "startMs" : 84.168333,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 2.097334,
+          "startMs" : 159.441458,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3601.080708,
+          "startMs" : 162.898042,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 202.716709,
+          "startMs" : 202.900708,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 76.195875,
+          "startMs" : 3851.279833,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 168.790125,
+          "startMs" : 3927.630333,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 298.582208,
+          "startMs" : 4102.3005,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4411.997333
+    },
+    {
+      "compilation" : [
+        {
+          "inputs" : 44,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 0
+        },
+        {
+          "batches" : 5,
+          "inputs" : 155,
+          "mode" : "incremental",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 1
+        },
+        {
+          "inputs" : 61,
+          "mode" : "whole",
+          "reason" : "unchanged",
+          "rewrittenObjects" : [
+
+          ],
+          "target" : 2
+        },
+        {
+          "batches" : 5,
+          "inputs" : 161,
+          "mode" : "incremental",
+          "reason" : "source-edit",
+          "rewrittenObjects" : [
+            31,
+            32,
+            35
+          ],
+          "target" : 3
+        }
+      ],
+      "markerPresent" : false,
+      "round" : 3,
+      "schedule" : {
+        "baseline" : {
+
+        }
+      },
+      "step" : "restore",
+      "tools" : [
+        {
+          "elapsedMs" : 4.088958,
+          "startMs" : 0.146834,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 3.779833,
+          "startMs" : 4.291792,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 4.467792,
+          "startMs" : 19.579,
+          "status" : 0,
+          "tool" : "xcrun"
+        },
+        {
+          "elapsedMs" : 4.259458,
+          "startMs" : 24.111834,
+          "status" : 0,
+          "tool" : "other"
+        },
+        {
+          "elapsedMs" : 694.049291,
+          "startMs" : 33.848334,
+          "status" : 0,
+          "tool" : "run_swiftlint.sh"
+        },
+        {
+          "elapsedMs" : 148.845416,
+          "startMs" : 34.335459,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 147.150875,
+          "startMs" : 34.641834,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "embed_internal_build_provenance.sh"
+        },
+        {
+          "elapsedMs" : 21.143875,
+          "startMs" : 48.239834,
+          "status" : 0,
+          "target" : 0,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 44.554834,
+          "startMs" : 77.06325,
+          "status" : 0,
+          "target" : 2,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 9.560792,
+          "startMs" : 135.433125,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "derq"
+        },
+        {
+          "elapsedMs" : 3420.505125,
+          "startMs" : 147.386084,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "swiftc"
+        },
+        {
+          "elapsedMs" : 173.883916,
+          "startMs" : 191.445459,
+          "status" : 0,
+          "target" : 1,
+          "tool" : "codesign"
+        },
+        {
+          "elapsedMs" : 79.279542,
+          "startMs" : 3655.52825,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsmetadataprocessor"
+        },
+        {
+          "elapsedMs" : 168.836333,
+          "startMs" : 3734.972792,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "appintentsnltrainingprocessor"
+        },
+        {
+          "elapsedMs" : 286.37425,
+          "startMs" : 3909.5854170000002,
+          "status" : 0,
+          "target" : 3,
+          "tool" : "codesign"
+        }
+      ],
+      "wallMs" : 4206.879334
+    }
+  ],
+  "schema" : 1,
+  "sdk" : "iphonesimulator",
+  "sdkVersions" : {
+    "iphonesimulator" : "27.3",
+    "watchsimulator" : "27.3"
+  },
+  "selected" : {
+    "baseline" : {
+
+    }
+  },
+  "signature" : "5e4c780fd511d0ea50526f8a2d53b51b44cfaa1d67bdfce01030cdca6da8bab1",
+  "state" : "finished",
+  "targets" : [
+    {
+      "dependencies" : [
+
+      ],
+      "id" : 0,
+      "kind" : "extension",
+      "resources" : 2,
+      "sdk" : "watchsimulator",
+      "swiftBytes" : 255274,
+      "swiftFiles" : 43
+    },
+    {
+      "dependencies" : [
+        0
+      ],
+      "id" : 1,
+      "kind" : "app",
+      "resources" : 10,
+      "sdk" : "watchsimulator",
+      "swiftBytes" : 957568,
+      "swiftFiles" : 153
+    },
+    {
+      "dependencies" : [
+
+      ],
+      "id" : 2,
+      "kind" : "extension",
+      "resources" : 6,
+      "sdk" : "iphonesimulator",
+      "swiftBytes" : 315699,
+      "swiftFiles" : 59
+    },
+    {
+      "dependencies" : [
+        1,
+        2
+      ],
+      "id" : 3,
+      "kind" : "app",
+      "resources" : 11,
+      "sdk" : "iphonesimulator",
+      "swiftBytes" : 1092367,
+      "swiftFiles" : 159
+    }
+  ],
+  "toolchain" : "6.4.4",
+  "xbbID" : "0ad178cd902c3e2ec1cd4bb223c6c65e0becfa3424459a727629d58380901d5d"
+}

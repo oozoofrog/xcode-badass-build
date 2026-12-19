@@ -1,0 +1,86 @@
+import Foundation
+
+struct TrialVerifier {
+    private var reference: [String: Data]?
+
+    /// Compare signatures, metadata and resource inventory across the whole graph.
+    /// Linked images and per-build provenance must be checked separately.
+    mutating func check(_ app: URL, graph: TuningGraph, marker: String, edited: Bool) throws -> Bool {
+        let manager = FileManager.default
+        var products = [app]
+        guard let enumerator = manager.enumerator(at: app, includingPropertiesForKeys: [.isRegularFileKey]) else {
+            throw TrialFailure.missingExecutable
+        }
+        var files = [URL]()
+        for case let path as URL in enumerator {
+            if ["app", "appex"].contains(path.pathExtension) { products.append(path) }
+            if (try path.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true { files.append(path) }
+        }
+        var skip = Set<String>()
+        var inventory = [String: Data]()
+        var matches = false
+        let bundles = graph.targets.filter(\.isApp)
+        guard products.count == bundles.count else { throw TrialFailure.bundleMismatch }
+        for product in products {
+            let mac = product.appendingPathComponent("Contents/Info.plist")
+            let isMac = manager.fileExists(atPath: mac.path)
+            let plist = isMac ? mac : product.appendingPathComponent("Info.plist")
+            guard
+                let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+                    as? [String: Any],
+                let executable = info["CFBundleExecutable"] as? String,
+                let target = bundles.first(where: {
+                    ($0.settings["PRODUCT_NAME"] ?? $0.name) == product.deletingPathExtension().lastPathComponent
+                })
+            else { throw TrialFailure.missingExecutable }
+            let image = product.appendingPathComponent(isMac ? "Contents/MacOS/" + executable : executable)
+            guard manager.isExecutableFile(atPath: image.path) else { throw TrialFailure.missingExecutable }
+            if product == app {
+                matches = try Data(contentsOf: image, options: .mappedIfSafe).range(of: Data(marker.utf8)) != nil
+                guard matches == edited else { throw TrialFailure.markerMismatch }
+            }
+            if target.settings["CODE_SIGNING_ALLOWED"] != "NO" {
+                do { try graph.runner.run("/usr/bin/codesign", ["--verify", "--strict", product.path]) } catch {
+                    throw TrialFailure.invalidSignature
+                }
+            }
+            skip.insert(image.path)
+            if target.settings["XBB_PROVENANCE"] == "YES" {
+                let source = product.appendingPathComponent("InternalBuildProvenance.plist")
+                let head = try graph.runner.execute("/usr/bin/git", ["rev-parse", "HEAD"], capture: true)
+                guard
+                    let doc = try PropertyListSerialization.propertyList(from: Data(contentsOf: source), format: nil)
+                        as? [String: Any],
+                    doc["sourceGitCommit"] as? String == head, doc["sourceGitDirty"] as? Bool == false
+                else { throw TrialFailure.invalidProvenance }
+                skip.insert(source.path)
+            }
+        }
+        for url in files where !skip.contains(url.path) && !url.pathComponents.contains("_CodeSignature") {
+            let key = String(url.path.dropFirst(app.path.count))
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard !["Assets.car", "nlu.lzfse", "root.ssu.yaml"].contains(url.lastPathComponent) else {
+                guard !data.isEmpty else { throw TrialFailure.bundleMismatch }
+                inventory[key] = Data()
+                continue
+            }
+            if url.pathExtension == "plist" || url.pathExtension == "strings" || url.pathExtension == "stringsdict",
+                let doc = try? PropertyListSerialization.propertyList(from: data, format: nil)
+            {
+                inventory[key] = try PropertyListSerialization.data(fromPropertyList: doc, format: .xml, options: 0)
+            } else if ["json", "actionsdata"].contains(url.pathExtension),
+                let doc = try? JSONSerialization.jsonObject(with: data)
+            {
+                inventory[key] = try JSONSerialization.data(withJSONObject: doc, options: .sortedKeys)
+            } else {
+                inventory[key] = data
+            }
+        }
+        if let reference {
+            guard reference == inventory else { throw TrialFailure.bundleMismatch }
+        } else {
+            reference = inventory
+        }
+        return matches
+    }
+}
