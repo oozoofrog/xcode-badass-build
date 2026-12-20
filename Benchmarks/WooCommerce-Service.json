@@ -1,0 +1,406 @@
+{
+  "commit": "61f018fcf8f434128fab28f92dd6371f42fe9e77",
+  "target": "NotificationServiceExtension",
+  "engine": "paired",
+  "configuration": "Debug",
+  "arch": "arm64",
+  "xbb_sha256": "e5805376d214925976a848601e4c3da9bfe31caf5c28252626d43e9abe7685c5",
+  "lock_sha256": "a48fb96dfd005ecad85a2b2826290a25289101f5a894c92a7b3c49e6f2dd8bd2",
+  "macos": "27.3",
+  "chip": "Apple M4 Pro",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "sdk": "27.3",
+  "indexing": false,
+  "coverage": false,
+  "sources": [
+    "WooCommerce/NotificationServiceExtension/NotificationService.swift",
+    "WooCommerce/Classes/Extensions/Dictionary+Woo.swift",
+    "WooCommerce/Classes/Notifications/PushNotificationRegistrationState.swift",
+    "WooCommerce/Classes/Notifications/PushNotificationSharedConstants.swift"
+  ],
+  "probe": "WooCommerce/NotificationServiceExtension/NotificationService.swift",
+  "runs_requested": 5,
+  "rounds": [
+    {
+      "warmup": true,
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ],
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797749791.471744,
+            "seconds": 18.04282695800066,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "00-xcodebuild-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749809.614599,
+            "seconds": 8.915010750002693,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "00-xcodebuild-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749818.629293,
+            "seconds": 9.341615292010829,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "00-xcodebuild-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749828.0691478,
+            "seconds": 9.306673207989661,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "00-xcodebuild-restore.log"
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797749837.5038028,
+            "seconds": 0.5196005000034347,
+            "verified_image": "NotificationServiceExtension",
+            "log": "00-xbb-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749838.0918489,
+            "seconds": 0.02869758300948888,
+            "verified_image": "NotificationServiceExtension",
+            "log": "00-xbb-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749838.189038,
+            "seconds": 0.5154612500045914,
+            "verified_image": "NotificationServiceExtension",
+            "log": "00-xbb-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749838.773603,
+            "seconds": 0.5144864169997163,
+            "verified_image": "NotificationServiceExtension",
+            "log": "00-xbb-restore.log"
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ],
+      "samples": {
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797749839.357381,
+            "seconds": 0.5162920829898212,
+            "verified_image": "NotificationServiceExtension",
+            "log": "01-xbb-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749839.942454,
+            "seconds": 0.027429624984506518,
+            "verified_image": "NotificationServiceExtension",
+            "log": "01-xbb-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749840.037415,
+            "seconds": 0.5152027499862015,
+            "verified_image": "NotificationServiceExtension",
+            "log": "01-xbb-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749840.619993,
+            "seconds": 0.5238269589899573,
+            "verified_image": "NotificationServiceExtension",
+            "log": "01-xbb-restore.log"
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797749841.213901,
+            "seconds": 11.404798500007018,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "01-xcodebuild-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749852.718462,
+            "seconds": 8.900422249978874,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "01-xcodebuild-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749861.716434,
+            "seconds": 9.332667333976133,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "01-xcodebuild-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749871.152766,
+            "seconds": 10.107560083008138,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "01-xcodebuild-restore.log"
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ],
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797749881.388312,
+            "seconds": 18.652586375013925,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "02-xcodebuild-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749900.218097,
+            "seconds": 15.972153749986319,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "02-xcodebuild-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749916.364674,
+            "seconds": 16.764524583006278,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "02-xcodebuild-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749933.2941031,
+            "seconds": 16.3030826250033,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "02-xcodebuild-restore.log"
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797749949.791411,
+            "seconds": 0.6819473329815082,
+            "verified_image": "NotificationServiceExtension",
+            "log": "02-xbb-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749950.578423,
+            "seconds": 0.05646866699680686,
+            "verified_image": "NotificationServiceExtension",
+            "log": "02-xbb-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749950.834634,
+            "seconds": 0.6609004999918398,
+            "verified_image": "NotificationServiceExtension",
+            "log": "02-xbb-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749951.6362472,
+            "seconds": 0.6705581670103129,
+            "verified_image": "NotificationServiceExtension",
+            "log": "02-xbb-restore.log"
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ],
+      "samples": {
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797749952.429156,
+            "seconds": 0.6725570409907959,
+            "verified_image": "NotificationServiceExtension",
+            "log": "03-xbb-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749953.207787,
+            "seconds": 0.05712075001792982,
+            "verified_image": "NotificationServiceExtension",
+            "log": "03-xbb-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749953.413653,
+            "seconds": 0.7574977499898523,
+            "verified_image": "NotificationServiceExtension",
+            "log": "03-xbb-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797749954.2714062,
+            "seconds": 0.650365250010509,
+            "verified_image": "NotificationServiceExtension",
+            "log": "03-xbb-restore.log"
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797749955.0259929,
+            "seconds": 19.064375791000202,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "03-xcodebuild-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797749974.35635,
+            "seconds": 16.38899316699826,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "03-xcodebuild-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797749990.913676,
+            "seconds": 16.826159124990227,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "03-xcodebuild-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797750007.9301388,
+            "seconds": 15.512238791998243,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "03-xcodebuild-restore.log"
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ],
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797750023.647435,
+            "seconds": 13.540561916015577,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "04-xcodebuild-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797750037.2981079,
+            "seconds": 9.333402875025058,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "04-xcodebuild-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797750046.744169,
+            "seconds": 9.65269575000275,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "04-xcodebuild-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797750056.495071,
+            "seconds": 9.730324667005334,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "04-xcodebuild-restore.log"
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797750066.356282,
+            "seconds": 0.599206500017317,
+            "verified_image": "NotificationServiceExtension",
+            "log": "04-xbb-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797750067.0282261,
+            "seconds": 0.03025529201840982,
+            "verified_image": "NotificationServiceExtension",
+            "log": "04-xbb-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797750067.132597,
+            "seconds": 0.5623069999855943,
+            "verified_image": "NotificationServiceExtension",
+            "log": "04-xbb-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797750067.76524,
+            "seconds": 0.5333526250033174,
+            "verified_image": "NotificationServiceExtension",
+            "log": "04-xbb-restore.log"
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ],
+      "samples": {
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797750068.4102368,
+            "seconds": 0.5713225829822477,
+            "verified_image": "NotificationServiceExtension",
+            "log": "05-xbb-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797750069.052033,
+            "seconds": 0.02785233297618106,
+            "verified_image": "NotificationServiceExtension",
+            "log": "05-xbb-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797750069.148663,
+            "seconds": 0.5480450830073096,
+            "verified_image": "NotificationServiceExtension",
+            "log": "05-xbb-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797750069.771586,
+            "seconds": 0.5459799999953248,
+            "verified_image": "NotificationServiceExtension",
+            "log": "05-xbb-restore.log"
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797750070.392786,
+            "seconds": 12.230563666991657,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "05-xcodebuild-clean.log"
+          },
+          "noop": {
+            "started_at_unix": 1797750082.727422,
+            "seconds": 9.525957500009099,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "05-xcodebuild-noop.log"
+          },
+          "edit": {
+            "started_at_unix": 1797750092.363172,
+            "seconds": 9.988794291974045,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "05-xcodebuild-edit.log"
+          },
+          "restore": {
+            "started_at_unix": 1797750102.4584022,
+            "seconds": 9.96241441598977,
+            "verified_image": "NotificationServiceExtension.debug.dylib",
+            "log": "05-xcodebuild-restore.log"
+          }
+        }
+      }
+    }
+  ],
+  "median_seconds": {
+    "xcodebuild": {
+      "clean": 13.540561916015577,
+      "noop": 9.525957500009099,
+      "edit": 9.988794291974045,
+      "restore": 10.107560083008138
+    },
+    "xbb": {
+      "clean": 0.599206500017317,
+      "noop": 0.03025529201840982,
+      "edit": 0.5623069999855943,
+      "restore": 0.5459799999953248
+    }
+  }
+}
