@@ -151,8 +151,55 @@ final class ProjectTests: XCTestCase {
         """
     }
 
+    func testStandaloneExtensionRequiresExplicitSimulatorSelection() throws {
+        try fixture(
+            otherType: "app-extension", otherPhases: "sources",
+            sourceFiles: "mainBuild, intentBuild, plainBuild", extraObjects: intentObjects()
+        ) { project, _ in
+            func load(_ name: String?, sdk: String = "iphonesimulator") throws -> [BuildTarget] {
+                try Project.load(project, target: name, configuration: "Debug", sdk: sdk)
+            }
+            XCTAssertEqual(try load(nil).last?.name, "Example App")
+            let targets = try load("Other")
+            XCTAssertEqual(targets.map(\.name), ["Other"])
+            let root = try XCTUnwrap(targets.last)
+            XCTAssertTrue(root.isApp)
+            XCTAssertEqual(root.settings["WRAPPER_EXTENSION"], "appex")
+            XCTAssertEqual(root.settings["EXECUTABLE_NAME"], "Other")
+            XCTAssertEqual(root.settings["FULL_PRODUCT_NAME"], "Other.appex")
+            XCTAssertEqual(root.settings["PRODUCT_BUNDLE_PACKAGE_TYPE"], "XPC!")
+            XCTAssertEqual(root.settings["APPLICATION_EXTENSION_API_ONLY"], "YES")
+            XCTAssertEqual(
+                root.intentDefinitions.map(\.lastPathComponent), ["Actions.intentdefinition", "Plain.intentdefinition"])
+            XCTAssertEqual(root.resources.map(\.lastPathComponent), ["Actions.strings"])
+            for sdk in ["macosx", "iphoneos", "watchsimulator"] {
+                XCTAssertThrowsError(try load("Other", sdk: sdk))
+            }
+        }
+    }
+
+    func testRejectsExtensionScriptsAndNonStaticDependencies() throws {
+        try fixture(otherType: "app-extension", otherPhases: "sources, script") { project, _ in
+            XCTAssertThrowsError(
+                try Project.load(project, target: "Other", configuration: "Debug", sdk: "iphonesimulator")
+            ) { error in
+                XCTAssertTrue(String(describing: error).contains("PBXShellScriptBuildPhase (SwiftLint)"))
+            }
+        }
+        try fixture(
+            appFields: "dependencies = (extensionDep);", otherType: "app-extension", otherPhases: "sources",
+            extraObjects: "extensionDep = { isa = PBXTargetDependency; target = other; };"
+        ) { project, _ in
+            XCTAssertThrowsError(
+                try Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator")
+            ) { error in
+                XCTAssertTrue(String(describing: error).contains("Non-static target dependency Other"))
+            }
+        }
+    }
+
     func testReportsAmbiguousApplicationAndMissingConfiguration() throws {
-        try fixture(extraTarget: true) { project, _ in
+        try fixture(otherType: "application") { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
                 guard case ProjectError.target = error else { return XCTFail("Unexpected error \(error)") }
@@ -215,6 +262,36 @@ final class ProjectTests: XCTestCase {
         }
     }
 
+    func testInfersOnlyOneVisibleWrapperPackageWithAManifest() throws {
+        try fixture(
+            appFields: "packageProductDependencies = (dependency);",
+            projectFields: "packageReferences = ();", groupChildren: "modules, otherFolder",
+            extraObjects: """
+                modules = { isa = PBXFileReference; sourceTree = SOURCE_ROOT; lastKnownFileType = wrapper; path = Modules; };
+                otherFolder = { isa = PBXFileReference; explicitFileType = wrapper; path = Extras; };
+                detached = { isa = PBXFileReference; lastKnownFileType = wrapper; path = Detached; };
+                dependency = { isa = XCSwiftPackageProductDependency; productName = Support; };
+                """
+        ) { project, root in
+            func load() throws -> [LocalProduct] {
+                try Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator").flatMap(
+                    \.packages)
+            }
+            func package(_ name: String) throws -> URL {
+                let directory = root.appending(path: name, directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try Data().write(to: directory.appending(path: "Package.swift"))
+                return directory
+            }
+            _ = try package("Detached")
+            XCTAssertThrowsError(try load())
+            let modules = try package("Modules")
+            XCTAssertEqual(try load(), [LocalProduct(directory: modules, product: "Support")])
+            _ = try package("Extras")
+            XCTAssertThrowsError(try load())
+        }
+    }
+
     func testRejectsRemoteAndAmbiguousPackageProducts() throws {
         try fixture(
             appFields: "packageProductDependencies = (dependency);",
@@ -255,9 +332,11 @@ final class ProjectTests: XCTestCase {
         appFields: String = "",
         appPhases: String = "sources, resources, frameworks",
         mainBuildFields: String = "",
-        extraTarget: Bool = false,
+        otherType: String? = nil,
+        otherPhases: String = "",
         libraryFields: String = "",
         projectFields: String = "",
+        groupChildren: String = "",
         frameworkFiles: String = "appKitBuild, libBuild",
         sourceFiles: String = "mainBuild",
         librarySourceFiles: String = "coreBuild",
@@ -276,8 +355,8 @@ final class ProjectTests: XCTestCase {
                 archiveVersion = 1;
                 objectVersion = 77;
                 objects = {
-                    project = { isa = PBXProject; mainGroup = root; targets = (app, lib\(extraTarget ? ", other" : "")); buildConfigurationList = projectList; developmentRegion = fr; \(projectFields) };
-                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (files, core, appProduct, libProduct, appKit, sync); };
+                    project = { isa = PBXProject; mainGroup = root; targets = (app, lib\(otherType == nil ? "" : ", other")); buildConfigurationList = projectList; developmentRegion = fr; \(projectFields) };
+                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (files, core, appProduct, libProduct, appKit, sync, \(groupChildren)); };
                     files = { isa = PBXGroup; name = VirtualName; path = Files; sourceTree = "<group>"; children = (main, catalog, localizations); };
                     main = { isa = PBXFileReference; sourceTree = "<group>"; path = Main.swift; };
                     catalog = { isa = PBXFileReference; sourceTree = "<group>"; path = Media.xcassets; };
@@ -291,7 +370,7 @@ final class ProjectTests: XCTestCase {
                     syncExceptions = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; membershipExceptions = (Ignore.swift, Excluded); };
                     app = { isa = PBXNativeTarget; name = "Example App"; productType = "com.apple.product-type.application"; productReference = appProduct; buildConfigurationList = appList; buildPhases = (\(appPhases)); \(appFields) };
                     lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static"; productReference = libProduct; buildConfigurationList = libList; buildPhases = (libSources); \(libraryFields) };
-                    other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.application"; buildConfigurationList = appList; buildPhases = (); };
+                    other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.\(otherType ?? "application")"; buildConfigurationList = appList; buildPhases = (\(otherPhases)); };
                     sources = { isa = PBXSourcesBuildPhase; files = (\(sourceFiles)); };
                     resources = { isa = PBXResourcesBuildPhase; files = (catalogBuild, localizationBuild); };
                     frameworks = { isa = PBXFrameworksBuildPhase; files = (\(frameworkFiles)); };

@@ -10,6 +10,16 @@ struct Artifact {
 }
 
 struct Compiler {
+    static func onlySwiftDefines(_ flags: [String]) -> Bool {
+        var tokens = flags.makeIterator()
+        while let flag = tokens.next() {
+            guard flag.hasPrefix("-D") else { return false }
+            let name = flag == "-D" ? tokens.next() : String(flag.dropFirst(2))
+            guard let name, name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { return false }
+        }
+        return true
+    }
+
     let target: BuildTarget
     let settings: [String: String]
     let options: Options
@@ -129,11 +139,12 @@ struct Compiler {
         let previous = Record.read(state)
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         var external = [
-            "SWIFT_OBJC_BRIDGING_HEADER", "OTHER_SWIFT_FLAGS", "OTHER_LDFLAGS", "HEADER_SEARCH_PATHS",
+            "SWIFT_OBJC_BRIDGING_HEADER", "OTHER_LDFLAGS", "HEADER_SEARCH_PATHS",
             "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS",
         ]
         if settings["XBB_BRIDGE_DIGEST"] != nil { external.removeAll { $0 == "SWIFT_OBJC_BRIDGING_HEADER" } }
-        let cacheable = other.isEmpty && !external.contains { !(settings[$0] ?? "").isEmpty }
+        let definesOnly = try Self.onlySwiftDefines(list("OTHER_SWIFT_FLAGS"))
+        let cacheable = other.isEmpty && definesOnly && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         let batchCount: Int? =
             switch schedule {

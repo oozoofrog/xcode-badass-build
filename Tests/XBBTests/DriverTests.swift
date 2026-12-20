@@ -3,6 +3,14 @@ import XCTest
 @testable import XBB
 
 final class DriverTests: XCTestCase {
+    func testOnlySwiftDefinesAreSelfContained() {
+        XCTAssertTrue(Compiler.onlySwiftDefines([]))
+        XCTAssertTrue(Compiler.onlySwiftDefines(["-D", "DEBUG", "-DFEATURE_1"]))
+        for flags in [["-D"], ["-D", "-I"], ["-D", "@file"], ["-DDEBUG", "-I", "/tmp"], ["-Xfrontend"]] {
+            XCTAssertFalse(Compiler.onlySwiftDefines(flags))
+        }
+    }
+
     func testRejectsAmbiguousOptions() {
         for args in [
             ["build", "--sdk", "iphoneos"], ["build", "--jobs", "0"], ["build", "--project"],

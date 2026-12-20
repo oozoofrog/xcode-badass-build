@@ -7,13 +7,7 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
     let root = targets.last!
     let tools = graph.tools
     let runner = graph.runner
-    let xcode = (0..<5).reduce(tools.bin) { url, _ in url.deletingLastPathComponent() }
-    let version =
-        try PropertyListSerialization.propertyList(
-            from: Data(contentsOf: xcode.appendingPathComponent("version.plist")), format: nil) as? [String: Any]
-    guard let buildVersion = version?["ProductBuildVersion"] as? String else {
-        throw BuildError("No Xcode build version")
-    }
+    let buildVersion = try tools.xcodeBuildVersion()
     let base = state.appendingPathComponent(
         try digest([options.project.path, root.name, options.configuration, tools.sdk.rawValue]))
     let platforms = graph.platforms

@@ -125,7 +125,7 @@ struct Project {
             let requested = name.map { "\"\($0)\"" } ?? "the application"
             throw ProjectError.target("Could not select \(requested). Application targets: \(available)")
         }
-        guard target.isApplication else {
+        guard target.isApplication || (target.isAppExtension && sdk == "iphonesimulator") else {
             throw ProjectError.unsupported("Target \(target.name) has product type \(target.productType)")
         }
         let projectConfig = try config(for: project, named: configuration)
@@ -151,9 +151,6 @@ struct Project {
             let current = try object(id)
             guard active.insert(id).inserted else {
                 throw ProjectError.invalid("Target dependency cycle at \(current.name)")
-            }
-            guard current.isApplication || current.isStaticLibrary, current.isa == "PBXNativeTarget" else {
-                throw ProjectError.unsupported("Target \(current.name) has product type \(current.productType)")
             }
             guard id == target.id || current.isStaticLibrary else {
                 throw ProjectError.unsupported("Non-static target dependency \(current.name)")
@@ -196,7 +193,7 @@ struct Project {
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
-                    isApp: current.isApplication
+                    isApp: id == target.id
                 ))
             active.remove(id)
             complete.insert(id)
@@ -242,6 +239,9 @@ struct Project {
             resolver.assign(.scalar(sdk + sdkVersion), to: "SDK_NAME")
         }
         let settings = try resolver.resolve()
+        if target.isBundle, settings["WRAPPER_EXTENSION"] != (target.isAppExtension ? "appex" : "app") {
+            throw ProjectError.unsupported("Custom WRAPPER_EXTENSION in \(target.name)")
+        }
         if let platforms = settings["SUPPORTED_PLATFORMS"], !platforms.isEmpty,
             !platforms.split(whereSeparator: \.isWhitespace).contains(Substring(sdk))
         {
@@ -296,7 +296,12 @@ struct Project {
         if let package = try dependency.string("package") {
             reference = try object(package)
         } else {
-            let localReferences = try project.ids("packageReferences")
+            let references = try project.ids("packageReferences")
+            if references.isEmpty, let directory = try wrapperPackage(settings: settings) {
+                return LocalProduct(directory: directory, product: product)
+            }
+            let localReferences =
+                try references
                 .map { try object($0) }
                 .filter { $0.isa == "XCLocalSwiftPackageReference" }
             guard let only = localReferences.first, localReferences.count == 1 else {
@@ -310,6 +315,29 @@ struct Project {
         let path = try reference.requiredString("relativePath")
         let directory = try inputURL(path, relativeTo: root, settings: settings)
         return LocalProduct(directory: directory, product: product)
+    }
+
+    // Xcode can reference a local package as a wrapper in the project navigator,
+    // with no XCLocalSwiftPackageReference or package ID on its products.
+    private func wrapperPackage(settings: [String: String]) throws -> URL? {
+        var pending = [try project.requiredString("mainGroup")]
+        var seen = Set<String>()
+        var packages = Set<URL>()
+        while let id = pending.popLast() {
+            guard seen.insert(id).inserted, let ref = objects[id] else { continue }
+            if ref.isa == "PBXGroup" {
+                pending += try ref.ids("children")
+            } else if ref.isa == "PBXFileReference",
+                try (ref.string("explicitFileType") ?? ref.string("lastKnownFileType")) == "wrapper"
+            {
+                let directory = try fileURL(ref, settings: settings)
+                let manifest = directory.appendingPathComponent("Package.swift")
+                if (try? manifest.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                    packages.insert(directory)
+                }
+            }
+        }
+        return packages.count == 1 ? packages.first : nil
     }
 
     private func dependencyID(_ dependency: PBXObject) throws -> String {
@@ -338,7 +366,7 @@ struct Project {
         var result = BuildInputs()
         var phaseKinds: [String: String] = [:]
         let acceptsIntents =
-            target.isApplication && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
+            target.isBundle && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
         for phaseID in try target.ids("buildPhases") {
             let phase = try object(phaseID)
             try phase.rejectPlatformFilters()
@@ -445,6 +473,9 @@ struct Project {
             )
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
+        }
+        if target.isAppExtension, !result.sources.contains(where: { $0.pathExtension == "swift" }) {
+            throw ProjectError.unsupported("App extension \(target.name) requires Swift sources")
         }
         if result.sources.contains(where: { $0.pathExtension == "intentdefinition" }) {
             let language = settings["INTENTS_CODEGEN_LANGUAGE"] ?? "Automatic"
@@ -673,6 +704,8 @@ struct PBXObject {
     var name: String { (fields["name"] as? String) ?? id }
     var productType: String { (fields["productType"] as? String) ?? "(none)" }
     var isApplication: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.application" }
+    var isAppExtension: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.app-extension" }
+    var isBundle: Bool { isApplication || isAppExtension }
     var isStaticLibrary: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.library.static" }
 
     func string(_ key: String) throws -> String? {
@@ -758,12 +791,16 @@ struct BuildSettings {
             "SDKROOT": sdk,
             "PRODUCT_NAME": "$(TARGET_NAME)",
             "PRODUCT_MODULE_NAME": "$(PRODUCT_NAME:c99extidentifier)",
-            "EXECUTABLE_NAME": target.isApplication ? "$(PRODUCT_NAME)" : "lib$(PRODUCT_NAME).a",
-            "FULL_PRODUCT_NAME": target.isApplication ? "$(PRODUCT_NAME).app" : "lib$(PRODUCT_NAME).a",
-            "WRAPPER_EXTENSION": target.isApplication ? "app" : "",
+            "EXECUTABLE_NAME": target.isBundle ? "$(PRODUCT_NAME)" : "lib$(PRODUCT_NAME).a",
+            "FULL_PRODUCT_NAME": target.isBundle ? "$(PRODUCT_NAME).$(WRAPPER_EXTENSION)" : "lib$(PRODUCT_NAME).a",
+            "WRAPPER_EXTENSION": target.isAppExtension ? "appex" : (target.isApplication ? "app" : ""),
         ]
         for (key, value) in defaults {
             assign(.scalar(value), to: key)
+        }
+        if target.isAppExtension {
+            assign(.scalar("XPC!"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")
+            assign(.scalar("YES"), to: "APPLICATION_EXTENSION_API_ONLY")
         }
     }
 

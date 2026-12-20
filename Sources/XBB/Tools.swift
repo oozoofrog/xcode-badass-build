@@ -79,6 +79,17 @@ struct Toolchain {
     let bin: URL
     let identity: String
 
+    func xcodeBuildVersion() throws -> String {
+        let xcode = (0..<5).reduce(bin) { url, _ in url.deletingLastPathComponent() }
+        let version =
+            try PropertyListSerialization.propertyList(
+                from: Data(contentsOf: xcode.appendingPathComponent("version.plist")), format: nil) as? [String: Any]
+        guard let build = version?["ProductBuildVersion"] as? String else {
+            throw BuildError("No Xcode build version")
+        }
+        return build
+    }
+
     init(_ sdk: SDK, bin: URL, runner: Runner) throws {
         self.sdk = sdk
         self.bin = bin

@@ -16,7 +16,8 @@ func build(_ request: Options) async throws -> URL {
         let options = effective
         let app = resolved.targets.last!
         let product = try component(app.settings["PRODUCT_NAME"] ?? app.name)
-        let output = directory.appendingPathComponent(product + ".app")
+        let suffix = app.settings["WRAPPER_EXTENSION"] == "appex" ? ".appex" : ".app"
+        let output = directory.appendingPathComponent(product + suffix)
         if resolved.modern {
             return try await buildModern(options, graph: resolved, state: state, output: output)
         }
@@ -57,9 +58,20 @@ private struct BuildGraph {
             try mkdir(work)
             let deps = closure[target.name] ?? []
             let libraries = targets.filter { deps.contains($0.name) }.compactMap { built[$0.name] }
-            let minimum = target.settings[tools.sdk.platform.deployment] ?? tools.version
+            var settings = target.settings
+            if settings["WRAPPER_EXTENSION"] == "appex" {
+                settings["XCODE_PRODUCT_BUILD_VERSION"] = try tools.xcodeBuildVersion()
+                settings["XBB_INTENTS"] = "YES"
+                if let path = settings["CODE_SIGN_ENTITLEMENTS"], !path.isEmpty {
+                    settings["XBB_SIMULATED_ENTITLEMENTS"] = "YES"
+                    settings["XBB_ENTITLEMENTS_DIGEST"] = try fingerprint([
+                        URL(fileURLWithPath: path, relativeTo: runner.directory)
+                    ])
+                }
+            }
+            let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
             return Compiler(
-                target: target, settings: target.settings, options: options, tools: tools,
+                target: target, settings: settings, options: options, tools: tools,
                 runner: runner.owned(by: target.name),
                 work: work, triple: tools.sdk.triple(minimum), libraries: libraries)
         }
@@ -165,7 +177,11 @@ extension Compiler {
         defer { try? FileManager.default.removeItem(at: stage) }
         let staged = stage.appendingPathComponent(output.lastPathComponent)
         try FileManager.default.copyItem(at: template, to: staged)
-        try bundle(at: staged).finish(executable: built.code.binary)
+        try bundle(at: staged).finish(executable: built.code.binary) {
+            if settings["XBB_INTENTS"] == "YES" {
+                try prepareIntents(in: staged, built: built, children: [])
+            }
+        }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(staged, as: output, owner: owner)
         try Record(input: package, output: fingerprint([output])).write(to: receipt)
