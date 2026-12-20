@@ -1,0 +1,443 @@
+{
+  "mode": "whole",
+  "binaries": {
+    "before": "d952095086976938291dcf4f097ce66f8542b5e52aa768d2604ea9c0630fcfb0",
+    "after": "6b001745ef3c95e9a200e03555ebb4040d5022b4b112aed861081371ce117b4e"
+  },
+  "samples": [
+    {
+      "round": 0,
+      "warmup": true,
+      "tool": "after",
+      "steps": {
+        "clean": {
+          "seconds": 0.5262617499975022,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.02328424999723211,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.3496777919935994,
+          "revision": 2,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "restore": {
+          "seconds": 0.34337712501292117,
+          "revision": 1,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        }
+      }
+    },
+    {
+      "round": 0,
+      "warmup": true,
+      "tool": "before",
+      "steps": {
+        "clean": {
+          "seconds": 0.5197150000021793,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.023460083990357816,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.531758292025188,
+          "revision": 2,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "restore": {
+          "seconds": 0.524343333003344,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        }
+      }
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "tool": "before",
+      "steps": {
+        "clean": {
+          "seconds": 0.5357452499738429,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.027578249981161207,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.5283824169891886,
+          "revision": 2,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "restore": {
+          "seconds": 0.5210323329956736,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        }
+      }
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "tool": "after",
+      "steps": {
+        "clean": {
+          "seconds": 0.5265862089872826,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.026870250003412366,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.3323199579899665,
+          "revision": 2,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "restore": {
+          "seconds": 0.33844704102375545,
+          "revision": 1,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        }
+      }
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "tool": "after",
+      "steps": {
+        "clean": {
+          "seconds": 0.5417811249790248,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.023492875014198944,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.3382564580242615,
+          "revision": 2,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "restore": {
+          "seconds": 0.33954079099930823,
+          "revision": 1,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        }
+      }
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "tool": "before",
+      "steps": {
+        "clean": {
+          "seconds": 0.5351587499899324,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.022777375008445233,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.5213803749938961,
+          "revision": 2,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "restore": {
+          "seconds": 0.5280398330069147,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        }
+      }
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "tool": "before",
+      "steps": {
+        "clean": {
+          "seconds": 0.5336727499961853,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.023028249997878447,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.531657208019169,
+          "revision": 2,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "restore": {
+          "seconds": 0.5370390419848263,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        }
+      }
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "tool": "after",
+      "steps": {
+        "clean": {
+          "seconds": 0.5351346250099596,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.023178875009762123,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.34555066699977033,
+          "revision": 2,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "restore": {
+          "seconds": 0.3399837500182912,
+          "revision": 1,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        }
+      }
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "tool": "after",
+      "steps": {
+        "clean": {
+          "seconds": 0.5229855419893283,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.026972124993335456,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.33072320799692534,
+          "revision": 2,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "restore": {
+          "seconds": 0.3394418749958277,
+          "revision": 1,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        }
+      }
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "tool": "before",
+      "steps": {
+        "clean": {
+          "seconds": 0.5234328749938868,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.026759290980407968,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.53392674998031,
+          "revision": 2,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "restore": {
+          "seconds": 0.5377479160088114,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        }
+      }
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "tool": "before",
+      "steps": {
+        "clean": {
+          "seconds": 0.5335454590094741,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.023731958004646003,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.5264721249986906,
+          "revision": 2,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "restore": {
+          "seconds": 0.5275032919889782,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        }
+      }
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "tool": "after",
+      "steps": {
+        "clean": {
+          "seconds": 0.5312871249916498,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 1
+        },
+        "noop": {
+          "seconds": 0.02573233301518485,
+          "revision": 1,
+          "relink": false,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "edit": {
+          "seconds": 0.35791816702112556,
+          "revision": 2,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        },
+        "restore": {
+          "seconds": 0.3415220419992693,
+          "revision": 1,
+          "relink": true,
+          "caller_objects": 1,
+          "rewritten": 0
+        }
+      }
+    }
+  ],
+  "median_seconds": {
+    "before": {
+      "clean": 0.5336727499961853,
+      "noop": 0.023731958004646003,
+      "edit": 0.5283824169891886,
+      "restore": 0.5280398330069147
+    },
+    "after": {
+      "clean": 0.5312871249916498,
+      "noop": 0.02573233301518485,
+      "edit": 0.3382564580242615,
+      "restore": 0.33954079099930823
+    }
+  }
+}
