@@ -6,6 +6,10 @@ XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로
 
 기존 회귀 테스트에는 러너스 하트 3.1.0 (105)의 arm64 Debug 시뮬레이터 빌드를 사용한다. iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [측정 결과와 조건](Benchmarks/README.md)에서 클린 빌드, 소스 변경 후 증분 빌드, 무변경 재빌드를 구분한다.
 
+## 빌드 전에 프로젝트 구조 확인하기
+
+기존 Xcode 프로젝트에는 `xbb inspect --inventory --project App.xcodeproj --target App`을 사용할 수 있다. 패키지 매니페스트나 빌드 스크립트를 실행하지 않고 프로젝트에 선언된 의존성과 빌드 단계를 JSON으로 출력한다. `--target`을 생략하면 전체 타깃을 표시한다. 동기화 폴더의 실제 소스 수와 빌드 가능 여부는 일반 `xbb inspect`와 빌드 결과로 확인한다. [WooCommerce 검토와 재현 절차](Benchmarks/WooCommerce.md)에 실제 프로젝트의 예가 있다.
+
 ## Pocket Casts 빌드
 
 iOS 시뮬레이터용 `PodcastsIntents` 확장은 `xbb build`로 직접 빌드한다. 메인 앱의 `xbb rebuild`는 고정된 커밋과 준비된 Xcode 결과를 사용해 메인 타깃 전용 Swift 소스의 변경을 컴파일한다. [준비 절차와 측정 범위](Benchmarks/PublicApps.md)를 먼저 확인한다.

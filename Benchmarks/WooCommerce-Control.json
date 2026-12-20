@@ -1,0 +1,350 @@
+{
+  "commit": "61f018fcf8f434128fab28f92dd6371f42fe9e77",
+  "configuration": "Debug",
+  "public_templates": 2,
+  "scheme": "WooCommerce",
+  "swift_inputs_by_target": {
+    "NotificationExtension": 10,
+    "NotificationServiceExtension": 4,
+    "StoreWidgetsExtension": 52,
+    "WatchWidgetsExtension": 7,
+    "Woo Watch App": 40,
+    "WooCommerce": 2017,
+    "WordPressAuthenticator": 178
+  },
+  "engine": "xcodebuild",
+  "scope": "single diagnostic cycle, not paired",
+  "arch": "arm64",
+  "chip": "Apple M4 Pro",
+  "macos": "27.3",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "lock_sha256": "a48fb96dfd005ecad85a2b2826290a25289101f5a894c92a7b3c49e6f2dd8bd2",
+  "dependency_graph_targets": 160,
+  "pre_resolved_pins": 43,
+  "indexing": false,
+  "coverage": false,
+  "swiftlint": "skipped by CI setting",
+  "probe": "WooCommerce/Classes/ViewRelated/Dashboard/StoreDashboardView.swift",
+  "original": "dashboard-analytics-hub-button",
+  "replacement": "xbb-probe-analytics-hub-button",
+  "samples": {
+    "clean": {
+      "seconds": 177.07,
+      "verified_image": "WooCommerce.debug.dylib",
+      "warning_lines": 239,
+      "tasks": {
+        "SwiftCompile": {
+          "count": 628,
+          "total_seconds": 1164.227
+        },
+        "SwiftEmitModule": {
+          "count": 69,
+          "total_seconds": 105.773
+        },
+        "SwiftDriver": {
+          "count": 69,
+          "total_seconds": 56.678
+        },
+        "CompileAssetCatalogVariant": {
+          "count": 16,
+          "total_seconds": 45.311
+        },
+        "CompileXIB": {
+          "count": 167,
+          "total_seconds": 19.138
+        },
+        "ScanDependencies": {
+          "count": 132,
+          "total_seconds": 15.83
+        },
+        "ExtractAppIntentsMetadata": {
+          "count": 69,
+          "total_seconds": 12.198
+        },
+        "CompileStoryboard": {
+          "count": 18,
+          "total_seconds": 11.039
+        },
+        "Ld": {
+          "count": 99,
+          "total_seconds": 8.76
+        },
+        "CopyStringsFile": {
+          "count": 51,
+          "total_seconds": 7.499
+        },
+        "DataModelCompile": {
+          "count": 2,
+          "total_seconds": 6.834
+        },
+        "CompileC": {
+          "count": 132,
+          "total_seconds": 6.243
+        },
+        "ValidateEmbeddedBinary": {
+          "count": 5,
+          "total_seconds": 5.165
+        },
+        "GenerateAssetSymbols": {
+          "count": 14,
+          "total_seconds": 4.827
+        },
+        "PhaseScriptExecution": {
+          "count": 4,
+          "total_seconds": 3.545
+        },
+        "CodeSign": {
+          "count": 63,
+          "total_seconds": 3.033
+        },
+        "Copy": {
+          "count": 416,
+          "total_seconds": 1.752
+        },
+        "IntentDefinitionCompile": {
+          "count": 2,
+          "total_seconds": 1.168
+        },
+        "MappingModelCompile": {
+          "count": 1,
+          "total_seconds": 1.019
+        },
+        "RegisterExecutionPolicyException": {
+          "count": 38,
+          "total_seconds": 0.46
+        },
+        "SwiftGeneratePch": {
+          "count": 6,
+          "total_seconds": 0.376
+        },
+        "ProcessInfoPlistFile": {
+          "count": 38,
+          "total_seconds": 0.284
+        },
+        "AppIntentsSSUTraining": {
+          "count": 7,
+          "total_seconds": 0.208
+        },
+        "CopySwiftLibs": {
+          "count": 2,
+          "total_seconds": 0.187
+        },
+        "WriteAuxiliaryFile": {
+          "count": 817,
+          "total_seconds": 0.156
+        },
+        "Touch": {
+          "count": 38,
+          "total_seconds": 0.151
+        },
+        "ConstructStubExecutorLinkFileList": {
+          "count": 6,
+          "total_seconds": 0.123
+        },
+        "CpResource": {
+          "count": 58,
+          "total_seconds": 0.121
+        },
+        "GenerateTAPI": {
+          "count": 7,
+          "total_seconds": 0.085
+        },
+        "LinkStoryboards": {
+          "count": 4,
+          "total_seconds": 0.047
+        },
+        "ProcessProductPackagingDER": {
+          "count": 10,
+          "total_seconds": 0.044
+        },
+        "CpHeader": {
+          "count": 30,
+          "total_seconds": 0.034
+        },
+        "SwiftMergeGeneratedHeaders": {
+          "count": 69,
+          "total_seconds": 0.027
+        },
+        "LinkAssetCatalog": {
+          "count": 16,
+          "total_seconds": 0.023
+        },
+        "Validate": {
+          "count": 2,
+          "total_seconds": 0.015
+        },
+        "ProcessProductPackaging": {
+          "count": 10,
+          "total_seconds": 0.009
+        },
+        "CopyPlistFile": {
+          "count": 1,
+          "total_seconds": 0.0
+        },
+        "ValidateDevelopmentAssets": {
+          "count": 1,
+          "total_seconds": 0.0
+        }
+      }
+    },
+    "noop": {
+      "seconds": 27.743038833985338,
+      "started_at_unix": 1797749631.248928,
+      "objects": 2017,
+      "rewritten": 0,
+      "verified_image": "WooCommerce.debug.dylib",
+      "warning_lines": 0,
+      "tasks": {
+        "ValidateEmbeddedBinary": {
+          "count": 5,
+          "total_seconds": 3.225
+        },
+        "CodeSign": {
+          "count": 13,
+          "total_seconds": 1.072
+        },
+        "Copy": {
+          "count": 50,
+          "total_seconds": 0.655
+        },
+        "ProcessInfoPlistFile": {
+          "count": 38,
+          "total_seconds": 0.524
+        },
+        "CopySwiftLibs": {
+          "count": 2,
+          "total_seconds": 0.3
+        },
+        "PhaseScriptExecution": {
+          "count": 2,
+          "total_seconds": 0.099
+        },
+        "Validate": {
+          "count": 2,
+          "total_seconds": 0.018
+        },
+        "CpResource": {
+          "count": 1,
+          "total_seconds": 0.009
+        }
+      }
+    },
+    "edit": {
+      "seconds": 42.11947333300486,
+      "started_at_unix": 1797749659.2782762,
+      "objects": 2017,
+      "rewritten": 1,
+      "verified_image": "WooCommerce.debug.dylib",
+      "warning_lines": 12,
+      "tasks": {
+        "SwiftEmitModule": {
+          "count": 1,
+          "total_seconds": 14.854
+        },
+        "SwiftDriver": {
+          "count": 1,
+          "total_seconds": 6.37
+        },
+        "SwiftCompile": {
+          "count": 1,
+          "total_seconds": 1.469
+        },
+        "Ld": {
+          "count": 2,
+          "total_seconds": 1.165
+        },
+        "CodeSign": {
+          "count": 3,
+          "total_seconds": 0.884
+        },
+        "ExtractAppIntentsMetadata": {
+          "count": 1,
+          "total_seconds": 0.297
+        },
+        "CopySwiftLibs": {
+          "count": 1,
+          "total_seconds": 0.176
+        },
+        "ConstructStubExecutorLinkFileList": {
+          "count": 1,
+          "total_seconds": 0.088
+        },
+        "SwiftGeneratePch": {
+          "count": 1,
+          "total_seconds": 0.046
+        },
+        "PhaseScriptExecution": {
+          "count": 2,
+          "total_seconds": 0.045
+        },
+        "Validate": {
+          "count": 1,
+          "total_seconds": 0.013
+        },
+        "Copy": {
+          "count": 2,
+          "total_seconds": 0.006
+        }
+      }
+    },
+    "restore": {
+      "seconds": 41.92681599999196,
+      "started_at_unix": 1797749701.684824,
+      "objects": 2017,
+      "rewritten": 1,
+      "verified_image": "WooCommerce.debug.dylib",
+      "warning_lines": 12,
+      "tasks": {
+        "SwiftEmitModule": {
+          "count": 1,
+          "total_seconds": 14.759
+        },
+        "SwiftDriver": {
+          "count": 1,
+          "total_seconds": 6.778
+        },
+        "SwiftCompile": {
+          "count": 1,
+          "total_seconds": 1.437
+        },
+        "Ld": {
+          "count": 2,
+          "total_seconds": 1.141
+        },
+        "CodeSign": {
+          "count": 3,
+          "total_seconds": 0.91
+        },
+        "ExtractAppIntentsMetadata": {
+          "count": 1,
+          "total_seconds": 0.261
+        },
+        "CopySwiftLibs": {
+          "count": 1,
+          "total_seconds": 0.174
+        },
+        "ConstructStubExecutorLinkFileList": {
+          "count": 1,
+          "total_seconds": 0.09
+        },
+        "PhaseScriptExecution": {
+          "count": 2,
+          "total_seconds": 0.055
+        },
+        "SwiftGeneratePch": {
+          "count": 1,
+          "total_seconds": 0.047
+        },
+        "Validate": {
+          "count": 1,
+          "total_seconds": 0.015
+        },
+        "Copy": {
+          "count": 2,
+          "total_seconds": 0.004
+        }
+      }
+    }
+  }
+}

@@ -8,6 +8,8 @@
 | 2 | [WooCommerce](https://github.com/woocommerce/woocommerce-ios/tree/61f018fcf8f434128fab28f92dd6371f42fe9e77) | `xcodebuild` · `WooCommerce.xcworkspace` · 스킴 `WooCommerce` | `WooCommerce` |
 | 3 | [Telegram iOS](https://github.com/TelegramMessenger/Telegram-iOS/tree/4334a025cfdfcbf10ed5d98d5f07914797e7c19f) | Bazel · `debug_sim_arm64` | `//Telegram:Telegram` |
 
+[WooCommerce 빌드 검토](WooCommerce.md)에 전체 앱의 Xcode 기준 측정, XBB가 지원하는 독립 알림 서비스 확장과 재현 방법을 정리했다.
+
 ## Pocket Casts 측정 방법
 
 [측정 스크립트](../Scripts/benchmark-pocket-casts.py)는 출력 폴더 아래에 고정 커밋을 임시로 체크아웃한다. 기존 앱 작업 폴더는 건드리지 않는다. Xcode와 iOS·watchOS 시뮬레이터 SDK, Python 3.9 이상, Git, Make, Ruby와 `csv`가 필요하다. 앱과 패키지의 빌드 스크립트를 실행하므로 신뢰하는 환경에서 실행한다. 출력 경로에는 공백이 없어야 한다.
@@ -108,7 +110,7 @@ xbb inspect --project WooCommerce/WooCommerce.xcodeproj --target WooCommerce --c
 
 XBB `bcdfdd6`에서는 두 앱 모두 동기화 폴더를 기준으로 한 Debug 설정 파일 참조에서 멈췄다. 이제 `baseConfigurationReferenceAnchor`와 `baseConfigurationReferenceRelativePath`를 함께 읽는다. Pocket Casts의 설정 경로는 프로젝트 기준 `config/PocketCasts.debug.xcconfig`, WooCommerce는 `../config/WooCommerce.debug.xcconfig`다.
 
-Pocket Casts의 `Intents.intentdefinition`과 15개 언어의 번역을 별도 테스트 앱으로 빌드했다. XBB에서 생성한 Swift 파일 5개와 컴파일한 인텐트 정의가 Xcode 산출물과 바이트 단위로 같았고, 번역은 키와 값이 모두 일치했다. 정의를 변경하고 원복했을 때도 이를 확인했다. 메인 앱의 독립 `xbb build`는 `BUILT_PRODUCTS_DIR` 기준의 `../DerivedSources` 경로 처리에서 멈춘다. WooCommerce는 `SwiftLint` 스크립트 단계에서 멈춘다. 두 앱 모두 XBB 전체 빌드 시간은 측정하지 않았다.
+Pocket Casts의 `Intents.intentdefinition`과 15개 언어의 번역을 별도 테스트 앱으로 빌드했다. XBB에서 생성한 Swift 파일 5개와 컴파일한 인텐트 정의가 Xcode 산출물과 바이트 단위로 같았고, 번역은 키와 값이 모두 일치했다. 정의를 변경하고 원복했을 때도 이를 확인했다. 메인 앱의 독립 `xbb build`는 `BUILT_PRODUCTS_DIR` 기준의 `../DerivedSources` 경로 처리에서 멈춘다. WooCommerce 메인 앱은 `SwiftLint` 스크립트 단계에서 멈추며, 알림 서비스 확장은 XBB로 독립 빌드할 수 있다. 두 앱 모두 XBB 전체 빌드 시간은 측정하지 않았다.
 
 Telegram은 [공식 빌드 절차](https://github.com/TelegramMessenger/Telegram-iOS/blob/4334a025cfdfcbf10ed5d98d5f07914797e7c19f/README.md)와 [메인 앱 빌드 정의](https://github.com/TelegramMessenger/Telegram-iOS/blob/4334a025cfdfcbf10ed5d98d5f07914797e7c19f/Telegram/BUILD#L2033)를 확인했다. 메인 Xcode 프로젝트는 Bazel에서 생성한다. 저장소에 있는 Watch 프로젝트나 데모 앱을 측정하면 메인 앱과 작업 범위가 달라진다.
 
