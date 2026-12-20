@@ -31,6 +31,11 @@ extension Compiler {
                 throw BuildError("Invalid simulator entitlements for \(target.name)")
             }
             content["application-identifier"] = team + "." + bundle
+            if let groups = content["keychain-access-groups"] as? [String] {
+                var values = settings
+                values["AppIdentifierPrefix"] = team + "."
+                content["keychain-access-groups"] = groups.map { BuildSettings.substitute($0, values: values) }
+            }
             let xml = dir.appendingPathComponent("simulated.xcent")
             let der = xml.appendingPathExtension("der")
             try PropertyListSerialization.data(fromPropertyList: content, format: .xml, options: 0).write(to: xml)

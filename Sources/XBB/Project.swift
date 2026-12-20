@@ -317,24 +317,31 @@ struct Project {
         return LocalProduct(directory: directory, product: product)
     }
 
-    // Xcode can reference a local package as a wrapper in the project navigator,
-    // with no XCLocalSwiftPackageReference or package ID on its products.
-    private func wrapperPackage(settings: [String: String]) throws -> URL? {
+    private func navigatorItems(ofKind kind: String) throws -> [PBXObject] {
         var pending = [try project.requiredString("mainGroup")]
         var seen = Set<String>()
-        var packages = Set<URL>()
+        var result = [PBXObject]()
         while let id = pending.popLast() {
             guard seen.insert(id).inserted, let ref = objects[id] else { continue }
             if ref.isa == "PBXGroup" {
-                pending += try ref.ids("children")
-            } else if ref.isa == "PBXFileReference",
-                try (ref.string("explicitFileType") ?? ref.string("lastKnownFileType")) == "wrapper"
-            {
-                let directory = try fileURL(ref, settings: settings)
-                let manifest = directory.appendingPathComponent("Package.swift")
-                if (try? manifest.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-                    packages.insert(directory)
-                }
+                pending += try ref.ids("children").reversed()
+            } else if ref.isa == kind {
+                result.append(ref)
+            }
+        }
+        return result
+    }
+
+    // Xcode can reference a local package as a wrapper in the project navigator,
+    // with no XCLocalSwiftPackageReference or package ID on its products.
+    private func wrapperPackage(settings: [String: String]) throws -> URL? {
+        var packages = Set<URL>()
+        for ref in try navigatorItems(ofKind: "PBXFileReference") {
+            guard try (ref.string("explicitFileType") ?? ref.string("lastKnownFileType")) == "wrapper" else { continue }
+            let directory = try fileURL(ref, settings: settings)
+            let manifest = directory.appendingPathComponent("Package.swift")
+            if (try? manifest.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                packages.insert(directory)
             }
         }
         return packages.count == 1 ? packages.first : nil
@@ -464,12 +471,13 @@ struct Project {
             }
         }
 
-        let groups = try target.ids("fileSystemSynchronizedGroups")
-        for id in groups {
+        let owned = try target.ids("fileSystemSynchronizedGroups")
+        let shared = try navigatorItems(ofKind: "PBXFileSystemSynchronizedRootGroup")
+            .filter { !owned.contains($0.id) && $0.hasContent("exceptions") }
+        for id in owned + shared.map(\.id) {
             let group = try object(id, kind: "PBXFileSystemSynchronizedRootGroup")
-            let groupURL = try fileURL(group, settings: settings)
             let inferred = try synchronizedInputs(
-                group, at: groupURL, target: target, phaseKinds: phaseKinds, settings: settings
+                group, owned: owned.contains(id), target: target, phaseKinds: phaseKinds, settings: settings
             )
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
@@ -518,12 +526,12 @@ struct Project {
 
     private func synchronizedInputs(
         _ group: PBXObject,
-        at folder: URL,
+        owned: Bool,
         target: PBXObject,
         phaseKinds: [String: String],
         settings: [String: String]
     ) throws -> BuildInputs {
-        var excluded: Set<String> = []
+        var exceptions: Set<String> = []
         for id in try group.ids("exceptions") {
             let exception = try object(id)
             switch exception.isa {
@@ -535,7 +543,7 @@ struct Project {
                 }) {
                     throw ProjectError.unsupported("Synchronized file exception \(field) in \(target.name)")
                 }
-                excluded.formUnion(try exception.ids("membershipExceptions"))
+                exceptions.formUnion(try exception.ids("membershipExceptions"))
             case "PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet":
                 if phaseKinds[try exception.requiredString("buildPhase")] != nil {
                     throw ProjectError.unsupported("Synchronized build phase membership exceptions in \(target.name)")
@@ -544,6 +552,11 @@ struct Project {
                 throw ProjectError.unsupported("Synchronized group exception \(exception.isa)")
             }
         }
+        // Membership exceptions invert the group default. Other targets can opt
+        // into individual files without scanning the rest of the owning app.
+        guard owned || !exceptions.isEmpty else { return BuildInputs() }
+        let folder = try fileURL(group, settings: settings)
+        let excluded = owned ? exceptions : []
         let explicitFolders = Set(try group.ids("explicitFolders"))
         let explicitTypes = try group.dictionary("explicitFileTypes")
         let infoPlistPath = try settings["INFOPLIST_FILE"].flatMap { path -> String? in
@@ -556,22 +569,41 @@ struct Project {
         }
         let fileManager = FileManager.default
         var result = BuildInputs()
-        func scan(_ directory: URL, prefix: String) throws {
+        func scan(_ directory: URL, selected: Set<String>? = nil) throws {
             let contents: [URL]
-            do {
-                contents = try fileManager.contentsOfDirectory(
-                    at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                    options: [.skipsHiddenFiles]
-                ).sorted { $0.lastPathComponent < $1.lastPathComponent }
-            } catch {
-                throw ProjectError.invalid(
-                    "Cannot read synchronized folder \(directory.path): \(error.localizedDescription)")
+            if let selected {
+                let resolved = directory.resolvingSymlinksInPath()
+                contents = try selected.sorted().map { path in
+                    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+                    guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.contains("\0") })
+                    else { throw ProjectError.invalid("Invalid synchronized membership \(path)") }
+                    let entry = directory.appending(path: path)
+                    guard entry.resolvingSymlinksInPath().path == resolved.appending(path: path).path,
+                        fileManager.fileExists(atPath: entry.path)
+                    else { throw ProjectError.invalid("Unsafe or missing synchronized member \(path)") }
+                    return entry
+                }
+            } else {
+                do {
+                    contents = try fileManager.contentsOfDirectory(
+                        at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                        options: [.skipsHiddenFiles]
+                    ).sorted { $0.lastPathComponent < $1.lastPathComponent }
+                } catch {
+                    throw ProjectError.invalid(
+                        "Cannot read synchronized folder \(directory.path): \(error.localizedDescription)")
+                }
             }
             for entry in contents {
-                let name = entry.lastPathComponent
-                let path = prefix + name
-                let url = directory.appending(
-                    path: name, directoryHint: entry.hasDirectoryPath ? .isDirectory : .notDirectory)
+                // Directory enumeration can canonicalize /var to /private/var. Keep
+                // paths relative to the group as written in the project.
+                let url =
+                    selected != nil
+                    ? entry
+                    : directory.appending(
+                        path: entry.lastPathComponent,
+                        directoryHint: entry.hasDirectoryPath ? .isDirectory : .notDirectory)
+                let path = String(url.path.dropFirst(folder.path.count + 1))
                 guard !excluded.contains(path), url.path != infoPlistPath, url.path != entitlementsPath else {
                     continue
                 }
@@ -580,7 +612,10 @@ struct Project {
                 if explicitTypes[path] != nil, type == nil {
                     throw ProjectError.invalid("Invalid explicit file type for \(path)")
                 }
-                let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if !owned, values.isSymbolicLink == true {
+                    throw ProjectError.unsupported("Synchronized member symbolic link \(path)")
+                }
                 if explicitFolders.contains(path) || type == "folder" {
                     guard values.isDirectory == true else {
                         throw ProjectError.invalid("Synchronized folder reference \(path) is not a directory")
@@ -610,11 +645,11 @@ struct Project {
                     guard values.isSymbolicLink != true else {
                         throw ProjectError.unsupported("Synchronized folder symbolic link \(path)")
                     }
-                    try scan(url, prefix: path + "/")
+                    try scan(url)
                 }
             }
         }
-        try scan(folder, prefix: "")
+        try scan(folder, selected: owned ? nil : exceptions)
         return result
     }
 
@@ -928,7 +963,8 @@ struct BuildSettings {
         return word
     }
 
-    private static let variablePattern = try! NSRegularExpression(pattern: #"\$\(([^()]+)\)|\$\{([^{}]+)\}"#)
+    private static let variablePattern = try! NSRegularExpression(
+        pattern: #"\$\(([^()]+)\)|\$\{([^{}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)"#)
 
     private static func replaceVariables(in expression: String, lookup: (String) throws -> String?) rethrows -> String {
         let matches = variablePattern.matches(in: expression, range: NSRange(expression.startIndex..., in: expression))
@@ -936,7 +972,8 @@ struct BuildSettings {
         var start = expression.startIndex
         for match in matches {
             guard let full = Range(match.range, in: expression),
-                let token = Range(match.range(at: 1), in: expression) ?? Range(match.range(at: 2), in: expression)
+                let token = (1..<match.numberOfRanges).lazy.compactMap({ Range(match.range(at: $0), in: expression) })
+                    .first
             else {
                 continue
             }

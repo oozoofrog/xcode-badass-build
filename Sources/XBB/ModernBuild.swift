@@ -32,15 +32,6 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
                 URL(fileURLWithPath: path, relativeTo: runner.directory)
             ])
         }
-        if let path = settings["SWIFT_OBJC_BRIDGING_HEADER"] {
-            let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
-            // The simple system-only bridge can be invalidated without a PCH dependency scan.
-            let includes = try String(contentsOf: header, encoding: .utf8).split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("#") }
-            if includes == ["#import <Foundation/Foundation.h>"] {
-                settings["XBB_BRIDGE_DIGEST"] = try fingerprint([header])
-            }
-        }
         let minimum = settings[sdk.platform.deployment] ?? platform.version
         return Compiler(
             target: target, settings: settings, options: options, tools: platform,

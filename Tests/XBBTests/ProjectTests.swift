@@ -29,7 +29,13 @@ final class ProjectTests: XCTestCase {
     }
 
     func testDiscoversSynchronizedSourcesAndResourcesAndRespectsExceptions() throws {
-        try fixture(appFields: "fileSystemSynchronizedGroups = (sync);") { project, root in
+        try fixture(
+            appFields: "fileSystemSynchronizedGroups = (sync);", groupChildren: "sync",
+            extraObjects: """
+                sync = { isa = PBXFileSystemSynchronizedRootGroup; sourceTree = "<group>"; path = Synced; exceptions = (syncExceptions); explicitFolders = (Raw); };
+                syncExceptions = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; membershipExceptions = (Ignore.swift, Excluded); };
+                """
+        ) { project, root in
             let files = [
                 "Synced/Info.plist",
                 "Synced/Ignore.swift",
@@ -57,6 +63,80 @@ final class ProjectTests: XCTestCase {
             XCTAssertEqual(
                 app.resources.first(where: { $0.lastPathComponent == "Raw" })?.path,
                 root.appending(path: "Synced/Raw").path)
+        }
+    }
+
+    func testExtensionOptsIntoSelectedFilesFromAppGroup() throws {
+        try fixture(
+            appFields: "fileSystemSynchronizedGroups = (shared);", otherType: "app-extension",
+            otherPhases: "sources, resources",
+            groupChildren: "parent",
+            extraObjects: """
+                parent = { isa = PBXGroup; path = Host; children = (shared, unrelated); };
+                shared = { isa = PBXFileSystemSynchronizedRootGroup; path = Classes; exceptions = (host, extension); };
+                host = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; membershipExceptions = ("Nested/Helper+Ext.swift"); };
+                extension = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = other; membershipExceptions = ("Nested/Helper+Ext.swift", Nested/Shared.swift, logo.png); };
+                unrelated = { isa = PBXFileSystemSynchronizedRootGroup; path = Absent; exceptions = (ignored); };
+                ignored = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = lib; membershipExceptions = (Missing.swift); };
+                detached = { isa = PBXFileSystemSynchronizedRootGroup; path = Absent; exceptions = (extension); };
+                """
+        ) { project, root in
+            let folder = root.appending(path: "Host/Classes")
+            try FileManager.default.createDirectory(
+                at: folder.appending(path: "Nested"), withIntermediateDirectories: true)
+            for path in [
+                "AppOnly.swift", "Nested/Helper+Ext.swift", "Nested/Shared.swift", "Nested/Unused.mlmodel", "logo.png",
+            ] {
+                try Data().write(to: folder.appending(path: path))
+            }
+            let ext = try XCTUnwrap(
+                Project.load(project, target: "Other", configuration: "Debug", sdk: "iphonesimulator").last)
+            XCTAssertEqual(ext.sources.map(\.lastPathComponent), ["Main.swift", "Helper+Ext.swift", "Shared.swift"])
+            XCTAssertEqual(
+                ext.resources.map(\.lastPathComponent), ["Media.xcassets", "Localizable.strings", "logo.png"])
+        }
+    }
+
+    func testRejectsUnsafeOrMissingSharedMembers() throws {
+        for member in [
+            "", "../Outside.swift", "Nested/../Outside.swift", "/Outside.swift", "Link/Outside.swift", "Missing.swift",
+        ] {
+            try fixture(
+                groupChildren: "shared",
+                extraObjects: """
+                    shared = { isa = PBXFileSystemSynchronizedRootGroup; path = Classes; exceptions = (selected); };
+                    selected = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; membershipExceptions = ("\(member)"); };
+                    """
+            ) { project, root in
+                let folder = root.appending(path: "Classes")
+                try FileManager.default.createDirectory(
+                    at: folder.appending(path: "Nested"), withIntermediateDirectories: true)
+                try FileManager.default.createSymbolicLink(at: folder.appending(path: "Link"), withDestinationURL: root)
+                try Data().write(to: root.appending(path: "Outside.swift"))
+                try Data().write(to: folder.appending(path: "Outside.swift"))
+                XCTAssertThrowsError(
+                    try Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator")
+                ) {
+                    error in
+                    guard case ProjectError.invalid = error else { return XCTFail("Unexpected error \(error)") }
+                }
+            }
+        }
+    }
+
+    func testRejectsUnsupportedSharedMemberMetadataForSelectedTarget() throws {
+        try fixture(
+            groupChildren: "shared",
+            extraObjects: """
+                shared = { isa = PBXFileSystemSynchronizedRootGroup; path = Classes; exceptions = (selected); };
+                selected = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; additionalCompilerFlagsByRelativePath = { Helper.swift = "-D DEBUG"; }; };
+                """
+        ) { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator"))
+            {
+                error in
+                XCTAssertTrue(String(describing: error).contains("additionalCompilerFlagsByRelativePath"))
+            }
         }
     }
 
@@ -356,7 +436,7 @@ final class ProjectTests: XCTestCase {
                 objectVersion = 77;
                 objects = {
                     project = { isa = PBXProject; mainGroup = root; targets = (app, lib\(otherType == nil ? "" : ", other")); buildConfigurationList = projectList; developmentRegion = fr; \(projectFields) };
-                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (files, core, appProduct, libProduct, appKit, sync, \(groupChildren)); };
+                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (files, core, appProduct, libProduct, appKit, \(groupChildren)); };
                     files = { isa = PBXGroup; name = VirtualName; path = Files; sourceTree = "<group>"; children = (main, catalog, localizations); };
                     main = { isa = PBXFileReference; sourceTree = "<group>"; path = Main.swift; };
                     catalog = { isa = PBXFileReference; sourceTree = "<group>"; path = Media.xcassets; };
@@ -366,8 +446,6 @@ final class ProjectTests: XCTestCase {
                     appKit = { isa = PBXFileReference; sourceTree = SDKROOT; path = System/Library/Frameworks/AppKit.framework; };
                     appProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = "Example App.app"; };
                     libProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = libCore.a; };
-                    sync = { isa = PBXFileSystemSynchronizedRootGroup; sourceTree = "<group>"; path = Synced; exceptions = (syncExceptions); explicitFolders = (Raw); };
-                    syncExceptions = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app; membershipExceptions = (Ignore.swift, Excluded); };
                     app = { isa = PBXNativeTarget; name = "Example App"; productType = "com.apple.product-type.application"; productReference = appProduct; buildConfigurationList = appList; buildPhases = (\(appPhases)); \(appFields) };
                     lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static"; productReference = libProduct; buildConfigurationList = libList; buildPhases = (libSources); \(libraryFields) };
                     other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.\(otherType ?? "application")"; buildConfigurationList = appList; buildPhases = (\(otherPhases)); };

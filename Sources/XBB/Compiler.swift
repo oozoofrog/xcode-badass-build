@@ -10,6 +10,38 @@ struct Artifact {
 }
 
 struct Compiler {
+    // OTHER_LDFLAGS is a Clang command line. Swift accepts -Xlinker itself,
+    // but the instrumentation option belongs to the Clang driver.
+    static func linkerFlags(_ flags: [String], swift: Bool) -> (arguments: [String], selfContained: Bool) {
+        var arguments = [String]()
+        var selfContained = true
+        var tokens = flags.makeIterator()
+        while let flag = tokens.next() {
+            if flag == "-Xlinker" || flag == "-Xclang-linker" {
+                arguments.append(flag)
+                guard let value = tokens.next() else { return (arguments, false) }
+                arguments.append(value)
+                if flag != "-Xlinker" || value != "-interposable" { selfContained = false }
+            } else if flag == "-fprofile-instr-generate" {
+                if swift { arguments.append("-Xclang-linker") }
+                arguments.append(flag)
+            } else {
+                arguments.append(flag)
+                selfContained = false
+            }
+        }
+        return (arguments, selfContained)
+    }
+
+    static func selfContainedBridge(_ text: String) -> Bool {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("//") }
+        if lines.isEmpty || lines == ["#import <Foundation/Foundation.h>"] { return true }
+        guard lines.count == 3, lines[0].hasPrefix("#ifndef "), lines[2] == "#endif" else { return false }
+        let name = lines[0].dropFirst("#ifndef ".count)
+        return name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil && lines[1] == "#define " + name
+    }
+
     static func onlySwiftDefines(_ flags: [String]) -> Bool {
         var tokens = flags.makeIterator()
         while let flag = tokens.next() {
@@ -138,13 +170,22 @@ struct Compiler {
         let inputs = try sources.map { try fingerprint([$0]) }
         let previous = Record.read(state)
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
-        var external = [
-            "SWIFT_OBJC_BRIDGING_HEADER", "OTHER_LDFLAGS", "HEADER_SEARCH_PATHS",
-            "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS",
-        ]
-        if settings["XBB_BRIDGE_DIGEST"] != nil { external.removeAll { $0 == "SWIFT_OBJC_BRIDGING_HEADER" } }
+        let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS"]
+        let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
+        let linker = try Self.linkerFlags(list("OTHER_LDFLAGS"), swift: usesSwiftDriver)
+        func bridgeDigest() throws -> String? {
+            guard !swift.isEmpty, let path = settings["SWIFT_OBJC_BRIDGING_HEADER"], !path.isEmpty else { return "" }
+            let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
+            guard let text = try? String(contentsOf: header, encoding: .utf8), Self.selfContainedBridge(text) else {
+                return nil
+            }
+            return try digest(text)
+        }
+        let bridgeKey = try bridgeDigest()
         let definesOnly = try Self.onlySwiftDefines(list("OTHER_SWIFT_FLAGS"))
-        let cacheable = other.isEmpty && definesOnly && !external.contains { !(settings[$0] ?? "").isEmpty }
+        let cacheable =
+            other.isEmpty && definesOnly && linker.selfContained && bridgeKey != nil
+            && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         let batchCount: Int? =
             switch schedule {
@@ -183,7 +224,7 @@ struct Compiler {
             for framework in frameworks.sorted() { link += ["-framework", framework] }
             if usesCxx { link.append("-lc++") }
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
-            link += try list("OTHER_LDFLAGS")
+            link += linker.arguments
             for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
         }
         var linkKey: String?
@@ -191,7 +232,8 @@ struct Compiler {
             linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary))])
         }
         let plan = try digest([
-            tools.identity, triple, digest(settings), digest(sources.map(\.path)), String(options.jobs),
+            tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
+            String(options.jobs),
             String(batchCount ?? 0),
             digest(target.frameworks), digest(separateLink ? imports : libraries.map(\.signature)),
             separateLink ? "" : digest(link),
@@ -303,7 +345,7 @@ struct Compiler {
                 try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
             }
         } else if target.isApp {
-            let driver = libraries.contains { $0.module != nil } ? "swiftc" : "clang"
+            let driver = usesSwiftDriver ? "swiftc" : "clang"
             let sdkFlag = driver == "clang" ? "-isysroot" : "-sdk"
             let args = [sdkFlag, tools.root, "-target", triple, "-o", binary.path] + objects + link
             try runner.run(tools.bin.appendingPathComponent(driver).path, args)
@@ -317,7 +359,7 @@ struct Compiler {
             trace(reason, whole ? Array(swift.indices) : before.indices.filter { before[$0] != after[$0] })
         }
         let signature = try fingerprint(paths)
-        guard try sources.map({ try fingerprint([$0]) }) == inputs else {
+        guard try sources.map({ try fingerprint([$0]) }) == inputs, try bridgeDigest() == bridgeKey else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
         try Record(input: key, output: signature, sourceKeys: inputs, linkKey: linkKey).write(to: state)

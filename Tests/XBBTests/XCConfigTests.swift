@@ -4,6 +4,18 @@ import XCTest
 @testable import XBB
 
 final class XCConfigTests: XCTestCase {
+    func testBareVersionSettingsResolveAcrossLayers() throws {
+        try fixture(files: [
+            "Config/Project.xcconfig": "MARKETING_VERSION = $VERSION_SHORT\nCURRENT_PROJECT_VERSION = $VERSION_LONG",
+            "Target.xcconfig": "VERSION_LONG = $VERSION_SHORT.0.1\nVERSION_SHORT = 26.3",
+        ]) { project in
+            let values = try settings(project)
+            XCTAssertEqual(values["MARKETING_VERSION"], "26.3")
+            XCTAssertEqual(values["CURRENT_PROJECT_VERSION"], "26.3.0.1")
+            XCTAssertEqual(BuildSettings.substitute("$UNSET/$VERSION_SHORT/$5", values: values), "$UNSET/26.3/$5")
+        }
+    }
+
     func testLayersAndRelativeIncludes() throws {
         try fixture(files: [
             "Config/Project.xcconfig": """

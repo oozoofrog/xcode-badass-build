@@ -3,6 +3,33 @@ import XCTest
 @testable import XBB
 
 final class DriverTests: XCTestCase {
+    func testSwiftRoutesClangLinkFlagsAndPreservesExplicitPairs() {
+        let flags = ["-Xlinker", "-interposable", "-fprofile-instr-generate"]
+        let swift = Compiler.linkerFlags(flags, swift: true)
+        XCTAssertEqual(swift.arguments, ["-Xlinker", "-interposable", "-Xclang-linker", "-fprofile-instr-generate"])
+        XCTAssertTrue(swift.selfContained)
+        XCTAssertEqual(Compiler.linkerFlags(flags, swift: false).arguments, flags)
+        for other in [
+            ["-Xlinker"], ["-Xlinker", "-fprofile-instr-generate"], ["-Xclang-linker", "-fprofile-instr-generate"],
+            ["-lOther"], ["@args"],
+        ] {
+            let result = Compiler.linkerFlags(other, swift: true)
+            XCTAssertEqual(result.arguments, other)
+            XCTAssertFalse(result.selfContained)
+        }
+    }
+
+    func testOnlySimpleBridgesCanReuseSwiftObjects() {
+        XCTAssertTrue(Compiler.selfContainedBridge("// empty\n#ifndef Guard_h\n#define Guard_h\n\n#endif"))
+        XCTAssertTrue(Compiler.selfContainedBridge("#import <Foundation/Foundation.h>"))
+        for text in [
+            "#include \"Local.h\"", "#ifndef A\n#define B\n#endif", "#if 1\n#import <Foundation/Foundation.h>\n#endif",
+            "#import <Foundation/Foundation.h>\n@import Custom;", "#ifndef A\n#define A\n#include \"X.h\"\n#endif",
+        ] {
+            XCTAssertFalse(Compiler.selfContainedBridge(text))
+        }
+    }
+
     func testOnlySwiftDefinesAreSelfContained() {
         XCTAssertTrue(Compiler.onlySwiftDefines([]))
         XCTAssertTrue(Compiler.onlySwiftDefines(["-D", "DEBUG", "-DFEATURE_1"]))
