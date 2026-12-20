@@ -1,0 +1,354 @@
+{
+  "commit": "0e0d59bfd1eee0cc4085eb9e324a0f601aab0744",
+  "target": "PodcastsIntents",
+  "engine": "paired",
+  "mode": "auto",
+  "configuration": "Debug",
+  "xbb_sha256": "78ff8e80961a9392e15b0fdc8014299d922ae8f35f4c24ebc39d50f09841c57d",
+  "reference_image": null,
+  "macos": "27.3",
+  "chip": "Apple M4 Pro",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "sdk": "27.3",
+  "probe": "PodcastsIntents/PlayMediaIntentHandler.swift",
+  "runs_requested": 5,
+  "rounds": [
+    {
+      "warmup": true,
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "seconds": 16.32622354099294,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "00-xcodebuild-clean.log"
+          },
+          "noop": {
+            "seconds": 12.118011332990136,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "00-xcodebuild-noop.log"
+          },
+          "edit": {
+            "seconds": 9.922418417001609,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "00-xcodebuild-edit.log"
+          },
+          "restore": {
+            "seconds": 10.159333458985202,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "00-xcodebuild-restore.log"
+          }
+        },
+        "xbb": {
+          "clean": {
+            "seconds": 3.421807417005766,
+            "verified_image": "PodcastsIntents",
+            "log": "00-xbb-clean.log"
+          },
+          "noop": {
+            "seconds": 0.38521337500424124,
+            "verified_image": "PodcastsIntents",
+            "log": "00-xbb-noop.log"
+          },
+          "edit": {
+            "seconds": 1.1227013749885373,
+            "verified_image": "PodcastsIntents",
+            "log": "00-xbb-edit.log"
+          },
+          "restore": {
+            "seconds": 0.9242427499848418,
+            "verified_image": "PodcastsIntents",
+            "log": "00-xbb-restore.log"
+          }
+        }
+      },
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ]
+    },
+    {
+      "warmup": false,
+      "samples": {
+        "xbb": {
+          "clean": {
+            "seconds": 1.333403583994368,
+            "verified_image": "PodcastsIntents",
+            "log": "01-xbb-clean.log"
+          },
+          "noop": {
+            "seconds": 0.2308816669974476,
+            "verified_image": "PodcastsIntents",
+            "log": "01-xbb-noop.log"
+          },
+          "edit": {
+            "seconds": 0.6486931249964982,
+            "verified_image": "PodcastsIntents",
+            "log": "01-xbb-edit.log"
+          },
+          "restore": {
+            "seconds": 0.6457994590164162,
+            "verified_image": "PodcastsIntents",
+            "log": "01-xbb-restore.log"
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "seconds": 11.842696749983588,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "01-xcodebuild-clean.log"
+          },
+          "noop": {
+            "seconds": 6.461536457994953,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "01-xcodebuild-noop.log"
+          },
+          "edit": {
+            "seconds": 7.06060216599144,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "01-xcodebuild-edit.log"
+          },
+          "restore": {
+            "seconds": 7.089580875006504,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "01-xcodebuild-restore.log"
+          }
+        }
+      },
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ]
+    },
+    {
+      "warmup": false,
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "seconds": 11.055994499998633,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "02-xcodebuild-clean.log"
+          },
+          "noop": {
+            "seconds": 6.922573249990819,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "02-xcodebuild-noop.log"
+          },
+          "edit": {
+            "seconds": 7.7481680840137415,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "02-xcodebuild-edit.log"
+          },
+          "restore": {
+            "seconds": 7.503911334002623,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "02-xcodebuild-restore.log"
+          }
+        },
+        "xbb": {
+          "clean": {
+            "seconds": 1.6658288330072537,
+            "verified_image": "PodcastsIntents",
+            "log": "02-xbb-clean.log"
+          },
+          "noop": {
+            "seconds": 0.23959541600197554,
+            "verified_image": "PodcastsIntents",
+            "log": "02-xbb-noop.log"
+          },
+          "edit": {
+            "seconds": 0.645891833002679,
+            "verified_image": "PodcastsIntents",
+            "log": "02-xbb-edit.log"
+          },
+          "restore": {
+            "seconds": 0.642892000003485,
+            "verified_image": "PodcastsIntents",
+            "log": "02-xbb-restore.log"
+          }
+        }
+      },
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ]
+    },
+    {
+      "warmup": false,
+      "samples": {
+        "xbb": {
+          "clean": {
+            "seconds": 1.2900622919842135,
+            "verified_image": "PodcastsIntents",
+            "log": "03-xbb-clean.log"
+          },
+          "noop": {
+            "seconds": 0.2392829169984907,
+            "verified_image": "PodcastsIntents",
+            "log": "03-xbb-noop.log"
+          },
+          "edit": {
+            "seconds": 0.6726015830063261,
+            "verified_image": "PodcastsIntents",
+            "log": "03-xbb-edit.log"
+          },
+          "restore": {
+            "seconds": 0.6417863329988904,
+            "verified_image": "PodcastsIntents",
+            "log": "03-xbb-restore.log"
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "seconds": 11.135978625010466,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "03-xcodebuild-clean.log"
+          },
+          "noop": {
+            "seconds": 6.9403600840014406,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "03-xcodebuild-noop.log"
+          },
+          "edit": {
+            "seconds": 7.222988958004862,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "03-xcodebuild-edit.log"
+          },
+          "restore": {
+            "seconds": 7.3611802920058835,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "03-xcodebuild-restore.log"
+          }
+        }
+      },
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ]
+    },
+    {
+      "warmup": false,
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "seconds": 10.931930874998216,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "04-xcodebuild-clean.log"
+          },
+          "noop": {
+            "seconds": 6.808535666990792,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "04-xcodebuild-noop.log"
+          },
+          "edit": {
+            "seconds": 7.155273209005827,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "04-xcodebuild-edit.log"
+          },
+          "restore": {
+            "seconds": 7.256554332998348,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "04-xcodebuild-restore.log"
+          }
+        },
+        "xbb": {
+          "clean": {
+            "seconds": 1.4423549579805695,
+            "verified_image": "PodcastsIntents",
+            "log": "04-xbb-clean.log"
+          },
+          "noop": {
+            "seconds": 0.23202812499948777,
+            "verified_image": "PodcastsIntents",
+            "log": "04-xbb-noop.log"
+          },
+          "edit": {
+            "seconds": 0.6262374170182738,
+            "verified_image": "PodcastsIntents",
+            "log": "04-xbb-edit.log"
+          },
+          "restore": {
+            "seconds": 0.6570338750025257,
+            "verified_image": "PodcastsIntents",
+            "log": "04-xbb-restore.log"
+          }
+        }
+      },
+      "order": [
+        "xcodebuild",
+        "xbb"
+      ]
+    },
+    {
+      "warmup": false,
+      "samples": {
+        "xbb": {
+          "clean": {
+            "seconds": 1.2929285420104861,
+            "verified_image": "PodcastsIntents",
+            "log": "05-xbb-clean.log"
+          },
+          "noop": {
+            "seconds": 0.2295011669921223,
+            "verified_image": "PodcastsIntents",
+            "log": "05-xbb-noop.log"
+          },
+          "edit": {
+            "seconds": 0.6347239169990644,
+            "verified_image": "PodcastsIntents",
+            "log": "05-xbb-edit.log"
+          },
+          "restore": {
+            "seconds": 0.6286571250238921,
+            "verified_image": "PodcastsIntents",
+            "log": "05-xbb-restore.log"
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "seconds": 11.077825250016758,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "05-xcodebuild-clean.log"
+          },
+          "noop": {
+            "seconds": 6.592621832998702,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "05-xcodebuild-noop.log"
+          },
+          "edit": {
+            "seconds": 7.2371044579776935,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "05-xcodebuild-edit.log"
+          },
+          "restore": {
+            "seconds": 7.30996299997787,
+            "verified_image": "PodcastsIntents.debug.dylib",
+            "log": "05-xcodebuild-restore.log"
+          }
+        }
+      },
+      "order": [
+        "xbb",
+        "xcodebuild"
+      ]
+    }
+  ],
+  "arch": "arm64",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "lock_sha256": "f908c04f57ae2bf41dcd0e70448d0ea2897c9cf78e38af6f9edf4d6186260361",
+  "indexing": false,
+  "coverage": false,
+  "median_seconds": {
+    "xbb": {
+      "clean": 1.333403583994368,
+      "noop": 0.23202812499948777,
+      "edit": 0.645891833002679,
+      "restore": 0.642892000003485
+    },
+    "xcodebuild": {
+      "clean": 11.077825250016758,
+      "noop": 6.808535666990792,
+      "edit": 7.222988958004862,
+      "restore": 7.30996299997787
+    }
+  }
+}
