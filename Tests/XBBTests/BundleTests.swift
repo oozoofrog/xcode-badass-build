@@ -186,6 +186,79 @@ final class BundleTests: XCTestCase {
         }
     }
 
+    @MainActor func testIntentDefinitionEditAndRestoreRebuildsSwiftAndLocalizedResource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "XBB Intents " + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = try write(
+            """
+            { rootObject = project; objects = {
+                project = { isa = PBXProject; attributes = { CLASSPREFIX = XB; }; mainGroup = root; targets = (app); buildConfigurationList = list; };
+                root = { isa = PBXGroup; children = (main, model); };
+                app = { isa = PBXNativeTarget; name = Routes; productType = "com.apple.product-type.application"; buildConfigurationList = list; buildPhases = (sources); };
+                list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = org.example.Routes; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; }; };
+                sources = { isa = PBXSourcesBuildPhase; files = (entry, definition); };
+                entry = { isa = PBXBuildFile; fileRef = main; };
+                main = { isa = PBXFileReference; path = main.swift; };
+                definition = { isa = PBXBuildFile; fileRef = model; };
+                model = { isa = PBXVariantGroup; name = Routes.intentdefinition; children = (base, german); };
+                base = { isa = PBXFileReference; path = Base.lproj/Routes.intentdefinition; };
+                german = { isa = PBXFileReference; path = de.lproj/Routes.strings; };
+            }; }
+            """, "Routes.xcodeproj/project.pbxproj", in: root
+        ).deletingLastPathComponent()
+        let options = try Options(["build", "--project", project.path, "--sdk", "iphonesimulator", "--no-profile"])
+        _ = try write("print(\"Routes\")", "main.swift", in: root)
+        let strings = try write("\"title\" = \"Richtung\";", "de.lproj/Routes.strings", in: root)
+        let base = root.appending(path: "Base.lproj")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // The ObjC enum's case names need not survive linking. Its generated class name does.
+        let east = "EastBoundarySignal"
+        let west = "WestBoundarySignal"
+        for direction in [east, west, east] {
+            _ = try writePlist(
+                [
+                    "INIntentDefinitionModelVersion": "1.2", "INIntentDefinitionNamespace": "Example",
+                    "INEnums": [
+                        [
+                            "INEnumName": direction, "INEnumType": "Regular", "INEnumGeneratesHeader": true,
+                            "INEnumDisplayName": "Direction", "INEnumDisplayNameID": "title",
+                            "INEnumValues": [
+                                ["INEnumValueName": "unknown", "INEnumValueDisplayName": "Unknown"],
+                                [
+                                    "INEnumValueName": "selected", "INEnumValueDisplayName": "Selected",
+                                    "INEnumValueIndex": 1,
+                                ],
+                            ],
+                        ]
+                    ],
+                ], "Routes.intentdefinition", in: base)
+            let app = try await build(options)
+            for file in ["Routes", "Base.lproj/Routes.intentdefinition"] {
+                let data = try Data(contentsOf: app.appending(path: file))
+                XCTAssertNotNil(data.range(of: Data(direction.utf8)), file)
+                XCTAssertNil(data.range(of: Data((direction == east ? west : east).utf8)), file)
+            }
+            XCTAssertEqual(
+                try Data(contentsOf: app.appending(path: "de.lproj/Routes.strings")), try Data(contentsOf: strings))
+        }
+    }
+
+    func testResourceOnlyIntentDefinitionIsCopiedWithoutCodeGeneration() throws {
+        try withFixture { root in
+            let definition = try write("opaque resource", "Copy.intentdefinition", in: root)
+            let app = root.appending(path: "Copy.app")
+            let builder = BundleBuilder(
+                sdk: "iphonesimulator", minimumOS: "17.0", product: "Copy", settings: [:],
+                resources: [definition], app: app, work: root.appending(path: "work"),
+                run: { command, _ in XCTFail("Unexpected tool \(command)") })
+            XCTAssertTrue(try builder.prepareSymbols().isEmpty)
+            try builder.prepareResources()
+            XCTAssertEqual(
+                try Data(contentsOf: app.appending(path: "Copy.intentdefinition")), try Data(contentsOf: definition))
+        }
+    }
+
     func testDetectsResourceCollisions() throws {
         try withFixture { root in
             let first = try write("1", "One/document.txt", in: root)

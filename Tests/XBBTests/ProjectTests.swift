@@ -67,7 +67,7 @@ final class ProjectTests: XCTestCase {
                 guard case ProjectError.unsupported(let detail) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
-                XCTAssertTrue(detail.contains("PBXShellScriptBuildPhase"))
+                XCTAssertTrue(detail.contains("PBXShellScriptBuildPhase (SwiftLint)"))
             }
         }
         try fixture(mainBuildFields: "platformFilters = (ios);") { project, _ in
@@ -79,6 +79,76 @@ final class ProjectTests: XCTestCase {
                 XCTAssertTrue(detail.lowercased().contains("platform"))
             }
         }
+    }
+
+    func testIOSAppSeparatesIntentDefinitionsFromTranslations() throws {
+        try fixture(
+            projectFields: "attributes = { CLASSPREFIX = SJ; };",
+            sourceFiles: "mainBuild, intentBuild, plainBuild", extraObjects: intentObjects()
+        ) { project, root in
+            let app = try XCTUnwrap(
+                Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator").last)
+            XCTAssertEqual(
+                app.sources.map(\.lastPathComponent),
+                ["Main.swift", "Actions.intentdefinition", "Plain.intentdefinition"])
+            XCTAssertEqual(
+                app.intentDefinitions.map(\.path),
+                [
+                    root.appending(path: "Intents/Base.lproj/Actions.intentdefinition").path,
+                    root.appending(path: "Plain.intentdefinition").path,
+                ])
+            XCTAssertEqual(app.resources.first?.path, root.appending(path: "Intents/fr-CA.lproj/Actions.strings").path)
+            XCTAssertEqual(app.settings["CLASS_PREFIX"], "SJ")
+        }
+    }
+
+    func testRejectsMalformedIntentVariantGroups() throws {
+        for (children, translation) in [
+            ("localized", "fr-CA.lproj/Actions.strings"),
+            ("base, localized", "fr-CA.lproj/Actions.intentdefinition"),
+            ("base, localized", "fr-CA.lproj/Other.strings"),
+            ("base, localized", "de.lproj/Actions.strings"),
+            ("base, localized", "Elsewhere/fr-CA.lproj/Actions.strings"),
+            ("base, localized, localized", "fr-CA.lproj/Actions.strings"),
+            ("base, localized", "fr-CA.lproj/Extra.swift"),
+        ] {
+            try fixture(sourceFiles: "mainBuild, intentBuild", extraObjects: intentObjects(children, translation)) {
+                project, _ in
+                XCTAssertThrowsError(
+                    try Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator"))
+            }
+        }
+    }
+
+    func testOnlyAcceptsIntentSourcesOnSwiftIOSApplications() throws {
+        for (appSources, libSources, sdk) in [
+            ("mainBuild, intentBuild", "coreBuild", "macosx"),
+            ("mainBuild", "coreBuild, plainBuild", "iphonesimulator"),
+            ("coreBuild, plainBuild", "coreBuild", "iphonesimulator"),
+            ("mainBuild, localizationBuild", "coreBuild", "iphonesimulator"),
+        ] {
+            try fixture(sourceFiles: appSources, librarySourceFiles: libSources, extraObjects: intentObjects()) {
+                project, _ in
+                XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: sdk)) {
+                    error in
+                    guard case ProjectError.unsupported = error else { return XCTFail("Unexpected error \(error)") }
+                }
+            }
+        }
+    }
+
+    private func intentObjects(
+        _ children: String = "base, localized", _ translation: String = "fr-CA.lproj/Actions.strings"
+    ) -> String {
+        """
+        folder = { isa = PBXGroup; path = Intents; children = (variants); };
+        variants = { isa = PBXVariantGroup; name = Actions.intentdefinition; children = (\(children)); };
+        base = { isa = PBXFileReference; name = Base; path = Base.lproj/Actions.intentdefinition; };
+        localized = { isa = PBXFileReference; name = "fr-CA"; path = "\(translation)"; };
+        plain = { isa = PBXFileReference; path = Plain.intentdefinition; };
+        intentBuild = { isa = PBXBuildFile; fileRef = variants; };
+        plainBuild = { isa = PBXBuildFile; fileRef = plain; settings = { ATTRIBUTES = (codegen); }; };
+        """
     }
 
     func testReportsAmbiguousApplicationAndMissingConfiguration() throws {
@@ -189,6 +259,8 @@ final class ProjectTests: XCTestCase {
         libraryFields: String = "",
         projectFields: String = "",
         frameworkFiles: String = "appKitBuild, libBuild",
+        sourceFiles: String = "mainBuild",
+        librarySourceFiles: String = "coreBuild",
         extraObjects: String = "",
         run: (URL, URL) throws -> Void
     ) throws {
@@ -220,11 +292,11 @@ final class ProjectTests: XCTestCase {
                     app = { isa = PBXNativeTarget; name = "Example App"; productType = "com.apple.product-type.application"; productReference = appProduct; buildConfigurationList = appList; buildPhases = (\(appPhases)); \(appFields) };
                     lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static"; productReference = libProduct; buildConfigurationList = libList; buildPhases = (libSources); \(libraryFields) };
                     other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.application"; buildConfigurationList = appList; buildPhases = (); };
-                    sources = { isa = PBXSourcesBuildPhase; files = (mainBuild); };
+                    sources = { isa = PBXSourcesBuildPhase; files = (\(sourceFiles)); };
                     resources = { isa = PBXResourcesBuildPhase; files = (catalogBuild, localizationBuild); };
                     frameworks = { isa = PBXFrameworksBuildPhase; files = (\(frameworkFiles)); };
-                    script = { isa = PBXShellScriptBuildPhase; files = (); shellScript = "exit 0"; };
-                    libSources = { isa = PBXSourcesBuildPhase; files = (coreBuild); };
+                    script = { isa = PBXShellScriptBuildPhase; name = SwiftLint; files = (); shellScript = "exit 0"; };
+                    libSources = { isa = PBXSourcesBuildPhase; files = (\(librarySourceFiles)); };
                     appDep = { isa = PBXTargetDependency; target = app; };
                     mainBuild = { isa = PBXBuildFile; fileRef = main; \(mainBuildFields) };
                     catalogBuild = { isa = PBXBuildFile; fileRef = catalog; };

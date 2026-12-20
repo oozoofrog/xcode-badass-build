@@ -9,6 +9,7 @@ struct BundleBuilder {
     let app: URL
     let work: URL
     let run: (String, [String]) throws -> Void
+    var intentDefinitions: [URL] = []
 
     private struct Platform {
         let supportedPlatform: String
@@ -78,6 +79,16 @@ struct BundleBuilder {
             default:
                 let destination = output.appendingPathComponent(input.lastPathComponent)
                 try copyResource(input, to: destination)
+            }
+        }
+        for input in intentDefinitions {
+            let output = localizedResourceDirectory(for: input)
+            let destination = output.appendingPathComponent(input.lastPathComponent)
+            try requireFreeDestination(destination)
+            try files.createDirectory(at: output, withIntermediateDirectories: true)
+            try buildIntent(input, output: output, generate: false)
+            guard files.fileExists(atPath: destination.path) else {
+                throw BuildError("Missing compiled \(input.lastPathComponent)")
             }
         }
         if !shaders.isEmpty {
@@ -172,11 +183,20 @@ struct BundleBuilder {
 
     func prepareSymbols() throws -> [URL] {
         var generated = try prepareAssetSymbols()
+        for input in intentDefinitions {
+            generated += try generatedSources(excluding: generated) { scratch in
+                try buildIntent(input, output: scratch, generate: true)
+            }
+        }
         if enabled("STRING_CATALOG_GENERATE_SYMBOLS") {
             let strings = Set(
                 resources.filter { $0.pathExtension.lowercased() == "xcstrings" }.map(\.standardizedFileURL))
             for input in strings.sorted(by: { $0.path < $1.path }) {
-                generated += try generateStringSymbols(input, excluding: generated)
+                generated += try generatedSources(excluding: generated) { scratch in
+                    try xcrun(
+                        "xcstringstool",
+                        ["generate-symbols", input.path, "--language", "swift", "--output-directory", scratch.path])
+                }
             }
         }
         return generated
@@ -206,15 +226,26 @@ struct BundleBuilder {
         return [try saveGeneratedSource(generated)]
     }
 
-    private func generateStringSymbols(_ input: URL, excluding existing: [URL]) throws -> [URL] {
+    private func buildIntent(_ input: URL, output: URL, generate: Bool) throws {
+        var arguments = [generate ? "generate" : "compile", "-input", input.path, "-output", output.path]
+        if let prefix = value("CLASS_PREFIX") { arguments += ["-classPrefix", prefix] }
+        if generate {
+            arguments += [
+                "-language", "Swift", "-swiftVersion", value("SWIFT_VERSION") ?? "5.0",
+                "-visibility", "public",
+            ]
+        }
+        try xcrun("intentbuilderc", arguments)
+    }
+
+    private func generatedSources(excluding existing: [URL], generate: (URL) throws -> Void) throws -> [URL] {
         let files = FileManager.default
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         let scratch = try makeScratchDirectory()
         defer { try? files.removeItem(at: scratch) }
-        try xcrun(
-            "xcstringstool",
-            ["generate-symbols", input.path, "--language", "swift", "--output-directory", scratch.path])
-        return try files.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil).map { item in
+        try generate(scratch)
+        let items = try files.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)
+        return try items.sorted(by: { $0.path < $1.path }).map { item in
             let destination = work.appendingPathComponent(item.lastPathComponent)
             guard !existing.contains(destination) else { throw BundleBuildError.duplicateOutput(destination.path) }
             return try saveGeneratedSource(item)

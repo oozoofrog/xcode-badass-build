@@ -102,7 +102,7 @@ struct Compiler {
     }
 
     func compile(generated: [URL]) throws -> Artifact {
-        let sources = target.sources + generated
+        let sources = target.sources.filter { $0.pathExtension != "intentdefinition" } + generated
         let swift = sources.filter { $0.pathExtension == "swift" }
         let other = sources.filter { $0.pathExtension != "swift" }
         guard !sources.isEmpty else { throw BuildError("No sources for \(target.name)") }

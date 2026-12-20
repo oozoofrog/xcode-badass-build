@@ -9,6 +9,8 @@ struct BuildTarget: Sendable {
     let dependencies: [String]
     let packages: [LocalProduct]
     let isApp: Bool
+
+    var intentDefinitions: [URL] { sources.filter { $0.pathExtension == "intentdefinition" } }
 }
 
 struct LocalProduct: Hashable, Sendable {
@@ -227,6 +229,9 @@ struct Project {
     ) throws -> [String: String] {
         var resolver = BuildSettings(root: root, file: file, target: target, configuration: configuration, sdk: sdk)
         resolver.assign(.scalar(try project.string("developmentRegion") ?? "en"), to: "DEVELOPMENT_LANGUAGE")
+        if let prefix = try project.dictionary("attributes")["CLASSPREFIX"] as? String, !prefix.isEmpty {
+            resolver.assign(.scalar(prefix), to: "CLASS_PREFIX")
+        }
         for config in [projectConfig, targetConfig] {
             try resolver.apply(baseSettings(for: config), sdk: sdk)
             try resolver.apply(config.dictionary("buildSettings"), sdk: sdk)
@@ -332,6 +337,8 @@ struct Project {
     {
         var result = BuildInputs()
         var phaseKinds: [String: String] = [:]
+        let acceptsIntents =
+            target.isApplication && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
         for phaseID in try target.ids("buildPhases") {
             let phase = try object(phaseID)
             try phase.rejectPlatformFilters()
@@ -349,15 +356,22 @@ struct Project {
             case "PBXHeadersBuildPhase" where files.isEmpty:
                 continue
             default:
-                throw ProjectError.unsupported("Build phase \(phase.isa) in \(target.name)")
+                let label = try phase.string("name").map { " (\($0))" } ?? ""
+                throw ProjectError.unsupported("Build phase \(phase.isa)\(label) in \(target.name)")
             }
             for buildFileID in files {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
                 try buildFile.rejectPlatformFilters()
                 let attributes = try buildFile.dictionary("settings")
                 let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
-                guard !attributes.keys.contains(where: { perFileSettings.hasContent($0) }) else {
-                    throw ProjectError.unsupported("Per-file build settings on \(buildFileID) in \(target.name)")
+                if attributes.keys.contains(where: { perFileSettings.hasContent($0) }) {
+                    guard acceptsIntents, phase.isa == "PBXSourcesBuildPhase", attributes.count == 1,
+                        attributes["ATTRIBUTES"] as? [String] == ["codegen"],
+                        let id = try buildFile.string("fileRef"), let ref = objects[id],
+                        (try ref.string("path") ?? ref.name).hasSuffix(".intentdefinition")
+                    else {
+                        throw ProjectError.unsupported("Per-file build settings on \(buildFileID) in \(target.name)")
+                    }
                 }
                 if let product = try buildFile.string("productRef") {
                     guard phase.isa == "PBXFrameworksBuildPhase", !buildFile.hasContent("fileRef") else {
@@ -369,13 +383,21 @@ struct Project {
                 let ref = try object(buildFile.requiredString("fileRef"))
                 switch phase.isa {
                 case "PBXSourcesBuildPhase":
+                    if acceptsIntents, ref.isa == "PBXVariantGroup", ref.name.hasSuffix(".intentdefinition") {
+                        let variants = try intentVariants(ref, settings: settings)
+                        result.sources.append(variants.model)
+                        result.resources += variants.strings
+                        continue
+                    }
                     guard ref.isa == "PBXFileReference" else {
                         throw ProjectError.unsupported("Source reference \(ref.isa) in \(target.name)")
                     }
                     let url = try fileURL(ref, settings: settings)
                     if Metal.isSource(url) {
                         result.resources.append(url)
-                    } else if Self.sourceExtensions.contains(url.pathExtension) {
+                    } else if Self.sourceExtensions.contains(url.pathExtension)
+                        || (acceptsIntents && url.pathExtension == "intentdefinition")
+                    {
                         result.sources.append(url)
                     } else {
                         throw ProjectError.unsupported("Source type of \(url.lastPathComponent)")
@@ -424,7 +446,43 @@ struct Project {
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
         }
+        if result.sources.contains(where: { $0.pathExtension == "intentdefinition" }) {
+            let language = settings["INTENTS_CODEGEN_LANGUAGE"] ?? "Automatic"
+            guard ["Automatic", "Swift"].contains(language),
+                result.sources.contains(where: { $0.pathExtension == "swift" })
+            else {
+                throw ProjectError.unsupported(
+                    "Intent definition sources require Swift code generation in \(target.name)")
+            }
+        }
         return result
+    }
+
+    private func intentVariants(_ group: PBXObject, settings: [String: String]) throws -> (model: URL, strings: [URL]) {
+        let folder = try fileURL(group, settings: settings)
+        let strings = (group.name as NSString).deletingPathExtension + ".strings"
+        var locales = Set<String>()
+        var model: URL?
+        var translations: [URL] = []
+        for id in try group.ids("children") {
+            let child = try object(id, kind: "PBXFileReference")
+            try child.rejectPlatformFilters()
+            let file = try fileURL(child, settings: settings)
+            let directory = file.deletingLastPathComponent()
+            let locale = directory.deletingPathExtension().lastPathComponent
+            guard directory.pathExtension == "lproj", directory.deletingLastPathComponent().path == folder.path,
+                try child.string("name").map({ $0 == locale }) ?? true, locales.insert(locale).inserted,
+                file.lastPathComponent == group.name || file.lastPathComponent == strings
+            else { throw ProjectError.invalid("Invalid localized member \(file.path) in \(group.name)") }
+            if file.lastPathComponent == group.name {
+                guard model == nil else { throw ProjectError.invalid("Multiple intent definitions in \(group.name)") }
+                model = file
+            } else {
+                translations.append(file)
+            }
+        }
+        guard let model else { throw ProjectError.invalid("Missing intent definition in \(group.name)") }
+        return (model, translations)
     }
 
     private func synchronizedInputs(
