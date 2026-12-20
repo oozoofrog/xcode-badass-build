@@ -73,4 +73,30 @@ final class PreparedTests: XCTestCase {
             XCTAssertThrowsError(try PreparedRecipe(log: invalid, checkout: checkout, bin: bin, sdk: "/SDK"))
         }
     }
+
+    func testOutputStampSurvivesPublicationButCatchesRestoredMtime() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try mkdir(dir)
+        defer { try? fm.removeItem(at: dir) }
+        let first = dir.appendingPathComponent("staged")
+        let second = dir.appendingPathComponent("app")
+        try mkdir(first)
+        try Data("old".utf8).write(to: first.appendingPathComponent("sample.o"))
+        let stamp = try preparedTreeStamp(first)
+        try fm.moveItem(at: first, to: second)
+        XCTAssertEqual(try preparedTreeStamp(second), stamp)
+        let file = second.appendingPathComponent("sample.o")
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let old = try preparedTreeStamp(second)
+        Thread.sleep(forTimeInterval: 0.002)
+        try Data("new".utf8).write(to: file)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        XCTAssertNotEqual(try preparedTreeStamp(second), old)
+        try fm.removeItem(at: file)
+        XCTAssertNotEqual(try preparedTreeStamp(second), old)
+        try fm.createSymbolicLink(at: file, withDestinationURL: dir)
+        XCTAssertThrowsError(try preparedTreeStamp(second))
+    }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct PreparedInputs {
@@ -42,7 +43,7 @@ struct PreparedInputs {
         }
 
         var frozen = [
-            file, sourceList, recipe.reference.deletingLastPathComponent().deletingLastPathComponent(),
+            file, sourceList,
             target.appendingPathComponent("podcasts.app.xcent"),
             base.appendingPathComponent("podcasts_const_extract_protocols.json"),
         ]
@@ -144,4 +145,38 @@ struct PreparedInputs {
             try content.write(to: work.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
     }
+}
+
+/// For local, disposable build outputs only. APFS updates ctime on writes even
+/// when a tool restores mtime. Source and recipe files always use content hashes.
+func preparedTreeStamp(_ root: URL) throws -> String {
+    var volume = statfs()
+    guard statfs(root.path, &volume) == 0 else { throw BuildError("Cannot inspect \(root.path)") }
+    let apfs = withUnsafeBytes(of: &volume.f_fstypename) { $0.starts(with: "apfs\0".utf8) }
+    guard apfs else { return try fingerprint([root], relativeTo: root) }
+
+    var entries = [String]()
+    func visit(_ path: String) throws {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { throw BuildError("Missing prepared output \(path)") }
+        let relative = path.dropFirst(root.path.count)
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR:
+            // Publishing renames the top directory. Its timestamp can change.
+            entries.append("\(relative)\0\(info.st_mode)")
+            for child in try FileManager.default.contentsOfDirectory(atPath: path).sorted() {
+                try visit(path + "/" + child)
+            }
+        case S_IFREG:
+            let change = info.st_ctimespec
+            let modified = info.st_mtimespec
+            entries.append(
+                "\(relative)\0\(info.st_dev):\(info.st_ino):\(info.st_mode):\(info.st_size):"
+                    + "\(change.tv_sec).\(change.tv_nsec):\(modified.tv_sec).\(modified.tv_nsec)")
+        default:
+            throw BuildError("Unexpected file in prepared outputs: \(path)")
+        }
+    }
+    try visit(root.path)
+    return try digest(entries)
 }

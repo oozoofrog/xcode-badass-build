@@ -28,7 +28,11 @@ func rebuildPodcasts(_ options: Options, log: URL) async throws -> URL {
         let fresh = !FileManager.default.fileExists(atPath: baseline.path)
         try files.checkCheckout(runner, initial: fresh)
         let recipeKey = try fingerprint([log])
-        let frozenKey = try fingerprint(files.fixed)
+        let products = recipe.reference.deletingLastPathComponent().deletingLastPathComponent()
+        func fixedKey() throws -> String {
+            try digest([fingerprint(files.fixed), preparedTreeStamp(products)])
+        }
+        let frozenKey = try fixedKey()
         let key = try digest([tools.identity, recipeKey, frozenKey])
         if fresh {
             try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", recipe.reference.path])
@@ -38,9 +42,11 @@ func rebuildPodcasts(_ options: Options, log: URL) async throws -> URL {
         }
         let sourceKeys = try files.sources.map { try fingerprint([$0]) }
         let previous = Record.read(receipt)
-        let warm = previous?.matches(key, [work]) == true && previous?.sourceKeys.count == sourceKeys.count
+        let warm =
+            previous?.input == key && previous?.sourceKeys.count == sourceKeys.count
+            && (try? preparedTreeStamp(work)) == previous?.output
         if warm, previous?.sourceKeys == sourceKeys, let last = previous?.linkKey,
-            (try? fingerprint([product], relativeTo: product)) == last
+            (try? preparedTreeStamp(product)) == last
         {
             print("[cached] podcasts")
             return product
@@ -69,13 +75,13 @@ func rebuildPodcasts(_ options: Options, log: URL) async throws -> URL {
         try recipe.assemble(bundle, work: work, runner: runner, bin: bin)
         try files.checkCheckout(runner, initial: false)
         guard try files.sources.map({ try fingerprint([$0]) }) == sourceKeys,
-            try fingerprint(files.fixed) == frozenKey, try fingerprint([log]) == recipeKey
+            try fixedKey() == frozenKey, try fingerprint([log]) == recipeKey
         else {
             throw BuildError("Inputs changed while rebuilding")
         }
         let record = try Record(
-            input: key, output: fingerprint([work]), sourceKeys: sourceKeys,
-            linkKey: fingerprint([bundle], relativeTo: bundle))
+            input: key, output: preparedTreeStamp(work), sourceKeys: sourceKeys,
+            linkKey: preparedTreeStamp(bundle))
         try publish(bundle, as: product, owner: state.appendingPathComponent("prepared.owner"))
         try record.write(to: receipt)
         return product
