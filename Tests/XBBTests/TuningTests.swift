@@ -92,7 +92,7 @@ final class TuningTests: XCTestCase {
         let json = try String(contentsOf: url, encoding: .utf8)
         for (key, value) in [
             ("swiftFiles\" : 4", "swiftFiles\" : -4"), ("swiftc", "untrusted /private/path"),
-            ("elapsedMs\" : 1,", "elapsedMs\" : 1e99,"),
+            ("elapsedMs\" : 1,", "elapsedMs\" : 1e99,"), ("source-edit", "relink"),
         ] {
             let invalid = json.replacingOccurrences(of: key, with: value)
             XCTAssertNotEqual(invalid, json)

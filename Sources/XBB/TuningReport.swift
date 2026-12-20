@@ -75,8 +75,9 @@ struct TuningReport: Codable {
         for compile in sample.compilation {
             guard targets.indices.contains(compile.target), compile.inputs >= 0,
                 ["whole", "incremental", "clang"].contains(compile.mode),
-                ["fresh", "unchanged", "external-inputs", "invalid-output", "source-edit", "plan-change"].contains(
-                    compile.reason),
+                ["fresh", "unchanged", "relink", "external-inputs", "invalid-output", "source-edit", "plan-change"]
+                    .contains(compile.reason),
+                compile.reason != "relink" || (compile.rewrittenObjects.isEmpty && compile.mode != "clang"),
                 compile.rewrittenObjects.allSatisfy({ $0 >= 0 && $0 < compile.inputs }),
                 compile.batches.map({ (1...128).contains($0) }) ?? true
             else { return false }
@@ -204,7 +205,7 @@ struct TuningReport: Codable {
             "Incremental medians include both edit directions. A candidate needs three or more measured rounds, no median regression, and at least 3% average relative improvement across both medians. The lowest sum of normalized medians wins.",
             "", "~~~", summary, "~~~", "", "## Evidence for the next experiment", "",
             "The root is T\(targets.count - 1). The probe is source S\(probeIndex) there. Use xbb inspect locally to map IDs to paths.",
-            "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs.",
+            "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs. A relink reuses every caller object.",
             "Verification covers signatures, bundle inventory, semantic plists, stable resources and marker transitions. It does not test runtime behavior.",
             "",
         ]

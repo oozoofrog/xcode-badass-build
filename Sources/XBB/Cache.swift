@@ -56,6 +56,7 @@ struct Record: Codable {
     let output: String
     var generated: [URL] = []
     var sourceKeys: [String] = []
+    var linkKey: String?
 
     static func read(_ url: URL) -> Self? {
         try? JSONDecoder().decode(Self.self, from: Data(contentsOf: url))

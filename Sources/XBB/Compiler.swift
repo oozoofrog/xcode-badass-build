@@ -4,6 +4,7 @@ struct Artifact {
     let binary: URL
     let module: URL?
     let signature: String
+    let moduleKey: String?
     let frameworks: [String]
     let usesCxx: Bool
 }
@@ -31,10 +32,13 @@ struct Compiler {
         }
     }
 
+    private var optimization: String {
+        settings["SWIFT_OPTIMIZATION_LEVEL"] ?? (options.configuration == "Debug" ? "-Onone" : "-O")
+    }
+
     private func swiftFlags() throws -> [String] {
         let version = settings["SWIFT_VERSION"] ?? "5"
         let language = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
-        let optimization = settings["SWIFT_OPTIMIZATION_LEVEL"] ?? (options.configuration == "Debug" ? "-Onone" : "-O")
         var args = ["-swift-version", language, optimization, "-enable-bare-slash-regex"]
         if settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" {
             // Keep DWARF in persistent objects. Passing -g to the driver would also run dsymutil.
@@ -146,25 +150,56 @@ struct Compiler {
                     target: id, mode: swift.isEmpty ? "clang" : (whole ? "whole" : "incremental"),
                     batches: batchCount, reason: reason, inputs: swift.count, rewrittenObjects: rewritten))
         }
+        // Static archives are consumed only by the final link. Swift imports the
+        // serialized modules, including inlinable bodies, of the entire dependency closure.
+        let imports = libraries.compactMap(\.moduleKey)
+        let separateLink =
+            cacheable && imports.count == libraries.count
+            && settings["XBB_INTENTS"] != "YES" && settings["WRAPPER_EXTENSION"] != "appex"
+            && (settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? "").isEmpty
+        func artifact(_ signature: String) throws -> Artifact {
+            var moduleKey: String?
+            if separateLink, !target.isApp, let module { moduleKey = try fingerprint([module]) }
+            return Artifact(
+                binary: binary, module: module, signature: signature, moduleKey: moduleKey,
+                frameworks: target.frameworks, usesCxx: usesCxx)
+        }
+        let frameworkPaths = try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
+        var link = frameworkPaths
+        if target.isApp {
+            link += libraries.reversed().map { $0.binary.path }
+            let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks))
+            for framework in frameworks.sorted() { link += ["-framework", framework] }
+            if usesCxx { link.append("-lc++") }
+            link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
+            link += try list("OTHER_LDFLAGS")
+            for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
+        }
+        var linkKey: String?
+        if separateLink && target.isApp && !libraries.isEmpty {
+            linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary))])
+        }
         let plan = try digest([
             tools.identity, triple, digest(settings), digest(sources.map(\.path)), String(options.jobs),
             String(batchCount ?? 0),
-            digest(target.frameworks), digest(libraries.map(\.signature)), String(whole), String(target.isApp),
+            digest(target.frameworks), digest(separateLink ? imports : libraries.map(\.signature)),
+            separateLink ? "" : digest(link),
+            String(whole), String(target.isApp),
         ])
         let key = try digest([plan] + inputs)
         let paths = [dir]
         let healthy = cacheable && previous != nil && (try? fingerprint(paths)) == previous?.output
-        if healthy, let previous, previous.input == key {
+        let sameCompilation = healthy && previous?.input == key
+        if sameCompilation, let previous, previous.linkKey == linkKey {
             trace("unchanged")
             print("[reuse code] \(target.name)")
-            return Artifact(
-                binary: binary, module: module, signature: previous.output, frameworks: target.frameworks,
-                usesCxx: usesCxx)
+            return try artifact(previous.output)
         }
 
         // A failed or interrupted driver invocation may have changed some objects.
         // Reuse the driver's graph only after a completed build with the same plan.
         let reuseGraph = healthy && (try? String(contentsOf: shape, encoding: .utf8)) == plan
+        let relink = sameCompilation && reuseGraph && linkKey != nil
         let reason: String
         if !cacheable {
             reason = "external-inputs"
@@ -185,25 +220,27 @@ struct Compiler {
         }
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
-        let frameworkPaths = try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
         let clangObjects = try compileClang(other, into: dir, frameworks: frameworkPaths)
-        var link = frameworkPaths
-        if target.isApp {
-            link += libraries.reversed().map { $0.binary.path }
-            let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks))
-            for framework in frameworks.sorted() { link += ["-framework", framework] }
-            if usesCxx { link.append("-lc++") }
-            link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
-            link += try list("OTHER_LDFLAGS")
-            for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
-        }
         let objects = clangObjects.map(\.path)
-        if let module {
+        let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
+        // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
+        let executableFlags =
+            module.map {
+                [
+                    "-emit-executable", "-Xlinker", "-add_ast_path", "-Xlinker", $0.path,
+                    "-Xclang-linker", "-isysroot", "-Xclang-linker", tools.root,
+                ]
+            } ?? []
+        if relink {
+            let names = whole ? ["module.o"] : swift.indices.map { "swift-\($0).o" }
+            let files = names.map { dir.appendingPathComponent($0) }
+            let inputs = try driverInputs(files, list: dir.appendingPathComponent("objects.rsp"))
+            let args = driverFlags + [optimization] + executableFlags + ["-o", binary.path] + inputs + link
+            print("[relink] \(target.name)")
+            try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
+        } else if let module {
             print("[swift \(whole ? "whole" : "incremental")] \(target.name) (\(swift.count) files)")
-            var args = [
-                "-sdk", tools.root, "-target", triple, "-module-name", name, "-emit-module", "-emit-module-path",
-                module.path,
-            ]
+            var args = driverFlags + ["-emit-module", "-emit-module-path", module.path]
             args += try swiftFlags()
             for library in libraries {
                 if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
@@ -212,10 +249,7 @@ struct Compiler {
                 args.append("-parse-as-library")
             }
             if target.isApp {
-                args += ["-emit-executable", "-Xlinker", "-add_ast_path", "-Xlinker", module.path]
-                // Swift's --sysroot alone can make clang use the deployment
-                // target as the SDK version in LC_BUILD_VERSION.
-                args += ["-Xclang-linker", "-isysroot", "-Xclang-linker", tools.root]
+                args += executableFlags
             } else {
                 args += ["-emit-library", "-static"]
             }
@@ -249,18 +283,7 @@ struct Compiler {
             let map = dir.appendingPathComponent("outputs.json")
             try JSONEncoder().encode(outputs).write(to: map, options: .atomic)
             args += ["-output-file-map", map.path, "-o", binary.path]
-            if swift.reduce(0, { $0 + $1.path.utf8.count }) > 96 * 1024 {
-                let list = dir.appendingPathComponent("sources.rsp")
-                let contents = swift.map {
-                    "\""
-                        + $0.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
-                            of: "\"", with: "\\\"") + "\""
-                }.joined(separator: "\n")
-                try Data(contents.utf8).write(to: list, options: .atomic)
-                args.append("@" + list.path)
-            } else {
-                args += swift.map(\.path)
-            }
+            args += try driverInputs(swift, list: dir.appendingPathComponent("sources.rsp"))
             args += objects + link
             if whole && cacheable && target.isApp && swift.count <= 128 && !args.contains(where: { $0.hasPrefix("@/") })
             {
@@ -276,7 +299,9 @@ struct Compiler {
         } else {
             try runner.run(tools.bin.appendingPathComponent("libtool").path, ["-static", "-o", binary.path] + objects)
         }
-        if runner.trace != nil {
+        if relink {
+            trace("relink")
+        } else if runner.trace != nil {
             let after = objectStamps()
             trace(reason, whole ? Array(swift.indices) : before.indices.filter { before[$0] != after[$0] })
         }
@@ -284,10 +309,19 @@ struct Compiler {
         guard try sources.map({ try fingerprint([$0]) }) == inputs else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
-        try Record(input: key, output: signature, sourceKeys: inputs).write(to: state)
+        try Record(input: key, output: signature, sourceKeys: inputs, linkKey: linkKey).write(to: state)
         try Data(plan.utf8).write(to: shape, options: .atomic)
-        return Artifact(
-            binary: binary, module: module, signature: signature, frameworks: target.frameworks, usesCxx: usesCxx)
+        return try artifact(signature)
+    }
+
+    private func driverInputs(_ files: [URL], list: URL) throws -> [String] {
+        let paths = files.map(\.path)
+        guard paths.reduce(0, { $0 + $1.utf8.count }) > 96 * 1024 else { return paths }
+        let contents = paths.map {
+            "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }.joined(separator: "\n")
+        try Data(contents.utf8).write(to: list, options: .atomic)
+        return ["@" + list.path]
     }
 
     private func wholeModule(_ swift: [URL]) throws -> Bool {
