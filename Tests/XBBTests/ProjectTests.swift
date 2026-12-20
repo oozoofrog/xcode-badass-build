@@ -4,6 +4,40 @@ import XCTest
 @testable import XBB
 
 final class ProjectTests: XCTestCase {
+    func testInventoryReportsDeclaredDependenciesAndPhasesWithoutResolvingPackages() throws {
+        try fixture(
+            appFields: "dependencies = (dep, packageDep); packageProductDependencies = (pkg);",
+            appPhases: "script, sources, resources, frameworks, copy", otherType: "bundle.unit-test",
+            frameworkFiles: "pkgBuild, implicitBuild",
+            extraObjects: """
+                dep = { isa = PBXTargetDependency; target = lib; };
+                pkg = { isa = XCSwiftPackageProductDependency; productName = RemotePackage; };
+                packageDep = { isa = PBXTargetDependency; productRef = pkg3; };
+                pkg3 = { isa = XCSwiftPackageProductDependency; productName = DependencyOnly; };
+                pkgBuild = { isa = PBXBuildFile; productRef = pkg; };
+                implicitBuild = { isa = PBXBuildFile; productRef = pkg2; };
+                pkg2 = { isa = XCSwiftPackageProductDependency; productName = LinkedProduct; };
+                copy = { isa = PBXCopyFilesBuildPhase; name = Embed; files = (libBuild); };
+                """
+        ) { project, _ in
+            let options = try Options(["inspect", "--project", project.path, "--inventory", "--target", "Example App"])
+            XCTAssertTrue(options.inventory)
+            let rows = try Project.inventory(options.project, target: options.target)
+            XCTAssertEqual(rows.map(\.name), ["Core", "Example App"])
+            let app = try XCTUnwrap(rows.last)
+            XCTAssertEqual(app.dependencies, ["Core"])
+            XCTAssertEqual(app.packageProducts, ["DependencyOnly", "LinkedProduct", "RemotePackage"])
+            XCTAssertEqual(app.phases.compactMap(\.name), ["SwiftLint", "Embed"])
+            XCTAssertEqual(app.phases.map(\.explicitFileCount), [0, 1, 2, 2, 1])
+            XCTAssertEqual(try Project.inventory(project, target: nil).count, 3)
+            XCTAssertThrowsError(try Project.inventory(project, target: "Unknown"))
+            XCTAssertThrowsError(try Options(["build", "--inventory", "--project", project.path]))
+            XCTAssertThrowsError(try Options(["inspect", "--inventory", "--probe", "foo", "--project", project.path]))
+            XCTAssertThrowsError(
+                try Project.load(project, target: options.target, configuration: "Debug", sdk: "iphonesimulator"))
+        }
+    }
+
     func testLoadsClassicPhasesSettingsAndLocalLibraries() throws {
         try fixture { project, root in
             let targets = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")

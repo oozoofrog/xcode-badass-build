@@ -36,6 +36,7 @@ struct Options {
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
                   [--build-dir DIR] [--state-dir DIR] [--verbose]
         xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N]
+        xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
                     --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
         xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,T0:batch-6] [--probe Relative/File.swift]
@@ -49,6 +50,7 @@ struct Options {
         """
     enum Command: String { case build, rebuild, inspect, tune, profile, export, review }
     let command: Command
+    let inventory: Bool
     var project: URL
     let target: String?
     let configuration: String
@@ -80,7 +82,12 @@ struct Options {
         switch action {
         case .build: allowed.formUnion(["--mode", "--jobs", "--no-profile"])
         case .rebuild: allowed = ["--project", "--target", "--sdk", "--build-dir", "--xcode-log", "--verbose"]
-        case .inspect: allowed.formUnion(["--candidates", "--probe"])
+        case .inspect:
+            if args.contains("--inventory") {
+                allowed = ["--inventory", "--project", "--target"]
+            } else {
+                allowed.formUnion(["--candidates", "--probe"])
+            }
         case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe"])
         case .export: allowed.insert("--to")
         case .review: allowed = ["--report", "--compare"]
@@ -90,7 +97,7 @@ struct Options {
             guard allowed.contains(key), flags[key] == nil else {
                 throw BuildError("Unknown or repeated option \(key)\n\(Self.usage)")
             }
-            if key == "--verbose" || key == "--no-profile" {
+            if key == "--verbose" || key == "--no-profile" || key == "--inventory" {
                 flags[key] = "true"
                 continue
             }
@@ -102,6 +109,7 @@ struct Options {
         guard let runs = Int(flags["--rounds"] ?? "5"), (1...30).contains(runs) else {
             throw BuildError("Expected 1...30 rounds")
         }
+        inventory = flags["--inventory"] != nil
         rounds = runs
         probe = flags["--probe"]
         candidates = try flags["--candidates"].map { text in
@@ -173,6 +181,13 @@ enum CLI {
         do {
             let start = ContinuousClock.now
             let options = try Options(args)
+            if options.inventory {
+                let targets = try Project.inventory(options.project, target: options.target)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                print(String(decoding: try encoder.encode(targets), as: UTF8.self))
+                return
+            }
             if let log = options.xcodeLog {
                 let product = try await rebuildPodcasts(options, log: log)
                 print("\(product.path) (\(start.duration(to: .now)))")

@@ -111,6 +111,60 @@ struct Project {
         self.targets = targets
     }
 
+    struct DeclaredTarget: Encodable {
+        struct Phase: Encodable {
+            let kind: String
+            let name: String?
+            let explicitFileCount: Int
+        }
+        let name: String
+        let productType: String
+        let dependencies: [String]
+        let packageProducts: [String]
+        let phases: [Phase]
+    }
+
+    /// Read PBX declarations only. No SDK probing, package evaluation or script execution.
+    static func inventory(_ url: URL, target: String?) throws -> [DeclaredTarget] {
+        let graph = try Project(url)
+        var pending = graph.targets.filter { target == nil || $0.name == target }
+        if let target, pending.count != 1 { throw ProjectError.target("Could not uniquely select \(target)") }
+        var seen = Set<String>()
+        var rows = [DeclaredTarget]()
+        while let item = pending.popLast() {
+            guard seen.insert(item.id).inserted else { continue }
+            var products = Set(try item.ids("packageProductDependencies"))
+            var dependencies = [PBXObject]()
+            for id in try item.ids("dependencies") {
+                let dependency = try graph.object(id, kind: "PBXTargetDependency")
+                if let product = try dependency.string("productRef") {
+                    products.insert(product)
+                } else {
+                    dependencies.append(try graph.object(graph.dependencyID(dependency)))
+                }
+            }
+            pending += dependencies
+            let phases = try item.ids("buildPhases").map { id in
+                let phase = try graph.object(id)
+                let files = try phase.ids("files")
+                if phase.isa == "PBXFrameworksBuildPhase" {
+                    for file in files {
+                        if let product = try graph.object(file).string("productRef") { products.insert(product) }
+                    }
+                }
+                return try DeclaredTarget.Phase(
+                    kind: phase.isa, name: phase.string("name"), explicitFileCount: files.count)
+            }
+            let packages = try products.map { try graph.object($0).requiredString("productName") }
+            rows.append(
+                DeclaredTarget(
+                    name: item.name, productType: item.productType,
+                    dependencies: dependencies.map(\.name).sorted(), packageProducts: packages.sorted(), phases: phases)
+            )
+        }
+        return rows.sorted { $0.name < $1.name }
+    }
+
     private func buildTargets(
         named name: String?,
         configuration: String,
