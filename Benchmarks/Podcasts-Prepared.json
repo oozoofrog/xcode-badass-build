@@ -1,0 +1,166 @@
+{
+  "engine": "xbb rebuild",
+  "scope": "prepared main-target Swift",
+  "commit": "0e0d59bfd1eee0cc4085eb9e324a0f601aab0744",
+  "target": "podcasts",
+  "configuration": "Debug",
+  "probe": "podcasts/AppearanceViewController.swift",
+  "runs_requested": 5,
+  "macos": "27.3",
+  "arch": "arm64",
+  "chip": "Apple M4 Pro",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "sdk": "27.3",
+  "xbb_sha256": "120cbbc36b8a25a113d4388a85c629b8371e98807e2b31ec6638fd0fb06e774c",
+  "log_sha256": "bdc9f0dd92bd8739625eb2d070d4967de8e39f44e39827d376fbba31889bd598",
+  "rounds": [
+    {
+      "noop": {
+        "started_at_unix": 1797737453.376989,
+        "seconds": 0.5566261660133023,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "01-noop.log"
+      },
+      "edit": {
+        "started_at_unix": 1797737454.120998,
+        "seconds": 6.919978666992392,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "01-edit.log"
+      },
+      "restore": {
+        "started_at_unix": 1797737461.236351,
+        "seconds": 6.645113875012612,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "01-restore.log"
+      }
+    },
+    {
+      "noop": {
+        "started_at_unix": 1797737468.069525,
+        "seconds": 0.5428889169998001,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "02-noop.log"
+      },
+      "edit": {
+        "started_at_unix": 1797737468.8050969,
+        "seconds": 6.631909124989761,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "02-edit.log"
+      },
+      "restore": {
+        "started_at_unix": 1797737475.627787,
+        "seconds": 6.7757972499821335,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "02-restore.log"
+      }
+    },
+    {
+      "noop": {
+        "started_at_unix": 1797737482.5923462,
+        "seconds": 0.540629541996168,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "03-noop.log"
+      },
+      "edit": {
+        "started_at_unix": 1797737483.323872,
+        "seconds": 6.808195624995278,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "03-edit.log"
+      },
+      "restore": {
+        "started_at_unix": 1797737490.32901,
+        "seconds": 6.788412041991251,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "03-restore.log"
+      }
+    },
+    {
+      "noop": {
+        "started_at_unix": 1797737497.313223,
+        "seconds": 0.5399960000067949,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "04-noop.log"
+      },
+      "edit": {
+        "started_at_unix": 1797737498.043115,
+        "seconds": 6.952877167001134,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "04-edit.log"
+      },
+      "restore": {
+        "started_at_unix": 1797737505.191707,
+        "seconds": 6.6940416249854024,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "04-restore.log"
+      }
+    },
+    {
+      "noop": {
+        "started_at_unix": 1797737512.076402,
+        "seconds": 0.5602342910133302,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "05-noop.log"
+      },
+      "edit": {
+        "started_at_unix": 1797737512.8574772,
+        "seconds": 6.709879333997378,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "05-edit.log"
+      },
+      "restore": {
+        "started_at_unix": 1797737519.754559,
+        "seconds": 6.773428250016877,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "05-restore.log"
+      }
+    }
+  ],
+  "fresh_swift": {
+    "started_at_unix": 1797737409.0260868,
+    "seconds": 44.15298020801856,
+    "objects": 1068,
+    "rewritten": 1068,
+    "verified_image": "podcasts.debug.dylib",
+    "log": "00-fresh-swift.log"
+  },
+  "median_seconds": {
+    "noop": 0.5428889169998001,
+    "edit": 6.808195624995278,
+    "restore": 6.773428250016877
+  },
+  "measurement_context": {
+    "build_lock": "exclusive global",
+    "other_build_seats": "observed free during the measured interval",
+    "poll_seconds": 2
+  }
+}
