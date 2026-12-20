@@ -163,6 +163,7 @@ def main():
                     prefix = f"{index:02d}-{engine}" if args.paired_xcode else f"{index:02d}"
                     log = out / f"{prefix}-{step}.log"
                     with log.open("wb") as output:
+                        started_at = time.time()
                         start = time.monotonic()
                         proc = subprocess.run(command, cwd=src, stdout=output, stderr=subprocess.STDOUT)
                         seconds = time.monotonic() - start
@@ -175,7 +176,7 @@ def main():
                     if expected is None:
                         expected = values
                     require(values == expected, f"Metadata, entitlements or resources differ at {log.name}")
-                    samples[step] = dict(seconds=seconds, verified_image=image, log=log.name)
+                    samples[step] = dict(started_at_unix=started_at, seconds=seconds, verified_image=image, log=log.name)
                     print(f"{prefix} {step} {seconds:.3f}s", flush=True)
             return samples
 

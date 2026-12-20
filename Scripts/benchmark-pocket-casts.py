@@ -86,13 +86,15 @@ def measure(source, derived, common, logs, index):
                 probe.write_bytes(original)
             log = logs / f"{index:02d}-{step}.log"
             with log.open("wb") as output:
+                started_at = time.time()
                 start = time.monotonic()
                 proc = subprocess.run(command, cwd=source, stdout=output, stderr=subprocess.STDOUT)
                 seconds = time.monotonic() - start
             require(proc.returncode == 0, f"Build failed, see {log}")
             app = derived / "Build/Products/Debug-iphonesimulator/podcasts.app"
             image = verify(app, step == "edit")
-            samples[step] = dict(seconds=seconds, verified_image=image, log=log.name, **diagnostics(log))
+            samples[step] = dict(started_at_unix=started_at, seconds=seconds, verified_image=image,
+                                 log=log.name, **diagnostics(log))
             print(f"{index:02d} {step} {seconds:.3f}s, {samples[step]['warning_lines']} warning lines", flush=True)
     finally:
         if probe.read_bytes() != original:

@@ -88,6 +88,7 @@ def main():
         before = objects(build)
         log = out / f"{index:02d}-{step}.log"
         with log.open("wb") as output:
+            started_at = time.time()
             start = time.monotonic()
             result = subprocess.run(command, cwd=source, stdout=output, stderr=subprocess.STDOUT)
             seconds = time.monotonic() - start
@@ -102,7 +103,8 @@ def main():
         require({p.parent.name for p in app.glob("*.lproj/nlu.appintents")} ==
                 {p.parent.name for p in ref.glob("*.lproj/nlu.appintents")}, "App Intents locales changed")
         print(f"{index:02d} {step} {seconds:.3f}s, {rewritten}/{len(after)} objects written", flush=True)
-        return dict(seconds=seconds, objects=len(after), rewritten=rewritten, verified_image=image, log=log.name)
+        return dict(started_at_unix=started_at, seconds=seconds, objects=len(after), rewritten=rewritten,
+                    verified_image=image, log=log.name)
 
     def save():
         temp = out / "results.tmp"

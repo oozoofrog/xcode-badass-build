@@ -1,0 +1,182 @@
+{
+  "engine": "xbb rebuild",
+  "scope": "prepared main-target Swift",
+  "commit": "0e0d59bfd1eee0cc4085eb9e324a0f601aab0744",
+  "target": "podcasts",
+  "configuration": "Debug",
+  "probe": "podcasts/AppearanceViewController.swift",
+  "runs_requested": 5,
+  "macos": "27.3",
+  "arch": "arm64",
+  "chip": "Apple M4 Pro",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "sdk": "27.3",
+  "xbb_sha256": "120cbbc36b8a25a113d4388a85c629b8371e98807e2b31ec6638fd0fb06e774c",
+  "log_sha256": "bdc9f0dd92bd8739625eb2d070d4967de8e39f44e39827d376fbba31889bd598",
+  "rounds": [
+    {
+      "noop": {
+        "seconds": 0.5658765419793781,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "01-noop.log",
+        "started_at_unix": 1797737292.2616212,
+        "parallel_build": false
+      },
+      "edit": {
+        "seconds": 6.934468415973242,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "01-edit.log",
+        "started_at_unix": 1797737293.0189507,
+        "parallel_build": false
+      },
+      "restore": {
+        "seconds": 6.7160307920130435,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "01-restore.log",
+        "started_at_unix": 1797737300.1775856,
+        "parallel_build": true
+      }
+    },
+    {
+      "noop": {
+        "seconds": 0.683515582990367,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "02-noop.log",
+        "started_at_unix": 1797737307.1586952,
+        "parallel_build": true
+      },
+      "edit": {
+        "seconds": 7.696456790989032,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "02-edit.log",
+        "started_at_unix": 1797737308.0272868,
+        "parallel_build": true
+      },
+      "restore": {
+        "seconds": 14.06272024998907,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "02-restore.log",
+        "started_at_unix": 1797737315.9555857,
+        "parallel_build": true
+      }
+    },
+    {
+      "noop": {
+        "seconds": 0.5701051250216551,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "03-noop.log",
+        "started_at_unix": 1797737330.2284064,
+        "parallel_build": true
+      },
+      "edit": {
+        "seconds": 6.93363062501885,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "03-edit.log",
+        "started_at_unix": 1797737331.005002,
+        "parallel_build": true
+      },
+      "restore": {
+        "seconds": 6.787147291994188,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "03-restore.log",
+        "started_at_unix": 1797737338.131178,
+        "parallel_build": true
+      }
+    },
+    {
+      "noop": {
+        "seconds": 0.6028797919861972,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "04-noop.log",
+        "started_at_unix": 1797737345.1174636,
+        "parallel_build": true
+      },
+      "edit": {
+        "seconds": 6.740490458003478,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "04-edit.log",
+        "started_at_unix": 1797737345.9077797,
+        "parallel_build": true
+      },
+      "restore": {
+        "seconds": 6.712884542008396,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "04-restore.log",
+        "started_at_unix": 1797737352.8438447,
+        "parallel_build": true
+      }
+    },
+    {
+      "noop": {
+        "seconds": 0.5485597499937285,
+        "objects": 1068,
+        "rewritten": 0,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "05-noop.log",
+        "started_at_unix": 1797737359.752016,
+        "parallel_build": true
+      },
+      "edit": {
+        "seconds": 6.713350666017504,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "05-edit.log",
+        "started_at_unix": 1797737360.487838,
+        "parallel_build": true
+      },
+      "restore": {
+        "seconds": 6.809514082997339,
+        "objects": 1068,
+        "rewritten": 1,
+        "verified_image": "podcasts.debug.dylib",
+        "log": "05-restore.log",
+        "started_at_unix": 1797737367.3988454,
+        "parallel_build": true
+      }
+    }
+  ],
+  "fresh_swift": {
+    "seconds": 44.70657750000828,
+    "objects": 1068,
+    "rewritten": 1068,
+    "verified_image": "podcasts.debug.dylib",
+    "log": "00-fresh-swift.log",
+    "started_at_unix": 1797737247.3461115,
+    "parallel_build": false
+  },
+  "measurement_context": {
+    "started_at_source": "log file creation time",
+    "other_build_started_at_unix": 1797737302.0,
+    "overlap": "another Watch test used a separate build directory and remained active at the end of this run"
+  },
+  "mixed_median_seconds": {
+    "noop": 0.5701051250216551,
+    "edit": 6.93363062501885,
+    "restore": 6.787147291994188
+  }
+}
