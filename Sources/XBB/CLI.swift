@@ -36,6 +36,8 @@ struct Options {
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
                   [--build-dir DIR] [--state-dir DIR] [--verbose]
         xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N]
+        xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
+                    --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
         xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,T0:batch-6] [--probe Relative/File.swift]
         xbb export  --to NEW_DIRECTORY
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
@@ -45,7 +47,7 @@ struct Options {
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
         Only build trusted projects. Export contains timing and anonymized graph data.
         """
-    enum Command: String { case build, inspect, tune, profile, export, review }
+    enum Command: String { case build, rebuild, inspect, tune, profile, export, review }
     let command: Command
     var project: URL
     let target: String?
@@ -61,6 +63,7 @@ struct Options {
     let probe: String?
     let transfer: URL?
     let comparison: URL?
+    let xcodeLog: URL?
     let useProfile: Bool
     var schedule = Schedule.baseline
     var scheduledTarget: String?
@@ -76,6 +79,7 @@ struct Options {
         ]
         switch action {
         case .build: allowed.formUnion(["--mode", "--jobs", "--no-profile"])
+        case .rebuild: allowed = ["--project", "--target", "--sdk", "--build-dir", "--xcode-log", "--verbose"]
         case .inspect: allowed.formUnion(["--candidates", "--probe"])
         case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe"])
         case .export: allowed.insert("--to")
@@ -112,6 +116,12 @@ struct Options {
         comparison = flags["--compare"].map { URL(fileURLWithPath: $0).standardizedFileURL }
         transfer = (flags["--report"] ?? flags["--to"]).map { URL(fileURLWithPath: $0).standardizedFileURL }
         if (action == .review || action == .export) && transfer == nil { throw BuildError(Self.usage) }
+        xcodeLog = flags["--xcode-log"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+        if action == .rebuild {
+            guard xcodeLog != nil, flags["--build-dir"] != nil, flags["--target"] == "podcasts",
+                flags["--sdk"] == "iphonesimulator", flags["--project"] != nil
+            else { throw BuildError(Self.usage) }
+        }
         stateDirectory =
             flags["--state-dir"].map { URL(fileURLWithPath: $0).standardizedFileURL }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/XBB")
@@ -163,6 +173,11 @@ enum CLI {
         do {
             let start = ContinuousClock.now
             let options = try Options(args)
+            if let log = options.xcodeLog {
+                let product = try await rebuildPodcasts(options, log: log)
+                print("\(product.path) (\(start.duration(to: .now)))")
+                return
+            }
             if options.command != .build {
                 try await Tuner.run(options)
                 return
