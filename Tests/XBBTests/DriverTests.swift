@@ -21,6 +21,8 @@ final class DriverTests: XCTestCase {
 
     func testOnlySimpleBridgesCanReuseSwiftObjects() {
         XCTAssertTrue(Compiler.selfContainedBridge("// empty\n#ifndef Guard_h\n#define Guard_h\n\n#endif"))
+        XCTAssertTrue(Compiler.selfContainedBridge("#ifndef A_h\n#define A_h\n#endif /* A_h */"))
+        XCTAssertFalse(Compiler.selfContainedBridge("#ifndef A_h\n#define A_h\n#endif /* B_h */"))
         XCTAssertTrue(Compiler.selfContainedBridge("#import <Foundation/Foundation.h>"))
         for text in [
             "#include \"Local.h\"", "#ifndef A\n#define B\n#endif", "#if 1\n#import <Foundation/Foundation.h>\n#endif",

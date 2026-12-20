@@ -37,9 +37,10 @@ struct Compiler {
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("//") }
         if lines.isEmpty || lines == ["#import <Foundation/Foundation.h>"] { return true }
-        guard lines.count == 3, lines[0].hasPrefix("#ifndef "), lines[2] == "#endif" else { return false }
+        guard lines.count == 3, lines[0].hasPrefix("#ifndef ") else { return false }
         let name = lines[0].dropFirst("#ifndef ".count)
-        return name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil && lines[1] == "#define " + name
+        guard name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil, lines[1] == "#define " + name else { return false }
+        return lines[2] == "#endif" || lines[2] == "#endif /* \(name) */"
     }
 
     static func onlySwiftDefines(_ flags: [String]) -> Bool {
