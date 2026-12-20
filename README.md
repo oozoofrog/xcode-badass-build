@@ -1,10 +1,14 @@
 # XBB로 Swift 앱 빌드하기
 
-XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로젝트 파일을 직접 읽고 Swift 컴파일, 링크, 리소스 처리, 앱 조립과 서명을 실행한다. `xcodebuild`는 비교 실험에서만 호출한다. 컴파일러와 SDK, 리소스 도구는 설치된 Xcode에서 가져온다.
+XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로젝트 파일을 직접 읽고 Swift 컴파일, 링크, 리소스 처리, 앱 조립과 서명을 실행한다. `xbb build`와 `xbb rebuild`는 `xcodebuild`를 호출하지 않는다. 비교 실험과 Pocket Casts 메인 앱의 최초 준비 스크립트에서 `xcodebuild`를 사용한다. 컴파일러와 SDK, 리소스 도구는 설치된 Xcode에서 가져온다.
 
 공개 벤치마크는 **Pocket Casts → WooCommerce → Telegram iOS** 순으로 진행한다. [공개 앱별 기준 커밋과 빌드 대상](Benchmarks/PublicApps.md)에 비교 방법과 현재 지원 범위를 정리했다.
 
 기존 회귀 테스트에는 러너스 하트 3.1.0 (105)의 arm64 Debug 시뮬레이터 빌드를 사용한다. iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [측정 결과와 조건](Benchmarks/README.md)에서 클린 빌드, 소스 변경 후 증분 빌드, 무변경 재빌드를 구분한다.
+
+## Pocket Casts 빌드
+
+iOS 시뮬레이터용 `PodcastsIntents` 확장은 `xbb build`로 직접 빌드한다. 메인 앱의 `xbb rebuild`는 고정된 커밋과 준비된 Xcode 결과를 사용해 메인 타깃 전용 Swift 소스의 변경을 컴파일한다. [준비 절차와 측정 범위](Benchmarks/PublicApps.md)를 먼저 확인한다.
 
 ## Swift 정적 라이브러리를 수정할 때
 

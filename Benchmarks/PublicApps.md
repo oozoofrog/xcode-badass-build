@@ -24,6 +24,31 @@ python3 Scripts/benchmark-pocket-casts.py --output "$HOME/Builds/pc-$(date +%s)"
 
 결과 폴더의 `results.json`은 한 라운드의 네 검사가 모두 끝날 때 갱신한다. `runs_requested`와 예열을 제외한 라운드 수가 일치하는지 먼저 확인한다. `seconds`는 경과 시간이고, `tasks`에는 Xcode의 단계별 작업 수와 작업 시간 합계가 들어 있다. 병렬 작업의 시간은 겹칠 수 있다. `warning_lines`는 경고가 나타난 로그 줄 수로 중복이 포함될 수 있다. 원본 로그에는 로컬 경로와 빌드 환경이 포함될 수 있으므로 공유 전에 검토한다.
 
+## 메인 앱의 Swift 수정과 원복
+
+`xbb rebuild`는 위 Pocket Casts 커밋의 arm64 Debug iOS 시뮬레이터 빌드만 지원하는 실험 명령이다. 첫 준비에 Xcode 전체 빌드가 한 번 필요하다. [준비 스크립트](../Scripts/prepare-pocket-casts.py)가 새 폴더에 소스를 내려받고 외부 기여자용 빈 인증 정보와 패키지 잠금 파일을 준비한다. Xcode 빌드와 서명 검증이 끝나면 실행할 명령을 출력한다. 원본 로그에는 절대 경로와 컴파일러 옵션이 들어 있다. 직접 생성한 신뢰할 수 있는 로컬 로그만 사용한다.
+
+```bash
+swift build -c release
+root="$HOME/pc-$(date +%s)"
+python3 -B Scripts/prepare-pocket-casts.py "$root"
+.build/release/xbb rebuild --project "$root/pocket-casts-ios/podcasts.xcodeproj" \
+  --target podcasts --sdk iphonesimulator --xcode-log "$root/initial.log" \
+  --build-dir "$root/rebuilt"
+```
+
+첫 실행은 깨끗한 체크아웃에서 시작한다. 이후 `podcasts/` 안에서 메인 타깃 전용으로 추적 중인 Swift 파일을 수정하고 같은 명령을 반복한다. 결과는 `$root/rebuilt/podcasts.app`이다. XBB는 원본 로그에서 Swift 드라이버와 두 링크 작업, App Intents 추출 및 학습 작업을 읽는다. 활성 도구 모음의 컴파일러와 링커를 직접 실행하고 별도 작업 폴더에서 앱을 조립한다. 변경 시 `make lint_changed`를 실행하며, 서명 검증을 통과한 경우에만 직전 성공본을 교체한다.
+
+Swift 패키지, Objective-C 오브젝트, 생성 소스, 리소스, 확장과 Watch 앱은 준비한 Xcode 결과를 그대로 사용한다. App Clip은 Xcode 준비 폴더에서 별도로 검증한다. 함께 사용하는 Swift 파일, 의존성, 빌드 설정, 소스 목록을 바꾸거나 Xcode를 새로 설치하면 이 경로의 측정 조건을 벗어난다. 준비 폴더와 패키지 캐시를 다른 빌드에서 수정하지 않는다. 다시 준비할 때는 새 폴더에서 시작한다.
+
+[반복 측정](../Scripts/benchmark-prepared-podcasts.py)은 깨끗한 준비 폴더에서 실행한다. 실행 중에는 체크아웃을 단독으로 사용한다. 스크립트가 접근성 식별자를 바꾸고 원복하며, 각 빌드 후 실행 파일의 문자열과 앱 구성, 서명, App Intents를 검사한다. 경과 시간과 수정 시각이 바뀐 오브젝트 수는 `results.json`에 기록한다. 첫 Swift 빌드는 한 번만 기록하고 원복을 포함한 다섯 주기의 중앙값을 집계한다.
+
+```bash
+python3 -B Scripts/benchmark-prepared-podcasts.py \
+  --checkout "$root/pocket-casts-ios" --reference "$root/initial/Build/Products/Debug-iphonesimulator/podcasts.app" \
+  --xcode-log "$root/initial.log" --output "$root/swift-results" --runs 5
+```
+
 ## 프로젝트 해석 확인
 
 위 커밋을 각각 체크아웃한 뒤 앱 저장소 루트에서 해당 명령을 실행한다. XBB는 프로젝트와 타깃을 입력으로 받는다. Pocket Casts의 앱 타깃 이름은 Xcode 스킴과 철자가 다르다. XBB 저장소의 `Fixtures/Pocket`은 별도의 소형 테스트 앱이다.
@@ -38,7 +63,7 @@ xbb inspect --project WooCommerce/WooCommerce.xcodeproj --target WooCommerce --c
 
 XBB `bcdfdd6`에서는 두 앱 모두 동기화 폴더를 기준으로 한 Debug 설정 파일 참조에서 멈췄다. 이제 `baseConfigurationReferenceAnchor`와 `baseConfigurationReferenceRelativePath`를 함께 읽는다. Pocket Casts의 설정 경로는 프로젝트 기준 `config/PocketCasts.debug.xcconfig`, WooCommerce는 `../config/WooCommerce.debug.xcconfig`다.
 
-Pocket Casts의 `Intents.intentdefinition`과 15개 언어의 번역을 별도 테스트 앱으로 빌드했다. XBB에서 생성한 Swift 파일 5개와 컴파일한 인텐트 정의가 Xcode 산출물과 바이트 단위로 같았고, 번역은 키와 값이 모두 일치했다. 정의를 변경하고 원복했을 때도 이를 확인했다. 전체 앱은 `BUILT_PRODUCTS_DIR` 기준의 `../DerivedSources` 경로 처리에서 멈춘다. WooCommerce는 `SwiftLint` 스크립트 단계에서 멈춘다. 두 앱 모두 XBB 전체 빌드 시간은 측정하지 않았다.
+Pocket Casts의 `Intents.intentdefinition`과 15개 언어의 번역을 별도 테스트 앱으로 빌드했다. XBB에서 생성한 Swift 파일 5개와 컴파일한 인텐트 정의가 Xcode 산출물과 바이트 단위로 같았고, 번역은 키와 값이 모두 일치했다. 정의를 변경하고 원복했을 때도 이를 확인했다. 메인 앱의 독립 `xbb build`는 `BUILT_PRODUCTS_DIR` 기준의 `../DerivedSources` 경로 처리에서 멈춘다. WooCommerce는 `SwiftLint` 스크립트 단계에서 멈춘다. 두 앱 모두 XBB 전체 빌드 시간은 측정하지 않았다.
 
 Telegram은 [공식 빌드 절차](https://github.com/TelegramMessenger/Telegram-iOS/blob/4334a025cfdfcbf10ed5d98d5f07914797e7c19f/README.md)와 [메인 앱 빌드 정의](https://github.com/TelegramMessenger/Telegram-iOS/blob/4334a025cfdfcbf10ed5d98d5f07914797e7c19f/Telegram/BUILD#L2033)를 확인했다. 메인 Xcode 프로젝트는 Bazel에서 생성한다. 저장소에 있는 Watch 프로젝트나 데모 앱을 측정하면 메인 앱과 작업 범위가 달라진다.
 

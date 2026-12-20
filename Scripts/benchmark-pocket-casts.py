@@ -45,11 +45,12 @@ def diagnostics(log):
     return dict(warning_lines=warning_lines, tasks=tasks)
 
 
-def verify(app, edited):
+def verify(app, edited, clip=None):
     extensions = list((app / "PlugIns").glob("*.appex"))
     require({p.stem for p in extensions} == EXTENSIONS, "Unexpected extension inventory")
     watch = app / "Watch/Pocket Casts Watch App.app"
-    clip = app.parent / "Pocket Casts App Clip.app"
+    if clip is None:
+        clip = app.parent / "Pocket Casts App Clip.app"
     for bundle in [app, watch, clip, *extensions]:
         info = plistlib.loads((bundle / "Info.plist").read_bytes())
         require(os.access(bundle / info["CFBundleExecutable"], os.X_OK), f"Missing executable in {bundle}")
