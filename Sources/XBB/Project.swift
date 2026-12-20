@@ -252,18 +252,26 @@ struct Project {
 
     private func baseSettings(for config: PBXObject) throws -> [XCConfig.Setting] {
         let projectPath = file.appending(path: "project.pbxproj").path
-        if config.hasContent("baseConfigurationReferenceAnchor")
-            || config.hasContent("baseConfigurationReferenceRelativePath")
-        {
-            let path = try config.string("baseConfigurationReferenceRelativePath") ?? config.id
-            throw ProjectError.unsupported("\(projectPath): anchored xcconfig reference \(path)")
+        let reference = try config.string("baseConfigurationReference")
+        let anchor = try config.string("baseConfigurationReferenceAnchor")
+        let path = try config.string("baseConfigurationReferenceRelativePath")
+        let id: String
+        if anchor != nil || path != nil {
+            guard reference == nil, let anchor, !anchor.isEmpty, let path, !path.isEmpty,
+                !(path as NSString).isAbsolutePath
+            else { throw ProjectError.invalid("\(projectPath): invalid anchored xcconfig reference in \(config.id)") }
+            id = anchor
+        } else if let reference, !reference.isEmpty {
+            id = reference
+        } else {
+            return []
         }
-        guard let id = try config.string("baseConfigurationReference"), !id.isEmpty else { return [] }
         let url: URL
         do {
-            let ref = try object(id, kind: "PBXFileReference")
+            let ref = try object(id, kind: anchor == nil ? "PBXFileReference" : "PBXFileSystemSynchronizedRootGroup")
             let roots = ["SRCROOT": root.path, "SOURCE_ROOT": root.path, "PROJECT_DIR": root.path]
-            url = try fileURL(ref, settings: roots)
+            let base = try fileURL(ref, settings: roots)
+            url = path.map { base.appending(path: $0).standardizedFileURL } ?? base
         } catch let error as ProjectError {
             switch error {
             case .unsupported(let detail):

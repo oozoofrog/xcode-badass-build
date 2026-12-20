@@ -82,15 +82,62 @@ final class XCConfigTests: XCTestCase {
         }
     }
 
+    func testAnchoredConfigurationUsesSynchronizedFolderAndRelativeIncludes() throws {
+        for folder in ["config", "../config"] {
+            try fixture(
+                files: [
+                    "Config/Project.xcconfig": "FLAGS = base",
+                    "\(folder)/Nested/Debug.xcconfig": "#include \"../Shared.xcconfig\"\nFLAGS = $(inherited) debug",
+                    "\(folder)/Shared.xcconfig": "FLAGS = $(inherited) shared",
+                ], folder: folder,
+                targetReference: """
+                    baseConfigurationReferenceAnchor = sync;
+                    baseConfigurationReferenceRelativePath = "Nested/Debug.xcconfig";
+                    """
+            ) { project in
+                XCTAssertEqual(try settings(project)["FLAGS"], "base project shared debug target")
+            }
+        }
+    }
+
+    func testInvalidAnchoredConfigurations() throws {
+        let anchor = "baseConfigurationReferenceAnchor = sync;"
+        let path = "baseConfigurationReferenceRelativePath = Debug.xcconfig;"
+        let invalid = "invalid anchored xcconfig reference"
+        for (reference, diagnostic) in [
+            (anchor, invalid), (path, invalid),
+            ("\(anchor) baseConfigurationReferenceRelativePath = \"\";", invalid),
+            ("\(anchor) baseConfigurationReferenceRelativePath = \"/Debug.xcconfig\";", invalid),
+            ("\(anchor) \(path) baseConfigurationReference = targetFile;", invalid),
+            ("baseConfigurationReferenceAnchor = unknown; \(path)", "Missing or malformed object unknown"),
+            ("baseConfigurationReferenceAnchor = targetFile; \(path)", "Expected PBXFileSystemSynchronizedRootGroup"),
+            ("\(anchor) \(path)", "Cannot read xcconfig"),
+        ] {
+            try fixture(files: ["Config/Project.xcconfig": "", "Target.xcconfig": ""], targetReference: reference) {
+                project in
+                XCTAssertThrowsError(try settings(project), reference) { error in
+                    guard case ProjectError.invalid(let detail) = error else {
+                        return XCTFail("Unexpected error \(error)")
+                    }
+                    XCTAssertTrue(detail.contains(diagnostic), detail)
+                }
+            }
+        }
+    }
+
     private func settings(_ project: URL, sdk: String = "macosx") throws -> [String: String] {
         let targets = try Project.load(project, target: nil, configuration: "Debug", sdk: sdk)
         return try XCTUnwrap(targets.last).settings
     }
 
-    private func fixture(files: [String: String], run: (URL) throws -> Void) throws {
+    private func fixture(
+        files: [String: String], folder: String = "config",
+        targetReference: String = "baseConfigurationReference = targetFile;", run: (URL) throws -> Void
+    ) throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "XBB XCConfig \(UUID())", directoryHint: .isDirectory)
-        let project = root.appending(path: "Sample.xcodeproj", directoryHint: .isDirectory)
+        let checkout = root.appending(path: "Checkout", directoryHint: .isDirectory)
+        let project = checkout.appending(path: "Sample.xcodeproj", directoryHint: .isDirectory)
         try manager.createDirectory(at: project, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
 
@@ -98,7 +145,8 @@ final class XCConfigTests: XCTestCase {
             {
                 objects = {
                     project = { isa = PBXProject; mainGroup = root; targets = (app); buildConfigurationList = projectList; };
-                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (configGroup, targetFile); };
+                    root = { isa = PBXGroup; sourceTree = "<group>"; children = (configGroup, targetFile, sync); };
+                    sync = { isa = PBXFileSystemSynchronizedRootGroup; sourceTree = "<group>"; path = "\(folder)"; };
                     configGroup = { isa = PBXGroup; sourceTree = "<group>"; path = Config; children = (projectFile); };
                     projectFile = { isa = PBXFileReference; sourceTree = "<group>"; path = Project.xcconfig; };
                     targetFile = { isa = PBXFileReference; sourceTree = SOURCE_ROOT; path = Target.xcconfig; };
@@ -106,14 +154,14 @@ final class XCConfigTests: XCTestCase {
                     projectList = { isa = XCConfigurationList; buildConfigurations = (projectDebug); };
                     appList = { isa = XCConfigurationList; buildConfigurations = (appDebug); };
                     projectDebug = { isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = projectFile; buildSettings = { FLAGS = "$(inherited) project"; }; };
-                    appDebug = { isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = targetFile; buildSettings = { FLAGS = "$(inherited) target"; }; };
+                    appDebug = { isa = XCBuildConfiguration; name = Debug; \(targetReference) buildSettings = { FLAGS = "$(inherited) target"; }; };
                 };
                 rootObject = project;
             }
             """
         try pbx.write(to: project.appending(path: "project.pbxproj"), atomically: true, encoding: .utf8)
         for (path, content) in files {
-            let url = root.appending(path: path)
+            let url = checkout.appending(path: path).standardizedFileURL
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try content.write(to: url, atomically: true, encoding: .utf8)
         }
