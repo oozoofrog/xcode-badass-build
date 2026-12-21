@@ -106,7 +106,7 @@ def verify_app(app, resource, edited):
         raise RuntimeError(f"Stale packaged resource in {app}")
 
 
-def cycle(root, engine, command, products, target, index):
+def cycle(root, engine, command, products, target, index, starts):
     probe = root / "Core/Sources/Source.swift"
     original = probe.read_bytes()
     app_source = root / "Client/Sources/Source.swift"
@@ -130,11 +130,18 @@ def cycle(root, engine, command, products, target, index):
             if step.startswith("resource-"):
                 resource.write_bytes(b"Changed" if step == "resource-edit" else asset)
             name = f"{index:02}-{target}-{engine}-{step}"
+            starts[step] = time.time()
             seconds[step] = timed(root, name, command)
             subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
             data = (core / "Core").read_bytes()
             if (OLD in data, NEW in data) != (not core_changed, core_changed):
                 raise RuntimeError(f"Stale code after {name}")
+            if b"@(#)PROGRAM:Core  PROJECT:Core-1\n" not in data:
+                raise RuntimeError(f"Missing Tuist version string after {name}")
+            if not client and step == "clean":
+                exports = set(subprocess.check_output(["nm", "-gjU", core / "Core"], text=True).splitlines())
+                if not {"_CoreVersionNumber", "_CoreVersionString"} <= exports or not (core / "Headers/Core-Swift.h").is_file():
+                    raise RuntimeError(f"Missing framework exports or Swift header after {name}")
             if client:
                 verify_app(bundle, resource, step == "edit")
             if engine == "xbb" and (step == "noop" or step.startswith("resource-")):
@@ -213,17 +220,18 @@ def main():
             build = [xbb, "build", *source, "--target", target, "--configuration", CONFIG,
                      "--sdk", "iphonesimulator", "--build-dir", out, "--no-profile"]
             order = ["xbb", "xcodebuild"] if i % 2 else ["xcodebuild", "xbb"]
-            samples = {}
+            samples, starts = {}, {}
             for engine in order:
                 cmd, folder = (build, out) if engine == "xbb" else (xcode, products)
-                samples[engine] = cycle(root, engine, cmd, folder, target, i)
+                starts[engine] = {}
+                samples[engine] = cycle(root, engine, cmd, folder, target, i, starts[engine])
                 if target == "Client" and i == 0 and engine == "xbb":
                     check_link_edits(root, build, out)
                 if target == "Core":
                     timed(root, f"{i:02}-{engine}-import", ["xcrun", "swiftc", "-typecheck", "-sdk", sdk, "-target",
                           "arm64-apple-ios17.0-simulator", "-F", folder, "-module-cache-path",
                           root / f"{engine}-modules", "Feature/Sources/Source.swift"])
-            rows.append(dict(warmup=i == 0, order=order, samples=samples))
+            rows.append(dict(warmup=i == 0, order=order, samples=samples, started_at_unix=starts))
             print(target, i, samples, file=sys.stderr, flush=True)
         report["median_seconds"][target] = {
             engine: {step: statistics.median(r["samples"][engine][step] for r in rows[1:])
