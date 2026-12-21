@@ -90,7 +90,7 @@ python3 -B Scripts/verify-synchronized.py --xbb .build/release/xbb \
   --output "$HOME/Builds/synchronized-$(date +%s)"
 ```
 
-같은 저장소 루트에서 새 출력 폴더를 사용한다. 매크로 예제는 실제 표현식과 멤버 확장을 컴파일한다. XCFramework 예제는 Xcode 도구로 테스트용 바이너리를 만든다. 호환성 예제의 튜닝 검증에는 여러 번의 빌드가 필요하다.
+같은 저장소 루트에서 새 출력 폴더를 사용한다. 매크로 예제는 실제 표현식과 멤버 확장을 컴파일한다. XCFramework 예제는 Xcode 도구로 테스트용 바이너리를 만든다. 정적·동적 프레임워크와 정적 라이브러리의 헤더를 크기와 수정 시각이 같도록 바꾸고, Swift와 Objective-C가 모두 새 값을 사용하는지 확인한다. XBB는 헤더 내용에 따라 Clang 모듈 맵의 가상 경로를 바꾼다. 원본 라이브러리의 파일과 수정 시각은 그대로 유지한다. 호환성 예제의 튜닝 검증에는 여러 번의 빌드가 필요하다.
 
 ```bash
 for test in macros xcframework compatibility; do

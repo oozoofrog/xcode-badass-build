@@ -29,7 +29,7 @@ extension Compiler {
         return result
     }
 
-    func clangImports(frameworks: [String], swiftFlags: [String]?, clang: [URL]) throws -> (
+    func clangImports(frameworks: [String], swiftFlags: [String]?, clang: [URL], binaries: BinaryModules) throws -> (
         key: String?, maps: ModuleMaps
     ) {
         let cFlags =
@@ -51,8 +51,10 @@ extension Compiler {
             previous = try? fingerprint(files.map { URL(fileURLWithPath: $0) })
         }
         func overlay(_ key: String?) throws -> ModuleMaps {
-            guard !maps.isEmpty else { return ModuleMaps() }
-            return try ModuleMaps(maps, key: key ?? UUID().uuidString, root: runner.directory, work: work)
+            guard !maps.isEmpty || !binaries.maps.isEmpty else { return ModuleMaps() }
+            return try ModuleMaps(
+                maps, key: key ?? UUID().uuidString, root: runner.directory, work: work,
+                binaries: binaries)
         }
         let scan = try overlay(previous)
         let missing: (String?, ModuleMaps) = (nil, scan)

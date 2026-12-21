@@ -2,6 +2,7 @@
 """Create real dual-platform vendor binaries and verify the selected XCFramework slices."""
 
 import argparse
+import os
 from pathlib import Path
 import platform
 import plistlib
@@ -44,7 +45,10 @@ def create(root, name, kind):
         prefix = "" if kind == "archive" else "framework "
         (modules / "module.modulemap").write_text(
             prefix + f'module {name} {{ header "{name}.h" export * }}\n')
-        (headers / (name + ".h")).write_text(f"const char *read{name}(void);\n")
+        (headers / (name + ".h")).write_text(
+            f'const char *read{name}(void);\n'
+            f'static inline const char *swift{name}(void) {{ return "{name}-swift-header-original"; }}\n'
+            f'static inline const char *objc{name}(void) {{ return "{name}-objc-header-original"; }}\n')
         image = binary(directory, name, sdk, "original")
         if kind == "archive":
             args += ["-library", image, "-headers", headers]
@@ -68,12 +72,14 @@ def fixture(root, tuist):
     (root / "Project.swift").write_text('''import ProjectDescription
 let project = Project(name: "Example", targets: [
     .target(name: "Example", destinations: .iOS, product: .app, bundleId: "org.example.Host",
-            deploymentTargets: .iOS("17.0"), sources: ["Host.swift"],
+            deploymentTargets: .iOS("17.0"), sources: ["Host.swift", "Reader.m"],
             dependencies: [.xcframework(path: "BaseKit.xcframework"),
                            .xcframework(path: "DevKit.xcframework"),
                            .xcframework(path: "DataKit.xcframework")])
 ])
 ''')
+    (root / "Reader.m").write_text("".join(
+        f'@import {name};\nconst char *load{name}(void) {{ return objc{name}(); }}\n' for name in KINDS))
     (root / "Host.swift").write_text('''import UIKit
 import BaseKit
 import DevKit
@@ -81,12 +87,13 @@ import DataKit
 
 @main final class Delegate: UIResponder, UIApplicationDelegate {
     let info = String(cString: readBaseKit()) + String(cString: readDevKit()) + String(cString: readDataKit())
+    let headers = [swiftBaseKit(), swiftDevKit(), swiftDataKit()]
 }
 ''')
     run(tuist, "generate", "--no-open", "--path", root)
 
 
-def verify(app, changed=None):
+def verify(app, changed=None, header=None):
     if [path.name for path in (app / "Frameworks").iterdir()] != ["DevKit.framework"]:
         raise RuntimeError("Incorrect framework embed")
     executable = app / "Example"
@@ -94,7 +101,13 @@ def verify(app, changed=None):
     linked = subprocess.check_output(["xcrun", "otool", "-L", executable], text=True)
     if "@rpath/DevKit.framework/DevKit" not in linked or "BaseKit.framework" in linked:
         raise RuntimeError("Incorrect static/dynamic linkage")
+    host = executable.read_bytes()
     for name, kind in KINDS.items():
+        for language in ("swift", "objc"):
+            for variant in ("original", "modified"):
+                marker = f"{name}-{language}-header-{variant}".encode()
+                if (marker in host) != ((name == header) == (variant == "modified")):
+                    raise RuntimeError(f"Stale {language} header for {name}")
         data = (dynamic if kind == "dynamic" else executable).read_bytes()
         for sdk in [SIM, "iphoneos"]:
             for variant in ["original", "modified"]:
@@ -143,13 +156,24 @@ def main():
             image.write_bytes(previous)
             build(f"{name}-{sdk}-restore", reason)
             verify(app)
+            if sdk == SIM:
+                directory = container / entry["LibraryIdentifier"]
+                header, = directory.rglob(name + ".h")
+                source, stamp = header.read_bytes(), header.stat().st_mtime_ns
+                for step, contents in [("edit", source.replace(b"-original", b"-modified")), ("restore", source)]:
+                    header.write_bytes(contents)
+                    os.utime(header, ns=(stamp, stamp))
+                    build(f"{name}-header-{step}", "[clang] Example Reader.m")
+                    verify(app, header=name if step == "edit" else None)
+                    if header.read_bytes() != contents or header.stat().st_mtime_ns != stamp:
+                        raise RuntimeError("Build mutated a vendor input")
         entries["AvailableLibraries"] = [entry for entry in entries["AvailableLibraries"]
                                          if not entry.get("SupportedPlatformVariant")]
         info.write_bytes(plistlib.dumps(entries))
         build(f"{name}-missing", "Expected one iphonesimulator", success=False)
         verify(app)
         info.write_bytes(original)
-    print(f"Verified device exclusion, simulator linkage, embed, signatures and edit/restore builds in {root}")
+    print(f"Verified slices, linkage, signing, and same-stamp header edits in Swift and Objective-C in {root}")
 
 
 if __name__ == "__main__":

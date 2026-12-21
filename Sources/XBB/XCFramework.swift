@@ -115,6 +115,32 @@ struct BinarySlice: Hashable, Sendable {
     }
 }
 
+/// Prebuilt slices are read-only. The binary can change independently of the
+/// module maps and headers used by Swift's Clang importer and Objective-C.
+struct BinaryModules {
+    let key: String
+    let maps: Set<String>
+
+    init(_ slices: [BinarySlice]) throws {
+        let frameworks = slices.filter(\.framework)
+        let headers = slices.compactMap(\.headers)
+        let directories =
+            frameworks.flatMap { slice in
+                ["Modules", "Headers", "PrivateHeaders"].map { slice.library.appending(path: $0) }
+                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+            } + headers
+        key = directories.isEmpty ? "" : try fingerprint(directories)
+        let roots = frameworks.map { $0.library.appending(path: "Modules") } + headers
+        maps = Set(
+            roots.flatMap { directory in
+                ["module.modulemap", "module.private.modulemap"].compactMap { name in
+                    let file = directory.appending(path: name)
+                    return FileManager.default.fileExists(atPath: file.path) ? ModuleMaps.prefix + file.path : nil
+                }
+            })
+    }
+}
+
 extension Project {
     func binarySlice(_ ref: PBXObject, settings: [String: String]) throws -> BinarySlice? {
         guard ref.isa == "PBXFileReference", try ref.string("path")?.hasSuffix(".xcframework") == true,

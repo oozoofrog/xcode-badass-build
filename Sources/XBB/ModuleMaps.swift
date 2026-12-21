@@ -1,6 +1,6 @@
 import Foundation
 
-/// A module map explicitly passed by Tuist can refer to original checkout
+/// Tuist module maps and XCFrameworks can refer to original checkout
 /// headers, bypassing the framework's staged copies. Clang keys a PCM by its
 /// map path and can miss a same-size edit with a restored timestamp. Give
 /// just these maps virtual names in their original directories, keeping
@@ -10,6 +10,7 @@ struct ModuleMaps: Sendable {
     private var replacements = [String: String]()
     private var originals = [String: URL]()
     private var extra = [String]()
+    private var implicit = [String]()
 
     init() {}
 
@@ -17,14 +18,16 @@ struct ModuleMaps: Sendable {
         URL(fileURLWithPath: String(flag.dropFirst(prefix.count)), relativeTo: root).standardizedFileURL
     }
 
-    init(_ flags: [String], key: String, root: URL, work: URL) throws {
-        guard !flags.isEmpty else { return }
+    init(_ flags: [String], key: String, root: URL, work: URL, binaries: BinaryModules) throws {
+        guard !flags.isEmpty || !binaries.maps.isEmpty else { return }
         var entries = [[String: String]]()
-        for flag in flags {
+        for flag in Set(flags).union(binaries.maps).sorted() {
             let file = Self.file(flag, relativeTo: root)
+            let version = binaries.maps.contains(Self.prefix + file.path) ? binaries.key : key
             let virtual = file.deletingLastPathComponent().appending(
-                path: ".xbb-\(key)-\(try digest(file.path)).modulemap")
+                path: ".xbb-\(version)-\(try digest(file.path)).modulemap")
             replacements[flag] = Self.prefix + virtual.path
+            if binaries.maps.contains(flag) { implicit.append(Self.prefix + virtual.path) }
             if originals.updateValue(file, forKey: virtual.path) == nil {
                 entries.append(["type": "file", "name": virtual.path, "external-contents": file.path])
             }
@@ -37,9 +40,11 @@ struct ModuleMaps: Sendable {
     }
 
     func arguments(_ flags: [String], swift: Bool = false) -> [String] {
-        guard !replacements.isEmpty, flags.contains(where: { replacements[$0] != nil }) else { return flags }
-        let overlay = swift ? extra.flatMap { ["-Xcc", $0] } : extra
-        return overlay + flags.map { replacements[$0] ?? $0 }
+        guard !replacements.isEmpty else { return flags }
+        let replaced = flags.map { replacements[$0] ?? $0 }
+        guard !implicit.isEmpty || replaced != flags else { return flags }
+        let overlay = extra + implicit.filter { !replaced.contains($0) }
+        return (swift ? overlay.flatMap { ["-Xcc", $0] } : overlay) + replaced
     }
 
     func inputs(_ paths: [URL]) -> [URL] {

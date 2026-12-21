@@ -179,13 +179,15 @@ struct Compiler {
         }
         let linker = Self.linkerFlags(flags, swift: usesSwiftDriver)
         let binaries = binaryImports
+        let modules = try BinaryModules(binaries)
         let frameworkLinks = binaryLinks.filter(\.framework).map(\.library)
         let allFrameworks = importedFrameworks + binaries.filter(\.framework).map(\.library)
         let search = try unmanagedFrameworkPaths()
         let frameworkPaths = try Self.frameworkSearchPaths(allFrameworks, in: work) + search
         func importPlan() throws -> (key: String?, maps: ModuleMaps) {
             try clangImports(
-                frameworks: frameworkPaths, swiftFlags: swift.isEmpty ? nil : otherSwiftFlags(), clang: other)
+                frameworks: frameworkPaths, swiftFlags: swift.isEmpty ? nil : otherSwiftFlags(), clang: other,
+                binaries: modules)
         }
         let (bridgeKey, maps) = try importPlan()
         let cacheable =
@@ -266,21 +268,15 @@ struct Compiler {
             }
             return value
         }
-        let frameworkInputs = binaries.filter(\.framework).map(\.library).flatMap { url -> [URL] in
-            guard separateLink else { return [url] }
-            return ["Modules", "Headers", "PrivateHeaders"].map { url.appending(path: $0) }
-                .filter { FileManager.default.fileExists(atPath: $0.path) }
-        }
-        let otherInputs =
-            binaries.compactMap(\.headers) + (separateLink ? [] : binaries.filter { !$0.framework }.map(\.binary))
+        let otherInputs = separateLink ? [] : binaries.map(\.library)
         let interface = try digest([
-            headerKey, fingerprint(frameworkInputs + libraries.compactMap(\.headers) + otherInputs),
+            headerKey, modules.key, fingerprint(libraries.compactMap(\.headers) + otherInputs),
             digest(builtFrameworks.map(\.module)), separateLink ? "" : digest(builtFrameworks.map(\.link)),
         ])
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         func compilationFlags() throws -> [String] {
             var args = try driverFlags + swiftFlags(maps: maps)
-            if bridgeKey != "" || !importedFrameworks.isEmpty || !target.headers.isEmpty {
+            if bridgeKey != "" || !importedFrameworks.isEmpty || !target.headers.isEmpty || !binaries.isEmpty {
                 args += ["-Xcc", "-fmodules-validate-input-files-content"]
             }
             if let root = try moduleHeaders(), target.isFramework,
@@ -485,7 +481,8 @@ struct Compiler {
         }
         let signature = try fingerprint(paths)
         guard try (swift + other).map({ try fingerprint([$0]) }) == inputs,
-            try importPlan().key == bridgeKey, try fingerprint(pluginInputs) == pluginKey
+            try importPlan().key == bridgeKey, try fingerprint(pluginInputs) == pluginKey,
+            try BinaryModules(binaries).key == modules.key
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
