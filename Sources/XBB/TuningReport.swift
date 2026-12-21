@@ -37,7 +37,7 @@ struct TrialResult: Codable, Equatable {
 }
 
 struct TuningReport: Codable {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
     let schema: Int
     enum State: String, Codable { case preparing, running, finished, workspaceFailed, changedInputs }
     var state = State.preparing
@@ -52,6 +52,8 @@ struct TuningReport: Codable {
     let architecture: String
     let targets: [TargetSummary]
     var probeIndex: Int
+    var probeTarget: Int?
+    private var probeID: Int { probeTarget ?? (targets.count - 1) }
     let rounds: Int
     let candidates: [Schedule]
     var samples: [TrialSample] = []
@@ -74,7 +76,8 @@ struct TuningReport: Codable {
     /// Every candidate runs as a single complete graph. Never combine individually
     /// fast target settings without measuring their contention together.
     mutating func evaluate() throws {
-        guard schema == Self.schemaVersion, (1...30).contains(rounds), candidates.first == .baseline,
+        guard schema == Self.schemaVersion || (schema == 1 && probeTarget == nil),
+            (1...30).contains(rounds), candidates.first == .baseline,
             (2...11).contains(candidates.count), Set(candidates).count == candidates.count,
             candidates.allSatisfy({ (try? Schedule.parse($0.label)) == $0 && $0.supports(targets) }),
             !targets.isEmpty, targets.map(\.id) == Array(targets.indices),
@@ -90,8 +93,10 @@ struct TuningReport: Codable {
                     && TargetSummary.kinds.contains(t.kind)
                     && t.dependencies.allSatisfy { $0 >= 0 && $0 < t.id }
             }),
+            targets.indices.contains(probeID),
+            probeID == targets.count - 1 || ["app", "extension", "framework"].contains(targets[probeID].kind),
             (state != .finished && probeIndex == -1)
-                || (probeIndex >= 0 && probeIndex < (targets.last?.swiftFiles ?? 0)),
+                || ((schema == 1 || probeTarget != nil) && probeIndex >= 0 && probeIndex < targets[probeID].swiftFiles),
             samples.allSatisfy(valid)
         else { throw BuildError("Invalid tuning report header or samples") }
 
@@ -110,6 +115,10 @@ struct TuningReport: Codable {
                             $0.failure == nil && $0.markerPresent == ($0.step == .edit)
                                 && !$0.tools.isEmpty && $0.tools.allSatisfy({ $0.status == 0 })
                                 && $0.compilation.map(\.target).sorted() == compiledTargets
+                                && (schema == 1
+                                    || $0.compilation.contains(where: { event in
+                                        event.target == probeID && event.rewrittenObjects.contains(probeIndex)
+                                    }))
                         }
                 }
             guard valid else {
@@ -170,6 +179,7 @@ struct TuningReport: Codable {
     var summary: String {
         var lines = [
             "run = " + runID.uuidString + " (" + state.rawValue + ")",
+            "probe = T\(probeID) S\(probeIndex)",
             "schedule | clean median ms | incremental median ms | verdict",
         ]
         for row in results {
@@ -191,7 +201,7 @@ struct TuningReport: Codable {
             "Each round has a fresh build, a real Swift edit, and a revert. The marker must be absent, present, absent.",
             "Incremental medians include both edit directions. A candidate needs three or more measured rounds, no median regression, and at least 3% average relative improvement across both medians. The lowest sum of normalized medians wins.",
             "", "~~~", summary, "~~~", "", "## Evidence for the next experiment", "",
-            "The root is T\(targets.count - 1). The probe is source S\(probeIndex) there. Use xbb profile --verbose locally to map IDs to paths.",
+            "The root is T\(targets.count - 1). The probe is T\(probeID) source S\(probeIndex). Use xbb profile --verbose locally to map IDs to paths.",
             "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs. A relink reuses every caller object.",
             "Verification covers signatures, bundle inventory, semantic plists, stable resources and marker transitions. It does not test runtime behavior.",
             "Active time merges overlapping invocations of the same tool within each build. Different tools can still overlap.",
@@ -241,7 +251,9 @@ extension TuningReport {
         guard state == .finished, newer.state == .finished else {
             throw BuildError("Cannot compare unfinished runs")
         }
-        guard inputID == newer.inputID, targets == newer.targets, probeIndex == newer.probeIndex else {
+        guard inputID == newer.inputID, targets == newer.targets,
+            probeID == newer.probeID, probeIndex == newer.probeIndex
+        else {
             throw BuildError("Source inputs, target graph or edit probe differ. Repeat on the same project revision.")
         }
         guard sdk == newer.sdk, sdkVersions == newer.sdkVersions, cores == newer.cores,

@@ -30,6 +30,7 @@ struct TuningGraph {
     let projectFile: URL
     private let manifests: Set<URL>
     private let products: Set<URL>
+    private let embedded: Set<Int>
     var isWorkspace: Bool { !products.isEmpty }
 
     var requiresGit: Bool {
@@ -88,6 +89,8 @@ struct TuningGraph {
         manifests = Set(plan.map { $0.compiler.options.project.appending(path: "project.pbxproj") })
         let products = Set(plan.map(\.output))
         self.products = products
+        let copies = Set(targets.flatMap { $0.embeddedFrameworks.map(\.source) + $0.embeddedProducts })
+        embedded = Set(plan.filter { copies.contains($0.output) }.map(\.id))
         let ids = workspace ? [:] : Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($1.name, $0) })
         var items: [TargetSummary] = []
         var keys = [
@@ -151,21 +154,29 @@ struct TuningGraph {
         return String(path.dropFirst(rootPrefix.count))
     }
 
-    func probe(_ preferred: String?) throws -> (Int, URL) {
-        let other = Set(targets.dropLast().flatMap(\.sources).map { $0.resolvingSymlinksInPath().path })
-        let files = targets.last!.sources.filter { $0.pathExtension == "swift" }
-        let choices = try files.enumerated().compactMap { i, file -> (Int, URL)? in
-            guard targets.last!.stablePath(file.path) == file.path,
-                !other.contains(file.resolvingSymlinksInPath().path)
-            else { return nil }
-            let path = try relative(file)
-            if let preferred, preferred != path { return nil }
-            return (i, file)
+    func probe(_ preferred: String?) throws -> (target: Int, source: Int, file: URL) {
+        let files = targets.map { $0.sources.filter { $0.pathExtension == "swift" } }
+        var owners = [String: Int]()
+        for file in files.joined() { owners[file.resolvingSymlinksInPath().path, default: 0] += 1 }
+        for (id, target) in targets.enumerated() {
+            // Automatic selection always edits the root. An explicit path can
+            // instead exercise a dependency visible in the final signed product.
+            if id != targets.count - 1 {
+                guard preferred != nil, embedded.contains(id) || modern,
+                    ["app", "extension", "framework"].contains(target.reportKind)
+                else { continue }
+            }
+            for (index, file) in files[id].enumerated() {
+                guard target.stablePath(file.path) == file.path,
+                    owners[file.resolvingSymlinksInPath().path] == 1
+                else { continue }
+                let path = try relative(file)
+                if let preferred, preferred != path { continue }
+                return (id, index, file)
+            }
         }
-        guard let choice = choices.first else {
-            throw BuildError("Select a Swift file belonging exclusively to the root target with --probe RELATIVE_PATH")
-        }
-        return choice
+        throw BuildError(
+            "Choose an unshared Swift file in the root or a packaged dependency with --probe RELATIVE_PATH")
     }
 
     func validateCopy(_ copy: TuningGraph, inputID: String) throws {

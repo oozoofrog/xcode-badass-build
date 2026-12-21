@@ -136,8 +136,8 @@ enum Tuner {
                     print("  S\(index) " + ((try? graph.relative(file)) ?? file.lastPathComponent))
                 }
             }
-            if let (id, file) = try? graph.probe(options.probe) {
-                print("Probe S\(id) " + (try graph.relative(file)))
+            if let probe = try? graph.probe(options.probe) {
+                print("Probe S\(probe.source) " + (try graph.relative(probe.file)) + " (T\(probe.target))")
             } else {
                 print("No eligible root-only Swift probe")
             }
@@ -210,11 +210,12 @@ enum Tuner {
         }
         try checkpoint()
         do {
-            let (id, probe) = try graph.probe(options.probe)
-            report.probeIndex = id
+            let probe = try graph.probe(options.probe)
+            report.probeTarget = probe.target
+            report.probeIndex = probe.source
             let workspace = try TrialWorkspace(
                 project: options.project, directory: scratch.appendingPathComponent("input"),
-                source: probe, requiresGit: graph.requiresGit)
+                source: probe.file, requiresGit: graph.requiresGit)
             var trial = options
             trial.project = workspace.project
             let copy = try TuningGraph(trial, scratch: scratch.appendingPathComponent("inspect"))
@@ -243,7 +244,8 @@ enum Tuner {
                             let app = try await build(trial)
                             elapsed = milliseconds(started.duration(to: .now))
                             marker = try verifier.check(
-                                app, graph: copy, marker: workspace.marker, edited: step == .edit)
+                                app, graph: copy, probeTarget: probe.target, marker: workspace.marker,
+                                edited: step == .edit)
                         } catch {
                             elapsed = elapsed ?? milliseconds(started.duration(to: .now))
                             failure = (error as? TrialFailure) ?? .buildFailed

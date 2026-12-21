@@ -117,6 +117,24 @@ final class TuningTests: XCTestCase {
         XCTAssertThrowsError(try Schedule.parse("T0:batch-500"))
     }
 
+    func testRejectsOutOfRangeAndMisidentifiedProbeTargets() throws {
+        let valid = try evidence()
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(valid)) as? [String: Any])
+        func read() throws -> TuningReport {
+            try JSONDecoder().decode(TuningReport.self, from: JSONSerialization.data(withJSONObject: raw)).checked()
+        }
+        raw["probeTarget"] = 0
+        XCTAssertThrowsError(try read(), "Version 1 reports have an implicit root probe")
+        raw["schema"] = TuningReport.schemaVersion
+        raw["probeTarget"] = -1
+        XCTAssertThrowsError(try read())
+        raw["probeTarget"] = 1
+        XCTAssertThrowsError(try read())
+        raw["probeTarget"] = 0
+        raw["probeIndex"] = 3
+        XCTAssertThrowsError(try read(), "The claimed edit must appear in the recorded compilation")
+    }
+
     func testManualFlagsDisableProfileAndUntrustedSchedulesAreRejected() throws {
         XCTAssertEqual(try Schedule.parse("targets-8"), .parallelTargets(8))
         XCTAssertEqual(try Schedule.parse("balanced-5"), .balanced(5))

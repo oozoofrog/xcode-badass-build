@@ -5,7 +5,7 @@ struct TrialVerifier {
 
     /// Compare signatures, metadata and resource inventory across the whole graph.
     /// Linked images and per-build provenance must be checked separately.
-    mutating func check(_ app: URL, graph: TuningGraph, marker: String, edited: Bool) throws -> Bool {
+    mutating func check(_ app: URL, graph: TuningGraph, probeTarget: Int, marker: String, edited: Bool) throws -> Bool {
         let manager = FileManager.default
         var products = [app]
         guard let enumerator = manager.enumerator(at: app, includingPropertiesForKeys: [.isRegularFileKey]) else {
@@ -20,7 +20,16 @@ struct TrialVerifier {
         }
         var skip = Set<String>()
         var inventory = [String: Data]()
-        var matches = false
+        let selected = graph.targets[probeTarget]
+        let selectedName = selected.settings["PRODUCT_NAME"] ?? selected.name
+        let wrapper = selectedName + "." + (selected.settings["WRAPPER_EXTENSION"] ?? "app")
+        let rootProbe = probeTarget == graph.targets.count - 1
+        var matches: Bool?
+        func checkMarker(in image: URL) throws {
+            let found = try Data(contentsOf: image, options: .mappedIfSafe).range(of: Data(marker.utf8)) != nil
+            guard found == edited else { throw TrialFailure.markerMismatch }
+            matches = found
+        }
         let bundles = graph.targets.filter {
             $0.isApp && !$0.isHostTool && !$0.isResourceBundle && (!graph.isWorkspace || !$0.isFramework)
         }
@@ -35,6 +44,9 @@ struct TrialVerifier {
             for framework in frameworks {
                 let image = framework.appending(path: framework.deletingPathExtension().lastPathComponent)
                 guard manager.isExecutableFile(atPath: image.path) else { throw TrialFailure.missingExecutable }
+                if !rootProbe, selected.isFramework, framework.lastPathComponent == wrapper {
+                    try checkMarker(in: image)
+                }
                 skip.insert(image.path)
             }
         }
@@ -52,9 +64,8 @@ struct TrialVerifier {
             else { throw TrialFailure.missingExecutable }
             let image = product.appendingPathComponent(isMac ? "Contents/MacOS/" + executable : executable)
             guard manager.isExecutableFile(atPath: image.path) else { throw TrialFailure.missingExecutable }
-            if product == app {
-                matches = try Data(contentsOf: image, options: .mappedIfSafe).range(of: Data(marker.utf8)) != nil
-                guard matches == edited else { throw TrialFailure.markerMismatch }
+            if rootProbe ? product == app : product.lastPathComponent == wrapper {
+                try checkMarker(in: image)
             }
             if target.settings["CODE_SIGNING_ALLOWED"] != "NO" {
                 let flags = graph.isWorkspace && product == app ? ["--deep"] : []
@@ -128,6 +139,7 @@ struct TrialVerifier {
         } else {
             reference = inventory
         }
+        guard let matches else { throw TrialFailure.missingExecutable }
         return matches
     }
 }

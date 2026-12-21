@@ -208,6 +208,33 @@ def tune(root, tool):
         raise RuntimeError("Expected explicit profile bypass")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", root.parent / "profiled/Messages.app"], check=True)
 
+    # Select a file inside the signed app, not just a root executable edit.
+    for source, kind in [("Mixed.swift", "framework"), ("Glance.swift", "extension"), ("Watch.swift", "app")]:
+        label = "probe-" + kind
+        state = root.parent / label
+        trial = [*common[:-1], state]
+        run(root, label, tool, "tune", *trial, "--allow-scripts", "--probe", source,
+            "--rounds", "1", "--candidates", "targets-2")
+        target = root.parent / ("export-" + kind)
+        run(root, "export-" + label, tool, "export", *trial, "--to", target)
+        evidence = json.loads((target / "report.json").read_text())
+        owner = evidence["probeTarget"]
+        if (owner == len(evidence["targets"]) - 1 or evidence["targets"][owner]["kind"] != kind
+                or len(evidence["samples"]) != 12 or not evidence["complete"]):
+            raise RuntimeError("Wrong probe target or incomplete experiment")
+        for sample in evidence["samples"]:
+            event, = [item for item in sample["compilation"] if item["target"] == owner]
+            if (sample.get("failure") or sample["markerPresent"] != (sample["step"] == "edit")
+                    or evidence["probeIndex"] not in event["rewrittenObjects"]):
+                raise RuntimeError("Missing probe compilation or marker transition")
+        if "probe" not in run(root, "compare-" + label, tool, "review", "--report", folder,
+                              "--compare", target, fails=True):
+            raise RuntimeError("Compared reports with different probes")
+    run(root, "probe-archive", tool, "tune", *common, "--allow-scripts", "--probe", "StaticKit.swift",
+        "--rounds", "1", "--candidates", "targets-2", fails=True)
+    if any(before[name] != ((root / name).read_bytes(), (root / name).stat().st_mtime_ns) for name in SOURCES):
+        raise RuntimeError("Dependency probe touched the original workspace")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
