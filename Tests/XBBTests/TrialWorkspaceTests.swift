@@ -4,6 +4,43 @@ import XCTest
 @testable import XBB
 
 final class TrialWorkspaceTests: XCTestCase {
+    func testBodyEditsKeepTheSignatureAndAlternateMarkersInGitAndPlainCopies() throws {
+        for usesGit in [false, true] {
+            try withFixture { fixture in
+                let root = fixture.appending(path: "Repo")
+                let project = try makeProject(at: root)
+                let source = root.appending(path: "Sources/Main.swift")
+                let initial = try Data(contentsOf: source)
+                if usesGit { try seedGit(root) }
+                let workspace = try TrialWorkspace(
+                    project: project, directory: fixture.appending(path: "Trial"), source: source,
+                    requiresGit: usesGit, kind: .body)
+                let copy = workspace.project.deletingLastPathComponent()
+                let trial = copy.appending(path: "Sources/Main.swift")
+                XCTAssertEqual(try Data(contentsOf: trial), initial)
+                let probe = workspace.probe
+                var revisions = [Data]()
+                for edited in [false, true, false] {
+                    try workspace.setEdited(edited)
+                    let bytes = try Data(contentsOf: trial)
+                    XCTAssertEqual(try probe.verify(bytes, edited: edited), edited)
+                    XCTAssertThrowsError(try probe.verify(bytes, edited: !edited))
+                    if usesGit { XCTAssertEqual(try git(["status", "--porcelain"], in: copy), "") }
+                    revisions.append(bytes)
+                }
+                XCTAssertEqual(revisions.first, revisions.last)
+                XCTAssertEqual(revisions[0].count, revisions[1].count)
+                let text = String(decoding: revisions[0], as: UTF8.self)
+                XCTAssertEqual(
+                    Data(text.replacingOccurrences(of: probe.control, with: probe.marker).utf8), revisions[1])
+                XCTAssertThrowsError(try probe.verify(revisions[0] + revisions[1], edited: true))
+                XCTAssertThrowsError(try probe.verify(initial, edited: false))
+                XCTAssertEqual(try Data(contentsOf: source), initial)
+                if usesGit { XCTAssertEqual(try git(["status", "--porcelain"], in: root), "") }
+            }
+        }
+    }
+
     func testCopyAlternatesAnActualSwiftEditWithoutTouchingOriginal() throws {
         try withFixture { fixture in
             let files = FileManager.default
@@ -26,11 +63,11 @@ final class TrialWorkspaceTests: XCTestCase {
                 XCTAssertFalse(files.fileExists(atPath: copiedRoot.appendingPathComponent(name).path))
             }
             XCTAssertEqual(try Data(contentsOf: copiedSource), baseline)
-            XCTAssertNotNil(workspace.marker.range(of: #"^xbbProbe[0-9a-f]{14}$"#, options: .regularExpression))
+            XCTAssertNotNil(workspace.probe.marker.range(of: #"^xbbProbe[0-9a-f]{14}$"#, options: .regularExpression))
             try workspace.setEdited(true)
             let edited = try String(contentsOf: copiedSource, encoding: .utf8)
-            XCTAssertTrue(edited.contains("@_cdecl(\"\(workspace.marker)\")"))
-            XCTAssertTrue(edited.contains("public func \(workspace.marker)() -> Int32 { 1 }"))
+            XCTAssertTrue(edited.contains("@_cdecl(\"\(workspace.probe.marker)\")"))
+            XCTAssertTrue(edited.contains("public func \(workspace.probe.marker)() -> Int32 { 1 }"))
             try workspace.setEdited(true)
             XCTAssertEqual(try String(contentsOf: copiedSource, encoding: .utf8), edited)
             XCTAssertEqual(try Data(contentsOf: source), baseline)
@@ -71,7 +108,7 @@ final class TrialWorkspaceTests: XCTestCase {
             XCTAssertNotEqual(edit, head)
             XCTAssertEqual(try git(["rev-parse", "HEAD^"], in: copiedRoot), head)
             XCTAssertEqual(try git(["status", "--porcelain"], in: copiedRoot), "")
-            XCTAssertTrue(try String(contentsOf: copiedSource, encoding: .utf8).contains(workspace.marker))
+            XCTAssertTrue(try String(contentsOf: copiedSource, encoding: .utf8).contains(workspace.probe.marker))
             try workspace.setEdited(false)
             XCTAssertEqual(try git(["rev-parse", "HEAD"], in: copiedRoot), head)
             XCTAssertEqual(try Data(contentsOf: copiedSource), baseline)

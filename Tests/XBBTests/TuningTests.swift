@@ -126,6 +126,10 @@ final class TuningTests: XCTestCase {
         raw["probeTarget"] = 0
         XCTAssertThrowsError(try read(), "Version 1 reports have an implicit root probe")
         raw["schema"] = TuningReport.schemaVersion
+        raw["probeKind"] = "body"
+        let body = try read()
+        XCTAssertThrowsError(try valid.compare(to: body))
+        XCTAssertTrue(body.review.contains("T0 S0 body"))
         raw["probeTarget"] = -1
         XCTAssertThrowsError(try read())
         raw["probeTarget"] = 1

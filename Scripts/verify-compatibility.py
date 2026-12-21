@@ -211,16 +211,17 @@ def tune(root, tool):
     # Select a file inside the signed app, not just a root executable edit.
     for source, kind in [("Mixed.swift", "framework"), ("Glance.swift", "extension"), ("Watch.swift", "app")]:
         label = "probe-" + kind
+        edit = "body" if kind == "framework" else "declaration"
         state = root.parent / label
         trial = [*common[:-1], state]
         run(root, label, tool, "tune", *trial, "--allow-scripts", "--probe", source,
-            "--rounds", "1", "--candidates", "targets-2")
+            "--probe-kind", edit, "--rounds", "1", "--candidates", "targets-2")
         target = root.parent / ("export-" + kind)
         run(root, "export-" + label, tool, "export", *trial, "--to", target)
         evidence = json.loads((target / "report.json").read_text())
         owner = evidence["probeTarget"]
         if (owner == len(evidence["targets"]) - 1 or evidence["targets"][owner]["kind"] != kind
-                or len(evidence["samples"]) != 12 or not evidence["complete"]):
+                or evidence["probeKind"] != edit or len(evidence["samples"]) != 12 or not evidence["complete"]):
             raise RuntimeError("Wrong probe target or incomplete experiment")
         for sample in evidence["samples"]:
             event, = [item for item in sample["compilation"] if item["target"] == owner]

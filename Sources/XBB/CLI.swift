@@ -44,7 +44,8 @@ struct Options {
                     [--candidates targets-6,targets-12,whole]
         xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
                     --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
-        xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,balanced-5,T0:batch-6] [--probe Relative/File.swift]
+        xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,balanced-5,T0:batch-6]
+                    [--probe Relative/File.swift] [--probe-kind declaration|body]
         xbb export  --to NEW_DIRECTORY
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
 
@@ -72,6 +73,7 @@ struct Options {
     let rounds: Int
     let candidates: [Schedule]?
     let probe: String?
+    let probeKind: ProbeKind
     let transfer: URL?
     let comparison: URL?
     let xcodeLog: URL?
@@ -104,7 +106,8 @@ struct Options {
             } else {
                 allowed.formUnion(["--candidates", "--probe"])
             }
-        case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe", "--workspace", "--allow-scripts"])
+        case .tune:
+            allowed.formUnion(["--rounds", "--candidates", "--probe", "--probe-kind", "--workspace", "--allow-scripts"])
         case .export: allowed.formUnion(["--to", "--workspace"])
         case .profile: allowed.formUnion(["--workspace", "--allow-scripts"])
         case .review: allowed = ["--report", "--compare"]
@@ -136,6 +139,10 @@ struct Options {
         allowScripts = flags["--allow-scripts"] != nil
         rounds = runs
         probe = flags["--probe"]
+        guard let kind = ProbeKind(rawValue: flags["--probe-kind"] ?? "declaration") else {
+            throw BuildError("Choose --probe-kind declaration or body")
+        }
+        probeKind = kind
         candidates = try flags["--candidates"].map { text in
             let items = try text.split(separator: ",", omittingEmptySubsequences: false).map {
                 try Schedule.parse(String($0))

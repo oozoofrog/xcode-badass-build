@@ -5,7 +5,9 @@ struct TrialVerifier {
 
     /// Compare signatures, metadata and resource inventory across the whole graph.
     /// Linked images and per-build provenance must be checked separately.
-    mutating func check(_ app: URL, graph: TuningGraph, probeTarget: Int, marker: String, edited: Bool) throws -> Bool {
+    mutating func check(_ app: URL, graph: TuningGraph, probeTarget: Int, probe: TrialProbe, edited: Bool) throws
+        -> Bool
+    {
         let manager = FileManager.default
         var products = [app]
         guard let enumerator = manager.enumerator(at: app, includingPropertiesForKeys: [.isRegularFileKey]) else {
@@ -26,9 +28,7 @@ struct TrialVerifier {
         let rootProbe = probeTarget == graph.targets.count - 1
         var matches: Bool?
         func checkMarker(in image: URL) throws {
-            let found = try Data(contentsOf: image, options: .mappedIfSafe).range(of: Data(marker.utf8)) != nil
-            guard found == edited else { throw TrialFailure.markerMismatch }
-            matches = found
+            matches = try probe.verify(Data(contentsOf: image, options: .mappedIfSafe), edited: edited)
         }
         let bundles = graph.targets.filter {
             $0.isApp && !$0.isHostTool && !$0.isResourceBundle && (!graph.isWorkspace || !$0.isFramework)
@@ -84,17 +84,17 @@ struct TrialVerifier {
                     executable.wholeMatch(of: /[a-zA-Z_][a-zA-Z0-9_]*/) != nil
                 else { throw TrialFailure.bundleMismatch }
                 let dir = product.deletingLastPathComponent()
-                let probe = dir.appending(path: "import-\(UUID()).swift")
-                defer { try? manager.removeItem(at: probe) }
-                let check = edited ? "let _ = \(marker)()" : ""
-                try Data("import \(executable)\n\(check)\n".utf8).write(to: probe)
+                let client = dir.appending(path: "import-\(UUID()).swift")
+                defer { try? manager.removeItem(at: client) }
+                let check = edited || probe.kind == .body ? "let _ = \(probe.function)()" : ""
+                try Data("import \(executable)\n\(check)\n".utf8).write(to: client)
                 let sdk = graph.tools.sdk
                 let minimum = target.settings[sdk.platform.deployment] ?? graph.tools.version
                 try graph.runner.run(
                     graph.tools.bin.appending(path: "swiftc").path,
                     [
                         "-sdk", graph.tools.root, "-target", sdk.triple(minimum), "-F", dir.path, "-typecheck",
-                        probe.path,
+                        client.path,
                     ])
                 skip.insert(module.path)
                 skip.insert(module.deletingPathExtension().appendingPathExtension("swiftdoc").path)

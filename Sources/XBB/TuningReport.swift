@@ -53,6 +53,8 @@ struct TuningReport: Codable {
     let targets: [TargetSummary]
     var probeIndex: Int
     var probeTarget: Int?
+    var probeKind: ProbeKind?
+    private var kind: ProbeKind { probeKind ?? .declaration }
     private var probeID: Int { probeTarget ?? (targets.count - 1) }
     let rounds: Int
     let candidates: [Schedule]
@@ -76,7 +78,7 @@ struct TuningReport: Codable {
     /// Every candidate runs as a single complete graph. Never combine individually
     /// fast target settings without measuring their contention together.
     mutating func evaluate() throws {
-        guard schema == Self.schemaVersion || (schema == 1 && probeTarget == nil),
+        guard schema == Self.schemaVersion || (schema == 1 && probeTarget == nil && probeKind == nil),
             (1...30).contains(rounds), candidates.first == .baseline,
             (2...11).contains(candidates.count), Set(candidates).count == candidates.count,
             candidates.allSatisfy({ (try? Schedule.parse($0.label)) == $0 && $0.supports(targets) }),
@@ -179,7 +181,7 @@ struct TuningReport: Codable {
     var summary: String {
         var lines = [
             "run = " + runID.uuidString + " (" + state.rawValue + ")",
-            "probe = T\(probeID) S\(probeIndex)",
+            "probe = T\(probeID) S\(probeIndex) \(kind.rawValue)",
             "schedule | clean median ms | incremental median ms | verdict",
         ]
         for row in results {
@@ -198,7 +200,9 @@ struct TuningReport: Codable {
             "Compiled asset catalogs, NLU data and SSU YAML are checked for presence and nonzero size only. This generic check does not compare deployment flags or embedded entitlements.",
             "This run compares XBB schedules against XBB's default on one project. Round 0 is warmup.",
             "Inspect report.json in sample order. All durations are milliseconds. Tool intervals can overlap.",
-            "Each round has a fresh build, a real Swift edit, and a revert. The marker must be absent, present, absent.",
+            kind == .body
+                ? "Each round replaces an equal-length literal inside one stable trial function and restores it. The clean and edit markers must alternate."
+                : "Each round adds and removes a Swift declaration. The marker must be absent, present, absent.",
             "Incremental medians include both edit directions. A candidate needs three or more measured rounds, no median regression, and at least 3% average relative improvement across both medians. The lowest sum of normalized medians wins.",
             "", "~~~", summary, "~~~", "", "## Evidence for the next experiment", "",
             "The root is T\(targets.count - 1). The probe is T\(probeID) source S\(probeIndex). Use xbb profile --verbose locally to map IDs to paths.",
@@ -252,7 +256,7 @@ extension TuningReport {
             throw BuildError("Cannot compare unfinished runs")
         }
         guard inputID == newer.inputID, targets == newer.targets,
-            probeID == newer.probeID, probeIndex == newer.probeIndex
+            probeID == newer.probeID, probeIndex == newer.probeIndex, kind == newer.kind
         else {
             throw BuildError("Source inputs, target graph or edit probe differ. Repeat on the same project revision.")
         }

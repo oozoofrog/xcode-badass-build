@@ -201,7 +201,7 @@ enum Tuner {
             inputID: try graph.inputDigest(), signature: graph.signature, sdk: options.sdk.rawValue,
             sdkVersions: graph.versions, toolchain: numbers.map(String.init) ?? "unknown", cores: options.jobs,
             architecture: options.sdk.triple("").components(separatedBy: "-")[0], targets: graph.summary,
-            probeIndex: -1,
+            probeIndex: -1, probeKind: options.probeKind,
             rounds: options.rounds, candidates: schedules)
         func checkpoint() throws {
             var current = report
@@ -215,7 +215,7 @@ enum Tuner {
             report.probeIndex = probe.source
             let workspace = try TrialWorkspace(
                 project: options.project, directory: scratch.appendingPathComponent("input"),
-                source: probe.file, requiresGit: graph.requiresGit)
+                source: probe.file, requiresGit: graph.requiresGit, kind: options.probeKind)
             var trial = options
             trial.project = workspace.project
             let copy = try TuningGraph(trial, scratch: scratch.appendingPathComponent("inspect"))
@@ -244,7 +244,7 @@ enum Tuner {
                             let app = try await build(trial)
                             elapsed = milliseconds(started.duration(to: .now))
                             marker = try verifier.check(
-                                app, graph: copy, probeTarget: probe.target, marker: workspace.marker,
+                                app, graph: copy, probeTarget: probe.target, probe: workspace.probe,
                                 edited: step == .edit)
                         } catch {
                             elapsed = elapsed ?? milliseconds(started.duration(to: .now))

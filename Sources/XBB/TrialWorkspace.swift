@@ -1,18 +1,55 @@
 import Foundation
 
+enum ProbeKind: String, Codable { case declaration, body }
+
+/// A body trial uses the same declaration and equal-length literals in both
+/// revisions. Verify the old literal disappears as well as the new one arriving.
+struct TrialProbe: Sendable {
+    let kind: ProbeKind
+    private let suffix = String(UUID().uuidString.filter { $0 != "-" }.prefix(14)).lowercased()
+    var marker: String { "xbbProbe" + suffix }
+    var control: String { "xbbClean" + suffix }
+    var function: String { kind == .body ? "xbbTrial" + suffix : marker }
+
+    func source(_ original: Data, edited: Bool) -> Data {
+        let newline = original.last == 10 ? "\n" : "\n\n"
+        let declaration: String
+        switch kind {
+        case .declaration:
+            guard edited else { return original }
+            declaration = "public func \(function)() -> Int32 { 1 }"
+        case .body:
+            declaration = """
+                public func \(function)() -> Swift.UnsafePointer<Swift.UInt8> {
+                    let value: Swift.StaticString = "\(edited ? marker : control)"
+                    return value.utf8Start
+                }
+                """
+        }
+        return original + Data("\(newline)@_cdecl(\"\(function)\")\n\(declaration)\n".utf8)
+    }
+
+    func verify(_ image: Data, edited: Bool) throws -> Bool {
+        let present = image.range(of: Data(marker.utf8)) != nil
+        guard present == edited, kind == .declaration || (image.range(of: Data(control.utf8)) != nil) == !edited
+        else { throw TrialFailure.markerMismatch }
+        return present
+    }
+}
+
 struct TrialWorkspace: Sendable {
     let project: URL
-    let marker: String
+    let probe: TrialProbe
     private let revisions: Revisions
 
     private enum Revisions: Sendable {
-        case files(URL, clean: Data, edited: Data)
+        case files(URL, original: Data, clean: Data, edited: Data)
         case git(TrialGit, clean: String, edited: String)
     }
 
     private static let excluded = [".git", ".build", ".xbb", ".xbb-state", "deriveddata"]
 
-    init(project original: URL, directory: URL, source: URL, requiresGit: Bool) throws {
+    init(project original: URL, directory: URL, source: URL, requiresGit: Bool, kind: ProbeKind = .declaration) throws {
         guard original.isFileURL, directory.isFileURL, source.isFileURL, source.pathExtension.lowercased() == "swift"
         else {
             throw BuildError("Trial workspace paths must be local and the edit must target a Swift source file.")
@@ -79,7 +116,7 @@ struct TrialWorkspace: Sendable {
         let copiedProjectRoot = Self.appending(projectPrefix, to: checkout)
         let copiedSource = Self.appending(sourcePath, to: copiedProjectRoot)
         project = copiedProjectRoot.appendingPathComponent(original.lastPathComponent)
-        marker = "xbbProbe" + UUID().uuidString.filter { $0 != "-" }.prefix(14).lowercased()
+        probe = TrialProbe(kind: kind)
 
         if let head {
             _ = try TrialGit(directory: scratch).run([
@@ -95,34 +132,41 @@ struct TrialWorkspace: Sendable {
             try Self.copyTools(from: projectRoot, to: copiedProjectRoot, checkout: checkout)
             try Self.requireFile(projectPrefix + sourcePath, in: checkout, type: .typeRegular)
             try Self.requireFile(projectPrefix + [original.lastPathComponent], in: checkout, type: .typeDirectory)
-            let clean = try Data(contentsOf: copiedSource)
-            try Self.edit(clean, marker: marker).write(to: copiedSource, options: .atomic)
+            let initial = try Data(contentsOf: copiedSource)
             let gitSource = (projectPrefix + sourcePath).joined(separator: "/")
-            _ = try git.run(["add", "--", gitSource])
-            _ = try git.run([
-                "-c", "user.name=XBB", "-c", "user.email=xbb@localhost", "commit",
-                "--no-gpg-sign", "--quiet", "-m", "XBB disposable incremental trial",
-            ])
-            let edited = try git.run(["rev-parse", "--verify", "HEAD"])
+            func commit(_ data: Data) throws -> String {
+                try data.write(to: copiedSource, options: .atomic)
+                _ = try git.run(["add", "--", gitSource])
+                _ = try git.run([
+                    "-c", "user.name=XBB", "-c", "user.email=xbb@localhost", "commit",
+                    "--no-gpg-sign", "--quiet", "-m", "XBB disposable incremental trial",
+                ])
+                return try git.run(["rev-parse", "--verify", "HEAD"])
+            }
+            let clean = try kind == .body ? commit(probe.source(initial, edited: false)) : head
+            let edited = try commit(probe.source(initial, edited: true))
+            // The untouched tree is compared with the caller before any trial.
             try git.checkout(head)
             try git.requireClean()
-            revisions = .git(git, clean: head, edited: edited)
+            revisions = .git(git, clean: clean, edited: edited)
         } else {
             try Self.copyTree(from: projectRoot, into: checkout)
-            let clean = try Data(contentsOf: copiedSource)
-            revisions = .files(copiedSource, clean: clean, edited: Self.edit(clean, marker: marker))
+            let initial = try Data(contentsOf: copiedSource)
+            revisions = .files(
+                copiedSource, original: initial, clean: probe.source(initial, edited: false),
+                edited: probe.source(initial, edited: true))
         }
         ready = true
     }
 
     func setEdited(_ edited: Bool) throws {
         switch revisions {
-        case .files(let source, let clean, let probe):
+        case .files(let source, let original, let clean, let probe):
             guard source.path == source.resolvingSymlinksInPath().path, try Self.fileType(source) == .typeRegular else {
                 throw BuildError("Trial source is no longer a regular file at \(source.path).")
             }
             let current = try Data(contentsOf: source)
-            guard current == clean || current == probe else {
+            guard current == original || current == clean || current == probe else {
                 throw BuildError("Trial source changed outside XBB at \(source.path).")
             }
             let next = edited ? probe : clean
@@ -132,16 +176,6 @@ struct TrialWorkspace: Sendable {
             try git.requireClean()
             try git.checkout(edited ? probe : clean)
         }
-    }
-
-    private static func edit(_ data: Data, marker: String) -> Data {
-        let newline = data.last == 10 ? "\n" : "\n\n"
-        let declaration = """
-            \(newline)@_cdecl("\(marker)")
-            public func \(marker)() -> Int32 { 1 }
-
-            """
-        return data + Data(declaration.utf8)
     }
 
     private static func relativePath(_ url: URL, under root: URL) -> [String]? {
