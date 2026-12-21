@@ -47,7 +47,13 @@ final class FrameworkTests: XCTestCase {
                 "--sdk", sdk.rawValue, "--mode", mode,
             ])
             for (method, reason) in [("first", "fresh"), ("first", "unchanged"), ("other", "source-edit")] {
-                try Data("public func \(method)() -> Int { 42 }".utf8).write(to: source)
+                try Data(
+                    """
+                    import Foundation
+                    @objc public final class SampleBox: NSObject { @objc public func \(method)() -> Int { 42 } }
+                    public func \(method)() -> Int { 42 }
+                    """.utf8
+                ).write(to: source)
                 let trace = BuildTrace(["SampleKit"])
                 options.trace = trace
                 let kit = try await build(options)
@@ -59,7 +65,21 @@ final class FrameworkTests: XCTestCase {
                         from: Data(contentsOf: kit.appending(path: "Info.plist")), format: nil) as? [String: Any]
                 XCTAssertEqual(info?["CFBundlePackageType"] as? String, "FMWK")
                 XCTAssertNil(info?["LSRequiresIPhoneOS"])
+                let sidecars = kit.appending(path: "Modules/SampleKit.swiftmodule")
+                for file in [sdk.triple("") + ".abi.json", "Project/" + sdk.triple("") + ".swiftsourceinfo"] {
+                    XCTAssertTrue(files.fileExists(atPath: sidecars.appending(path: file).path))
+                }
                 if reason == "unchanged" { continue }
+                let objc = root.appending(path: "client.m")
+                try Data("@import SampleKit;\nint test(SampleBox *box) { return (int)[box \(method)]; }\n".utf8)
+                    .write(to: objc)
+                try runner.run(
+                    "/usr/bin/xcrun",
+                    [
+                        "clang", "-fsyntax-only", "-Werror", "-fmodules", "-isysroot", sdkPath, "-target",
+                        sdk.triple("16.0"),
+                        "-F", out.path, objc.path,
+                    ])
                 let imports = try runner.execute(
                     "/usr/bin/xcrun", ["otool", "-L", kit.appending(path: "SampleKit").path], capture: true)
                 XCTAssertTrue(imports.contains("/Security.framework/Security"), imports)
@@ -110,6 +130,7 @@ final class FrameworkTests: XCTestCase {
             list = {isa = XCConfigurationList; buildConfigurations = (conf); };
             conf = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.SampleKit; IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+                SWIFT_INSTALL_OBJC_HEADER = YES; DEFINES_MODULE = YES;
                 MACH_O_TYPE = mh_dylib; DYLIB_CURRENT_VERSION = 2; DYLIB_COMPATIBILITY_VERSION = 1;
                 OTHER_LDFLAGS = ("$(inherited)", "-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)");
             }; };

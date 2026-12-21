@@ -87,6 +87,10 @@ struct TrialVerifier {
                     ])
                 skip.insert(module.path)
                 skip.insert(module.deletingPathExtension().appendingPathExtension("swiftdoc").path)
+                skip.insert(module.deletingPathExtension().appendingPathExtension("abi.json").path)
+                skip.insert(
+                    module.deletingLastPathComponent().appending(path: "Project")
+                        .appending(path: sdk.triple("") + ".swiftsourceinfo").path)
             }
             if target.settings["XBB_PROVENANCE"] == "YES" {
                 let source = product.appendingPathComponent("InternalBuildProvenance.plist")

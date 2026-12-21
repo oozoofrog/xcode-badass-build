@@ -230,7 +230,7 @@ extension Compiler {
                 try FileManager.default.copyItem(at: child, to: folder.appending(path: child.lastPathComponent))
             }
             if target.isFramework {
-                try installFrameworkModule(built.code.module, in: staged)
+                try installFrameworkModule(built.code.module, in: staged, standalone: signProduct)
             }
             if settings["XBB_INTENTS"] == "YES" {
                 try prepareIntents(in: staged, built: built, children: target.embeddedProducts)

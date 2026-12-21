@@ -68,7 +68,7 @@ final class DriverTemplates: @unchecked Sendable {
             guard target.isFramework, sources.count == 1, target.sources == sources,
                 target.headers.isEmpty, compiler.plugins.isEmpty, compiler.libraries.isEmpty,
                 compiler.binaryImports.isEmpty, (compiler.settings["OTHER_SWIFT_FLAGS"] ?? "").isEmpty,
-                !args.contains("-import-objc-header"), !args.contains("-emit-objc-header"),
+                !args.contains("-import-objc-header"),
                 !args.contains("-import-underlying-module"), args.contains("-Onone"),
                 compiler.product.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil,
                 compiler.product != "Swift", compiler.product != "SwiftOnoneSupport"
@@ -84,7 +84,10 @@ final class DriverTemplates: @unchecked Sendable {
             let imports = Set(compiler.importedFrameworks.map { $0.deletingLastPathComponent().path })
             let links = Set(target.linkedFrameworks.map { $0.deletingPathExtension().lastPathComponent })
             for (flag, value) in zip(args, args.dropFirst()) {
-                if (flag == "-F" && imports.contains(value)) || (flag == "-framework" && links.contains(value)) {
+                if flag == "-emit-objc-header-path" {
+                    guard value == base + "-Swift.h" else { return nil }
+                    fields.append(value)
+                } else if (flag == "-F" && imports.contains(value)) || (flag == "-framework" && links.contains(value)) {
                     fields.append(value)
                 }
             }
