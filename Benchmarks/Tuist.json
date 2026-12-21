@@ -1,0 +1,355 @@
+{
+  "configuration": "Sandbox(Team)",
+  "summary": {
+    "features": {
+      "EXCLUDED_SOURCE_FILE_NAMES": {
+        "occurrences": 4,
+        "targets": 4
+      },
+      "copyPhase": {
+        "occurrences": 2,
+        "targets": 1
+      },
+      "crossProject.copy": {
+        "occurrences": 3,
+        "targets": 1
+      },
+      "crossProject.link": {
+        "occurrences": 2,
+        "targets": 2
+      },
+      "crossProject.resource": {
+        "occurrences": 1,
+        "targets": 1
+      },
+      "customActionMask": {
+        "occurrences": 1,
+        "targets": 1
+      },
+      "deploymentOnly": {
+        "occurrences": 1,
+        "targets": 1
+      },
+      "emptyCopyPhase": {
+        "occurrences": 3,
+        "targets": 3
+      },
+      "fileSettings.copy": {
+        "occurrences": 2,
+        "targets": 1
+      },
+      "standalonePlanRejected": {
+        "occurrences": 2,
+        "targets": 2
+      }
+    },
+    "products": {
+      "application": 1,
+      "bundle": 1,
+      "framework": 2
+    },
+    "reachableProjects": 4,
+    "standaloneFrameworkCandidates": 1,
+    "targets": 4,
+    "workspaceProjects": 4
+  },
+  "macos": "27.3",
+  "chip": "Apple M4 Pro",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
+  "tuist": "4.184.1",
+  "runs": 5,
+  "xbb_sha256": "dafef51c666f93c9669bb30cdac2cf1b9d69e656d8081e705f6bc97463884759",
+  "rounds": {
+    "Core": [
+      {
+        "warmup": true,
+        "order": [
+          "xcodebuild",
+          "xbb"
+        ],
+        "samples": {
+          "xcodebuild": {
+            "clean": 1.7250521670212038,
+            "noop": 1.0316617500502616,
+            "edit": 1.0515084999497049,
+            "restore": 1.032862166990526
+          },
+          "xbb": {
+            "clean": 0.1978242079494521,
+            "noop": 0.02306266699451953,
+            "edit": 0.18692408298375085,
+            "restore": 0.1826469170046039
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xbb",
+          "xcodebuild"
+        ],
+        "samples": {
+          "xbb": {
+            "clean": 0.19694208400323987,
+            "noop": 0.021501999988686293,
+            "edit": 0.1867205830058083,
+            "restore": 0.18485933396732435
+          },
+          "xcodebuild": {
+            "clean": 1.4190075409715064,
+            "noop": 0.8257094160071574,
+            "edit": 1.0381080000079237,
+            "restore": 1.0432319579995237
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xcodebuild",
+          "xbb"
+        ],
+        "samples": {
+          "xcodebuild": {
+            "clean": 1.23429104097886,
+            "noop": 0.9867629579966888,
+            "edit": 1.0452334159635939,
+            "restore": 1.0332664579618722
+          },
+          "xbb": {
+            "clean": 0.2040434170048684,
+            "noop": 0.0247704170178622,
+            "edit": 0.191555832978338,
+            "restore": 0.18852316698757932
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xbb",
+          "xcodebuild"
+        ],
+        "samples": {
+          "xbb": {
+            "clean": 0.1966566670453176,
+            "noop": 0.021856167004443705,
+            "edit": 0.18608070799382403,
+            "restore": 0.18611562496516854
+          },
+          "xcodebuild": {
+            "clean": 1.4140000000479631,
+            "noop": 1.0198851670138538,
+            "edit": 1.0709845420205966,
+            "restore": 1.027312417048961
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xcodebuild",
+          "xbb"
+        ],
+        "samples": {
+          "xcodebuild": {
+            "clean": 1.402897167019546,
+            "noop": 0.9806310840067454,
+            "edit": 1.2072769579826854,
+            "restore": 1.18545308400644
+          },
+          "xbb": {
+            "clean": 0.19972670800052583,
+            "noop": 0.023015125014353544,
+            "edit": 0.19147445901762694,
+            "restore": 0.1899640830233693
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xbb",
+          "xcodebuild"
+        ],
+        "samples": {
+          "xbb": {
+            "clean": 0.194748709036503,
+            "noop": 0.021208041987847537,
+            "edit": 0.1830047499970533,
+            "restore": 0.18584824999561533
+          },
+          "xcodebuild": {
+            "clean": 1.3971198330400512,
+            "noop": 0.841552582976874,
+            "edit": 1.1996950000175275,
+            "restore": 1.2144706249819137
+          }
+        }
+      }
+    ],
+    "Client": [
+      {
+        "warmup": true,
+        "order": [
+          "xcodebuild",
+          "xbb"
+        ],
+        "samples": {
+          "xcodebuild": {
+            "clean": 3.9828347910079174,
+            "noop": 1.1028300420148298,
+            "edit": 1.348418458015658,
+            "restore": 1.338926917000208
+          },
+          "xbb": {
+            "clean": 0.8579718750552274,
+            "noop": 0.030377957969903946,
+            "edit": 0.364362166961655,
+            "restore": 0.37060412496794015,
+            "framework-edit": 0.7313679580111057,
+            "framework-restore": 0.729779583052732,
+            "resource-edit": 0.0913634579628706,
+            "resource-restore": 0.08736683300230652
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xbb",
+          "xcodebuild"
+        ],
+        "samples": {
+          "xbb": {
+            "clean": 0.740600666962564,
+            "noop": 0.030267624999396503,
+            "edit": 0.3574326660018414,
+            "restore": 0.3602423340198584
+          },
+          "xcodebuild": {
+            "clean": 3.6968925410183147,
+            "noop": 0.9581004590145312,
+            "edit": 1.366610499972012,
+            "restore": 1.387825833982788
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xcodebuild",
+          "xbb"
+        ],
+        "samples": {
+          "xcodebuild": {
+            "clean": 3.810547541012056,
+            "noop": 0.969258124998305,
+            "edit": 1.374516665993724,
+            "restore": 1.375405624974519
+          },
+          "xbb": {
+            "clean": 0.8850193339749239,
+            "noop": 0.03650575003121048,
+            "edit": 0.48381037497892976,
+            "restore": 0.38932200003182516
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xbb",
+          "xcodebuild"
+        ],
+        "samples": {
+          "xbb": {
+            "clean": 0.8081027080188505,
+            "noop": 0.034539374988526106,
+            "edit": 0.3914119160035625,
+            "restore": 0.45444487500935793
+          },
+          "xcodebuild": {
+            "clean": 4.023923041007947,
+            "noop": 1.016095665981993,
+            "edit": 1.5749868749990128,
+            "restore": 1.8405744589981623
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xcodebuild",
+          "xbb"
+        ],
+        "samples": {
+          "xcodebuild": {
+            "clean": 4.37804529198911,
+            "noop": 1.3376196669996716,
+            "edit": 1.4778986250166781,
+            "restore": 1.6039892919943668
+          },
+          "xbb": {
+            "clean": 0.8702216249657795,
+            "noop": 0.03139050002209842,
+            "edit": 0.3967989169759676,
+            "restore": 0.3913261250127107
+          }
+        }
+      },
+      {
+        "warmup": false,
+        "order": [
+          "xbb",
+          "xcodebuild"
+        ],
+        "samples": {
+          "xbb": {
+            "clean": 0.7751124580390751,
+            "noop": 0.03168058302253485,
+            "edit": 0.40137220901669934,
+            "restore": 0.419576334010344
+          },
+          "xcodebuild": {
+            "clean": 3.841135333990678,
+            "noop": 0.9829322089790367,
+            "edit": 1.3622277079848573,
+            "restore": 1.5990929169929586
+          }
+        }
+      }
+    ]
+  },
+  "median_seconds": {
+    "Core": {
+      "xbb": {
+        "clean": 0.19694208400323987,
+        "noop": 0.021856167004443705,
+        "edit": 0.1867205830058083,
+        "restore": 0.18611562496516854
+      },
+      "xcodebuild": {
+        "clean": 1.402897167019546,
+        "noop": 0.9806310840067454,
+        "edit": 1.0709845420205966,
+        "restore": 1.0432319579995237
+      }
+    },
+    "Client": {
+      "xbb": {
+        "clean": 0.8081027080188505,
+        "noop": 0.03168058302253485,
+        "edit": 0.3967989169759676,
+        "restore": 0.3913261250127107
+      },
+      "xcodebuild": {
+        "clean": 3.841135333990678,
+        "noop": 0.9829322089790367,
+        "edit": 1.374516665993724,
+        "restore": 1.5990929169929586
+      }
+    }
+  }
+}

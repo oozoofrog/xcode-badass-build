@@ -2,7 +2,12 @@
 """Generate a Tuist workspace and verify a standalone framework and the dependent app."""
 
 import argparse
+import hashlib
 import json
+import platform
+import plistlib
+import statistics
+import sys
 from pathlib import Path
 import subprocess
 import time
@@ -31,7 +36,8 @@ def fixture(root):
         (sources / ("Source.swift" if swift else "Info.txt")).write_text(swift or "Example")
         deps = ", ".join(f'.project(target: "{d}", path: "../{d}")' for d in dependencies)
         (directory / "Project.swift").write_text(f'''import ProjectDescription
-let settings = Settings.settings(base: ["EXCLUDED_SOURCE_FILE_NAMES": "*.ignore.swift"],
+let settings = Settings.settings(base: ["EXCLUDED_SOURCE_FILE_NAMES": "*.ignore.swift",
+    "VERSIONING_SYSTEM": "", "SWIFT_INSTALL_OBJC_HEADER": "NO"],
     configurations: [.debug(name: "{CONFIG}"), .release(name: "Release")])
 let project = Project(name: "{name}", settings: settings, targets: [
     .target(name: "{name}", destinations: .iOS, product: .{product}, bundleId: "org.example.{name}",
@@ -88,14 +94,19 @@ def verify_app(app, resource, edited):
     data = image.read_bytes()
     if (b"workspace-client-original" in data, b"workspace-client-modified" in data) != (not edited, edited):
         raise RuntimeError(f"Stale Client code in {image}")
+    for name in ("Core", "Feature"):
+        directory = app / f"Frameworks/{name}.framework"
+        if any((directory / item).exists() for item in ("Modules", "Headers", "PrivateHeaders")):
+            raise RuntimeError(f"Unstripped development files in {directory}")
     feature = imports(app / "Frameworks/Feature.framework/Feature")
     if "@rpath/Feature.framework/Feature" not in client or "@rpath/Core.framework/Core" not in feature:
         raise RuntimeError(f"Missing Client → Feature → Core links in {app}")
+    subprocess.run(["codesign", "--verify", "--strict", app / "Assets.bundle"], check=True)
     if (app / "Assets.bundle/Info.txt").read_bytes() != resource.read_bytes():
         raise RuntimeError(f"Stale packaged resource in {app}")
 
 
-def cycle(root, engine, command, products, target):
+def cycle(root, engine, command, products, target, index):
     probe = root / "Core/Sources/Source.swift"
     original = probe.read_bytes()
     app_source = root / "Client/Sources/Source.swift"
@@ -106,7 +117,7 @@ def cycle(root, engine, command, products, target):
     resource = root / "Assets/Sources/Info.txt"
     asset = resource.read_bytes()
     steps = ["clean", "noop", "edit", "restore"]
-    if client and engine == "xbb":
+    if client and engine == "xbb" and index == 0:
         steps += ["framework-edit", "framework-restore", "resource-edit", "resource-restore"]
     seconds = {}
     try:
@@ -118,7 +129,7 @@ def cycle(root, engine, command, products, target):
                 probe.write_bytes(original.replace(OLD, NEW) if core_changed else original)
             if step.startswith("resource-"):
                 resource.write_bytes(b"Changed" if step == "resource-edit" else asset)
-            name = f"{target}-{engine}-{step}"
+            name = f"{index:02}-{target}-{engine}-{step}"
             seconds[step] = timed(root, name, command)
             subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
             data = (core / "Core").read_bytes()
@@ -139,12 +150,41 @@ def cycle(root, engine, command, products, target):
     return seconds
 
 
+def check_link_edits(root, command, products):
+    # Feature already imports Core. A direct link changes only the link inputs.
+    project = root / "Client/Client.xcodeproj/project.pbxproj"
+    original = project.read_bytes()
+    document = plistlib.loads(subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", project]))
+    objects = document["objects"]
+    ref = next(k for k, v in objects.items() if v.get("path") == "Core.framework")
+    phase = next(v for v in objects.values() if v["isa"] == "PBXFrameworksBuildPhase")
+    objects["XBBLink"] = {"isa": "PBXBuildFile", "fileRef": ref}
+    phase["files"].append("XBBLink")
+    try:
+        for name, contents in [("link-add", plistlib.dumps(document)), ("link-restore", original)]:
+            project.write_bytes(contents)
+            timed(root, name, command)
+            log = (root / f"{name}.log").read_text()
+            if "[relink] Client" not in log or "[swift " in log:
+                raise RuntimeError(f"Expected only a client relink in {name}")
+            app = products / "Client.app"
+            link = "@rpath/Core.framework/Core" in imports(app / "Client")
+            if link != (name == "link-add"):
+                raise RuntimeError(f"Stale direct dependency in {name}")
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    finally:
+        project.write_bytes(original)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New directory for fixture, products and logs")
     parser.add_argument("--tuist", type=Path, required=True)
     parser.add_argument("--xbb", type=Path, required=True)
+    parser.add_argument("--runs", type=int, default=1, help="Timed pairs per target after one warmup")
     args = parser.parse_args()
+    if not 1 <= args.runs <= 30:
+        parser.error("--runs must be in 1...30")
     args.output.mkdir(parents=True)
     root = args.output.resolve()
     fixture(root)
@@ -152,26 +192,43 @@ def main():
     xbb = args.xbb.resolve()
     summary = inspect(root, xbb)
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
-    seconds = {}
+    def output(*cmd):
+        return subprocess.check_output(cmd, cwd=root, text=True).strip()
+
+    report = dict(configuration=CONFIG, summary=summary, macos=platform.mac_ver()[0],
+                  chip=output("sysctl", "-n", "machdep.cpu.brand_string"),
+                  xcode=output("xcodebuild", "-version"), swift=output("xcrun", "swiftc", "--version").splitlines()[0],
+                  tuist=output(args.tuist.absolute(), "version"), runs=args.runs,
+                  xbb_sha256=hashlib.sha256(xbb.read_bytes()).hexdigest(), rounds={}, median_seconds={})
     for target in ("Core", "Client"):
-        suffix = "" if target == "Core" else "-client"
-        derived, out = root / f"derived{suffix}", root / f"xbb{suffix}"
-        products = derived / "Build/Products" / f"{CONFIG}-iphonesimulator"
-        xcode = ["xcodebuild", "-workspace", "Example.xcworkspace", "-scheme", target, "-configuration", CONFIG,
-                 "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", derived,
-                 "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "COMPILER_INDEX_STORE_ENABLE=NO", "build"]
+        rows = report["rounds"][target] = []
         source = ["--project", "Core/Core.xcodeproj"] if target == "Core" else ["--workspace", "Example.xcworkspace"]
-        build = [xbb, "build", *source, "--target", target, "--configuration", CONFIG,
-                 "--sdk", "iphonesimulator", "--build-dir", out, "--no-profile"]
-        seconds[target] = {"xcodebuild": cycle(root, "xcodebuild", xcode, products, target),
-                           "xbb": cycle(root, "xbb", build, out, target)}
-        if target == "Core":
-            for tool, folder in [("xcodebuild", products), ("xbb", out)]:
-                timed(root, f"{tool}-import", ["xcrun", "swiftc", "-typecheck", "-sdk", sdk, "-target",
-                                              "arm64-apple-ios17.0-simulator", "-F", folder, "-module-cache-path",
-                                              root / f"{tool}-modules", "Feature/Sources/Source.swift"])
-    print(json.dumps({"scope": "single diagnostic cycle per target", "configuration": CONFIG,
-                      "summary": summary, "seconds": seconds}, indent=2))
+        for i in range(args.runs + 1):
+            derived, out = root / f"derived-{target}-{i}", root / f"xbb-{target}-{i}"
+            products = derived / "Build/Products" / f"{CONFIG}-iphonesimulator"
+            xcode = ["xcodebuild", "-workspace", "Example.xcworkspace", "-scheme", target, "-configuration", CONFIG,
+                     "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", derived,
+                     f"MODULE_CACHE_DIR={root}/sdk/ModuleCache.noindex", f"SDK_STAT_CACHE_DIR={root}/sdk",
+                     "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "COMPILER_INDEX_STORE_ENABLE=NO", "build"]
+            build = [xbb, "build", *source, "--target", target, "--configuration", CONFIG,
+                     "--sdk", "iphonesimulator", "--build-dir", out, "--no-profile"]
+            order = ["xbb", "xcodebuild"] if i % 2 else ["xcodebuild", "xbb"]
+            samples = {}
+            for engine in order:
+                cmd, folder = (build, out) if engine == "xbb" else (xcode, products)
+                samples[engine] = cycle(root, engine, cmd, folder, target, i)
+                if target == "Client" and i == 0 and engine == "xbb":
+                    check_link_edits(root, build, out)
+                if target == "Core":
+                    timed(root, f"{i:02}-{engine}-import", ["xcrun", "swiftc", "-typecheck", "-sdk", sdk, "-target",
+                          "arm64-apple-ios17.0-simulator", "-F", folder, "-module-cache-path",
+                          root / f"{engine}-modules", "Feature/Sources/Source.swift"])
+            rows.append(dict(warmup=i == 0, order=order, samples=samples))
+            print(target, i, samples, file=sys.stderr, flush=True)
+        report["median_seconds"][target] = {
+            engine: {step: statistics.median(r["samples"][engine][step] for r in rows[1:])
+                     for step in ("clean", "noop", "edit", "restore")} for engine in order}
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

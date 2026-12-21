@@ -15,7 +15,7 @@ xbb build "${args[@]}" --build-dir "$HOME/Builds/Example"
 ```
 
 1. `inspect`는 프로젝트에서 해석한 타깃, SDK, 의존 관계, Swift 소스 수, 변경 시험 파일과 후보를 출력한다. `--verbose`를 주면 보고서의 타깃 번호 T와 파일 번호 S에 대응하는 로컬 이름을 볼 수 있다.
-2. `tune`은 프로젝트를 임시 폴더에 복사한다. 기본 설정과 후보마다 새 출력 폴더에서 앱을 빌드한다. 이어서 메인 앱에만 속한 Swift 파일에 고유한 함수를 추가하고 다시 빌드한 뒤, 원래 소스로 되돌려 한 번 더 빌드한다. 원본 저장소에는 시험 코드를 쓰지 않는다.
+2. `tune`은 프로젝트를 임시 폴더에 복사한다. 기본 설정과 후보마다 새 출력 폴더에서 선택한 제품을 빌드한다. 이어서 그 타깃에만 속한 Swift 파일에 고유한 함수를 추가하고 다시 빌드한 뒤, 원래 소스로 되돌려 한 번 더 빌드한다. 원본 저장소에는 시험 코드를 쓰지 않는다.
 3. `profile`은 현재 적용할 설정과 마지막 측정 결과를 따로 보여 준다. 일반 `build`는 같은 프로젝트의 유효한 프로필을 자동으로 적용하고 `[profile]`을 출력한다. `--no-profile`, 명시적인 `--mode` 또는 `--jobs`를 사용하면 저장된 설정을 건너뛴다.
 4. `export`는 마지막 측정 결과를 새 폴더에 복사한다. 공유 여부는 사용자가 정한다. XBB가 보고서를 전송하지 않는다.
 
@@ -26,6 +26,34 @@ xbb tune "${args[@]}" --rounds 1 --candidates batch-4 --probe Sources/ExampleVie
 ```
 
 `--probe`에는 프로젝트 루트 기준 상대 경로를 쓴다. 메인 앱과 다른 타깃에 동시에 속한 파일은 제외한다. 공유 라이브러리나 위젯을 직접 편집할 때의 성능은 별도 검증이 필요하다.
+
+## 워크스페이스에서 독립 프레임워크 찾기
+
+여러 프로젝트를 생성한 다음 워크스페이스가 있는 경로에서 실행한다. 스킴 이름과 타깃 이름이 다르면 타깃 이름을 사용한다. 같은 이름이 여럿이면 해당 타깃의 `.xcodeproj`를 직접 지정해 단독 빌드를 시도할 수 있다.
+
+```bash
+ws=(--workspace Example.xcworkspace --configuration 'Sandbox(Team)' --sdk iphonesimulator)
+xbb inspect "${ws[@]}" --target Client > workspace.local.json
+xbb inspect "${ws[@]}" --target Client --summary-only > workspace.summary.json
+```
+
+- 로컬 보고서의 `targets`에서 `standaloneSwiftFiles`가 있는 항목을 찾는다. 선언된 타깃 의존성이 없고 선택한 구성에서 XBB가 Swift 소스 목록을 읽은 동적 프레임워크다. 실제 컴파일과 링크는 다음 단계에서 검증한다.
+- `diagnostics`는 프로젝트 단독으로 해석했을 때의 오류다. 다른 프로젝트가 만든 제품에 의존하면 여기서 거부되어도 워크스페이스 빌드가 가능할 수 있다. `edges`의 `destination`은 대상의 `id`를 가리킨다. `issue`에 `unresolved`나 `ambiguous`가 있으면 해당 제품의 소유 프로젝트부터 확인한다.
+- 전체 보고서에는 경로, 제품과 타깃 이름, 스크립트 단계 이름이 들어간다. 외부 검토용 `--summary-only` JSON에는 정해진 분류와 개수만 들어간다. 에러 메시지나 빌드 로그에는 경로가 남을 수 있다.
+- 집계는 선언된 전체 참조를 따라간다. 플랫폼 필터와 배포 전용 단계도 집계한다. `features`의 `targets`는 해당 항목이 있는 타깃 수이고 `occurrences`는 발생 건수다. 각 항목은 서로 겹칠 수 있다.
+
+독립 프레임워크가 `Core`라면 아래처럼 시험한다. XBB는 격리된 복사본에서 Swift 파일을 바꾸고 원복한다. 프레임워크를 가져오는 별도 Swift 코드로 모듈과 편집 결과도 검사한다.
+
+```bash
+xbb build "${ws[@]}" --target Core --build-dir "$HOME/Builds/Example-Core"
+xbb tune "${ws[@]}" --target Core --rounds 5 --candidates whole,batch-2
+xbb profile "${ws[@]}" --target Core
+xbb export "${ws[@]}" --target Core --to "$HOME/Builds/Core-review"
+xbb review --report "$HOME/Builds/Core-review"
+xbb build "${ws[@]}" --target Client --build-dir "$HOME/Builds/Example-Client"
+```
+
+앱 빌드에서는 각 독립 프레임워크의 유효한 프로필을 적용한다. 전체 워크스페이스를 하나의 튜닝 대상으로 측정하는 기능은 아직 없다. 선택한 타깃의 파일이 프로젝트 폴더 밖에 있으면 복사본에서 같은 입력을 보장할 수 없어 튜닝을 중단한다.
 
 ## 후보와 선택 기준
 
@@ -102,4 +130,4 @@ Scripts/build-runners-heart.sh "$app" export --to "$PWD/new-review"
 .build/release/xbb review --report "$PWD/new-review"
 ```
 
-현재 자동 측정은 Debug 전용이다. XBB에서 지원하지 않는 빌드 단계, 복사본 밖의 소스, 심볼릭 링크나 Git 서브모듈이 있는 입력, 메인 앱 전용 Swift 파일이 없는 프로젝트는 측정에 실패할 수 있다. 이전 프로필을 우회한 일반 빌드와 `inspect`로 먼저 지원 여부를 확인한다.
+자동 측정은 Debug 구성과 모든 타깃에 `SWIFT_OPTIMIZATION_LEVEL = -Onone`이 명시된 사용자 정의 구성을 지원한다. XBB에서 지원하지 않는 빌드 단계, 복사본 밖의 소스, 심볼릭 링크나 Git 서브모듈이 있는 입력, 선택한 타깃에만 속한 Swift 파일이 없는 프로젝트는 측정에 실패할 수 있다. 이전 프로필을 우회한 일반 빌드와 `inspect`로 먼저 지원 여부를 확인한다.

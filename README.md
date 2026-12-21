@@ -10,6 +10,17 @@ XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로
 
 기존 Xcode 프로젝트에는 `xbb inspect --inventory --project App.xcodeproj --target App`을 사용할 수 있다. 패키지 매니페스트나 빌드 스크립트를 실행하지 않고 프로젝트에 선언된 의존성과 빌드 단계를 JSON으로 출력한다. `--target`을 생략하면 전체 타깃을 표시한다. 동기화 폴더의 실제 소스 수와 빌드 가능 여부는 일반 `xbb inspect`와 빌드 결과로 확인한다. [WooCommerce 검토와 재현 절차](Benchmarks/WooCommerce.md)에 실제 프로젝트의 예가 있다.
 
+## Tuist 워크스페이스
+
+생성된 `.xcworkspace`에서 시작한다. 아래 명령은 지정한 타깃부터 다른 프로젝트의 명시적 의존성과 제품 링크, 리소스, 복사 단계를 따라간다. `--summary-only`를 빼면 각 타깃의 파일 경로와 진단, 독립적으로 빌드해 볼 수 있는 Swift 프레임워크 후보가 나온다.
+
+```bash
+xbb inspect --workspace Example.xcworkspace --target Client \
+  --configuration 'Sandbox(Team)' --sdk iphonesimulator --summary-only
+```
+
+iOS 시뮬레이터용 Swift 앱과 동적 프레임워크, 리소스 번들 조합은 `xbb build --workspace`로 빌드할 수 있다. [지원 조건과 측정 기록](Benchmarks/Tuist.md), [독립 프레임워크 튜닝과 공유](TUNING.md#워크스페이스에서-독립-프레임워크-찾기)를 참고한다.
+
 ## Pocket Casts 빌드
 
 iOS 시뮬레이터용 `PodcastsIntents` 확장은 `xbb build`로 직접 빌드한다. 메인 앱의 `xbb rebuild`는 고정된 커밋과 준비된 Xcode 결과를 사용해 메인 타깃 전용 Swift 소스의 변경을 컴파일한다. [준비 절차와 측정 범위](Benchmarks/PublicApps.md)를 먼저 확인한다.
