@@ -185,13 +185,14 @@ extension Compiler {
             guard let value = settings[key], !value.isEmpty else { return nil }
             return URL(fileURLWithPath: value, relativeTo: runner.directory).standardizedFileURL
         }
+        let embeds = try embedInputs()
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
-            fingerprint(metadata + target.embeddedFrameworks.map(\.source) + target.embeddedProducts),
-            digest(target.embeddedFrameworks.map(\.removeHeaders)),
+            fingerprint(metadata + target.embeddedProducts), digest(embeds),
         ])
         let receipt = work.appendingPathComponent("product.json")
-        if !hasPostScripts, Record.read(receipt)?.matches(package, [output]) == true {
+        let previous = Record.read(receipt)
+        if !hasPostScripts, previous?.matches(package, [output]) == true {
             print("[up to date] \(product)")
             return
         }
@@ -200,28 +201,13 @@ extension Compiler {
         defer { try? FileManager.default.removeItem(at: stage) }
         let staged = stage.appendingPathComponent(output.lastPathComponent)
         try FileManager.default.copyItem(at: template, to: staged)
+        let copies = try await embedFrameworks(
+            in: staged, previous: output, keys: embeds, receipts: previous?.embeds ?? [:])
         try bundle(at: staged).finish(executable: built.code.binary) {
             for child in target.embeddedProducts {
                 let folder = staged.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
                 try mkdir(folder)
                 try FileManager.default.copyItem(at: child, to: folder.appending(path: child.lastPathComponent))
-            }
-            for framework in target.embeddedFrameworks {
-                let directory = staged.appending(path: "Frameworks")
-                try mkdir(directory)
-                let copy = directory.appending(path: framework.source.lastPathComponent)
-                try FileManager.default.copyItem(at: framework.source, to: copy)
-                if framework.removeHeaders {
-                    for folder in ["Headers", "PrivateHeaders", "Modules"] {
-                        let path = copy.appending(path: folder)
-                        if FileManager.default.fileExists(atPath: path.path) {
-                            try FileManager.default.removeItem(at: path)
-                        }
-                    }
-                }
-                if settings["CODE_SIGNING_ALLOWED"] != "NO" {
-                    try runner.run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", copy.path])
-                }
             }
             if target.isFramework {
                 try installFrameworkModule(built.code.module, in: staged)
@@ -233,7 +219,7 @@ extension Compiler {
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(staged, as: output, owner: owner)
-        try Record(input: package, output: fingerprint([output])).write(to: receipt)
+        try Record(input: package, output: fingerprint([output]), embeds: copies).write(to: receipt)
         print("[packaged] \(product)")
     }
 }

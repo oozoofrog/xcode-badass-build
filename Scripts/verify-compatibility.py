@@ -156,8 +156,13 @@ def main():
     verify(root)
     log = run(root, "noop", *command)
     if (log.count("[reuse code]") != 6 or log.count("[up to date]") != 4 or "[clang]" in log
-            or "[script] Messages SwiftLint" not in log or "[reuse script] Messages Generate" not in log):
+            or "[script] Messages SwiftLint" not in log or "[reuse script] Messages Generate" not in log
+            or "[embed] Messages reused 2/2" not in log):
         raise RuntimeError(f"Unexpected rebuild, see {root / 'noop.log'}")
+    (root / "products/Messages.app/Frameworks/CStuff.framework/CStuff").write_bytes(b"damaged")
+    if "[embed] Messages reused 1/2" not in run(root, "repair", *command):
+        raise RuntimeError("Expected a selective repair of the damaged embedded framework")
+    verify(root)
     banner = root / "products/Messages.app/Banner.txt"
     (root / "Banner.txt").write_text("Updated banner")
     (root / "Fail").touch()
