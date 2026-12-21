@@ -102,7 +102,8 @@ final class Service: UNNotificationServiceExtension {{ let name = "{name}-notifi
     let log = [{values}]
 }}
 '''
-    return "swift", imports + f'public func message() -> String {{ [{values}].joined() }}\n'
+    values = values.replace(", ", ",\n        ")
+    return "swift", imports + f'public func message() -> String {{\n    [\n        {values}\n    ].joined()\n}}\n'
 
 
 def settings(name):
@@ -355,6 +356,33 @@ def verify(app, edited):
 STEPS = ("clean", "first-noop", "noop", "edit", "restore", "shared-edit", "shared-restore")
 
 
+def check_driver(root, command, products):
+    # --verbose asks the driver for each actual plan even when the workspace
+    # has a verified template. Compare all arguments, including their order.
+    control = root / "driver-control"
+    args = list(command)
+    args[args.index("--build-dir") + 1] = control
+    with (root / "driver.log").open("wb") as log, (root / "driver.stderr").open("wb") as errors:
+        subprocess.run(args + ["--verbose"], cwd=root, stdout=log, stderr=errors, check=True)
+    verify(control / product(APP), None)
+
+    def jobs(directory):
+        plans = {}
+        for path in directory.rglob("swift-jobs.json"):
+            plan = json.loads(path.read_text())
+            module = plan["compile"][plan["compile"].index("-module-name") + 1]
+            if module in plans:
+                raise RuntimeError(f"Duplicate driver jobs for {module}")
+            plans[module] = [[arg.replace(str(directory), "<BUILD>") for arg in plan[job]]
+                             for job in ("compile", "link")]
+        return plans
+
+    actual, expected = jobs(products), jobs(control)
+    if not actual or actual != expected:
+        raise RuntimeError("Swift compiler or linker arguments differ from the driver control")
+    print(f"Verified {len(actual)} compiler and linker plans", file=sys.stderr, flush=True)
+
+
 def check_invalidation(root, command, app):
     # Outside the timed cycles, changing a dylib version must invalidate all
     # 90 links. Removing the imported API must fail without publishing a bad app.
@@ -453,6 +481,7 @@ def cycle(root, workspace, xbb, engine, index, lint):
             samples[step] = dict(seconds=seconds, **events)
             print(index, engine, step, seconds, file=sys.stderr, flush=True)
         if engine == "xbb" and index == 0:
+            check_driver(root, cmd, output)
             check_invalidation(root, cmd, app)
     finally:
         for name, file in probes.items():

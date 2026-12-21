@@ -66,12 +66,14 @@ extension WorkspaceGraph {
         var running = 0
         var archives = [Int: Artifact]()
         var signatures = [URL: FrameworkSignature]()
+        let templates = DriverTemplates()
         try await withThrowingTaskGroup(of: Completed.self) { group in
             while cursor < ready.count || running > 0 {
                 while running < limit, cursor < ready.count {
                     let job = jobs[ready[cursor]]
                     cursor += 1
                     var task = job.compiler
+                    if task.target.isFramework { task.driverTemplates = templates }
                     for url in task.importedFrameworks + task.target.embeddedFrameworks.map(\.source) {
                         task.frameworkSignatures[url] = signatures[url]
                     }

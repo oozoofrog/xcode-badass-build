@@ -66,6 +66,7 @@ struct Compiler {
     var libraries: [Artifact]
     var importedFrameworks: [URL] = []
     var frameworkSignatures = [URL: FrameworkSignature]()
+    var driverTemplates: DriverTemplates?
     var inheritedBinaries: [BinarySlice] = []
     var plugins = [String: URL]()
     var pluginSupport: URL?
