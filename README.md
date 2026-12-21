@@ -34,6 +34,8 @@ xbb review --report "$run/build.json"
 
 `project.pbxproj` 워크스페이스에서 Swift와 Clang, 정적 라이브러리와 동적 프레임워크, 리소스 번들, XCFramework, 호스트 매크로, iOS 확장과 Watch 앱을 함께 처리한다. [구체적인 지원 조건과 검증 방법](Benchmarks/Tuist.md), [전체 워크스페이스 튜닝](TUNING.md#전체-워크스페이스에서-병렬-작업-수-고르기)을 참고한다.
 
+[138개 프로젝트와 322개 타깃을 생성한 예제](Benchmarks/Scale.md)에서는 클린 빌드가 28.87초에서 9.00초로, 앱 파일 변경은 7.56초에서 1.99초로 줄었다. 작은 소스 파일로 의존성과 패키징 비용을 측정한 결과다.
+
 ## Pocket Casts 빌드
 
 iOS 시뮬레이터용 `PodcastsIntents` 확장은 `xbb build`로 직접 빌드한다. 메인 앱의 `xbb rebuild`는 고정된 커밋과 준비된 Xcode 결과를 사용해 메인 타깃 전용 Swift 소스의 변경을 컴파일한다. [준비 절차와 측정 범위](Benchmarks/PublicApps.md)를 먼저 확인한다.
