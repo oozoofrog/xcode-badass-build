@@ -37,7 +37,8 @@ struct TuningGraph {
         } else {
             let raw = try Project.load(
                 project, target: options.target, configuration: options.configuration,
-                sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version)
+                sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
+                scriptRoot: options.allowScripts ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil)
             let packages = LocalPackages(
                 tools: tools, runner: runner, scratch: scratch, configuration: options.configuration,
                 minimumOS: raw.last?.settings[options.sdk.platform.deployment] ?? tools.version)
@@ -59,7 +60,11 @@ struct TuningGraph {
             let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? options.sdk
             if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: bin, runner: runner) }
             let files = target.sources.filter { $0.pathExtension == "swift" }
-            let bytes = try files.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+            // Generated inputs can be absent until the trusted pre-build phases run.
+            let bytes = try files.reduce(0) { size, file in
+                if !target.scripts.isEmpty, !FileManager.default.fileExists(atPath: file.path) { return size }
+                return try size + (file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+            }
             let kind =
                 target.isResourceBundle
                 ? "bundle"

@@ -1,0 +1,162 @@
+import Foundation
+
+/// PBX scripts are executable project code. Only the trusted build path can construct a runnable phase.
+struct ScriptPhase: Sendable {
+    let id: String
+    let name: String
+    let post: Bool
+    let shell: String
+    let body: String
+    let inputs: [String]
+    let outputs: [String]
+    let inputLists: [String]
+    let outputLists: [String]
+    let always: Bool
+
+    init(_ phase: PBXObject, post: Bool) throws {
+        self.id = phase.id
+        self.post = post
+        name = try phase.string("name") ?? "Run Script"
+        shell = try phase.string("shellPath") ?? "/bin/sh"
+        body = try phase.string("shellScript") ?? ""
+        inputs = try phase.ids("inputPaths")
+        outputs = try phase.ids("outputPaths")
+        inputLists = try phase.ids("inputFileListPaths")
+        outputLists = try phase.ids("outputFileListPaths")
+        always = try phase.string("alwaysOutOfDate") == "1"
+        guard shell.hasPrefix("/"), !phase.hasContent("files"),
+            try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
+            !phase.hasContent("dependencyFile")
+        else { throw ProjectError.unsupported("Custom shell phase settings in \(name)") }
+    }
+
+    static func configure(_ settings: inout [String: String], root: URL) {
+        let derived = root.appending(path: "DerivedSources").path
+        let build = root.appending(path: "Build")
+        let products = build.appending(
+            path: (settings["CONFIGURATION"] ?? "") + (settings["EFFECTIVE_PLATFORM_NAME"] ?? ""))
+        settings["BUILD_DIR"] = build.path
+        settings["OBJROOT"] = root.appending(path: "Intermediates").path
+        settings["TARGET_TEMP_DIR"] = root.path
+        settings["TEMP_DIR"] = root.path
+        for key in ["DERIVED_FILE_DIR", "DERIVED_FILES_DIR", "DERIVED_SOURCES_DIR"] { settings[key] = derived }
+        for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
+            settings[key] = products.path
+        }
+        let values = settings
+        settings = values.mapValues { BuildSettings.substitute($0, values: values) }
+    }
+
+    /// File lists are plain lines, including spaces. Preserve the list variables seen by the script.
+    func paths(environment env: inout [String: String], directory: URL) throws -> (inputs: [URL], outputs: [URL]) {
+        func url(_ text: String, _ env: [String: String]) throws -> URL {
+            let path = BuildSettings.substitute(text, values: env)
+            guard !path.isEmpty, !path.contains("$("), !path.contains("${") else {
+                throw BuildError("Unresolved script path in \(name): \(text)")
+            }
+            return URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
+        }
+        func values(_ paths: [String], key: String, env: inout [String: String]) throws -> [URL] {
+            env[key + "_COUNT"] = String(paths.count)
+            return try paths.enumerated().map { i, raw in
+                let file = try url(raw, env)
+                env[key + "_\(i)"] = file.path
+                return file
+            }
+        }
+        func expand(_ lists: [URL], _ env: [String: String]) throws -> [URL] {
+            try lists.flatMap { file in
+                try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline).compactMap { line in
+                    let entry = line.trimmingCharacters(in: .whitespaces)
+                    return entry.isEmpty || entry.hasPrefix("#") ? nil : try url(entry, env)
+                }
+            }
+        }
+        let filesIn = try values(inputs, key: "SCRIPT_INPUT_FILE", env: &env)
+        let filesOut = try values(outputs, key: "SCRIPT_OUTPUT_FILE", env: &env)
+        let listsIn = try values(inputLists, key: "SCRIPT_INPUT_FILE_LIST", env: &env)
+        let listsOut = try values(outputLists, key: "SCRIPT_OUTPUT_FILE_LIST", env: &env)
+        return try (filesIn + listsIn + listsOut + expand(listsIn, env), filesOut + expand(listsOut, env))
+    }
+}
+
+extension Compiler {
+    var hasPostScripts: Bool { target.scripts.contains(where: \.post) }
+
+    func buildArchive() throws -> Artifact {
+        try runScripts()
+        let artifact = try compile(generated: [])
+        if hasPostScripts {
+            let dir = work.appending(path: "archive-stage")
+            try resetDirectory(dir)
+            let product = dir.appending(
+                path: try component(settings["FULL_PRODUCT_NAME"] ?? artifact.binary.lastPathComponent))
+            try FileManager.default.copyItem(at: artifact.binary, to: product)
+            try runScripts(product: product)
+            return try Artifact(
+                binary: product, module: artifact.module,
+                signature: digest([artifact.signature, fingerprint([product])]),
+                moduleKey: artifact.moduleKey, frameworks: artifact.frameworks,
+                sdkLibraries: artifact.sdkLibraries, usesCxx: artifact.usesCxx)
+        }
+        return artifact
+    }
+
+    func runScripts(product: URL? = nil) throws {
+        for phase in target.scripts where phase.post == (product != nil) {
+            guard options.command == .build, options.allowScripts,
+                let temp = settings["TARGET_TEMP_DIR"], let derived = settings["DERIVED_FILE_DIR"]
+            else { throw BuildError("Use --allow-scripts only for trusted builds") }
+            var env = settings
+            let dir = URL(fileURLWithPath: temp)
+            try mkdir(URL(fileURLWithPath: derived))
+            if let product {
+                for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
+                    env[key] = product.deletingLastPathComponent().path
+                }
+            }
+            if let path = env["TARGET_BUILD_DIR"] { try mkdir(URL(fileURLWithPath: path)) }
+            let full = product?.lastPathComponent ?? settings["FULL_PRODUCT_NAME"] ?? wrapper
+            let contents = full + (tools.sdk == .macosx && target.isApp ? "/Contents" : "")
+            env["ACTION"] = "build"
+            env["ARCHS"] = String(triple.prefix(while: { $0 != "-" }))
+            env["CURRENT_ARCH"] = env["ARCHS"]
+            env["TOOLCHAIN_DIR"] = tools.bin.deletingLastPathComponent().deletingLastPathComponent().path
+            env["DEVELOPER_DIR"] = (0..<4).reduce(tools.bin) { u, _ in u.deletingLastPathComponent() }.path
+            env["FULL_PRODUCT_NAME"] = full
+            env["WRAPPER_NAME"] = full
+            env["CONTENTS_FOLDER_PATH"] = contents
+            env["UNLOCALIZED_RESOURCES_FOLDER_PATH"] = contents + (tools.sdk == .macosx ? "/Resources" : "")
+            env["FRAMEWORKS_FOLDER_PATH"] = contents + "/Frameworks"
+            env["PLUGINS_FOLDER_PATH"] = contents + "/PlugIns"
+            env["INFOPLIST_PATH"] = contents + "/Info.plist"
+            env["EXECUTABLE_PATH"] =
+                target.isApp
+                ? contents + (tools.sdk == .macosx ? "/MacOS/" : "/") + (settings["EXECUTABLE_NAME"] ?? self.product)
+                : full
+            let files = try phase.paths(environment: &env, directory: runner.directory)
+            let key = try digest(phase.id)
+            let script = dir.appending(path: key + ".sh")
+            let stamp = dir.appending(path: key + ".json")
+            // Undeclared scripts, including a normal SwiftLint phase, must run on every build.
+            let cacheable = !phase.post && !phase.always && !files.inputs.isEmpty && !files.outputs.isEmpty
+            let input = cacheable ? try? fingerprint(files.inputs) : nil
+            let token = try digest([tools.identity, phase.shell, phase.body, digest(env), input ?? ""])
+            if input != nil, Record.read(stamp)?.matches(token, files.outputs) == true {
+                print("[reuse script] \(target.name) \(phase.name)")
+                continue
+            }
+            if FileManager.default.fileExists(atPath: stamp.path) { try FileManager.default.removeItem(at: stamp) }
+            try Data(phase.body.utf8).write(to: script, options: .atomic)
+            print("[script] \(target.name) \(phase.name)")
+            do {
+                _ = try runner.execute(phase.shell, [script.path], capture: false, environment: env)
+            } catch {
+                throw BuildError("Script \(phase.name) in \(target.name) failed: \(error)")
+            }
+            if let input, (try? fingerprint(files.inputs)) == input, let output = try? fingerprint(files.outputs) {
+                try Record(input: token, output: output).write(to: stamp)
+            }
+        }
+    }
+}

@@ -59,7 +59,7 @@ extension WorkspaceGraph {
                     group.addTask { [task] in
                         try Task.checkCancellation()
                         try mkdir(task.work)
-                        if !task.target.isApp { return (job.id, try task.compile(generated: [])) }
+                        if !task.target.isApp { return (job.id, try task.buildArchive()) }
                         try mkdir(job.output.deletingLastPathComponent())
                         try await task.assemble(product: task.product, output: job.output, state: state)
                         return (job.id, nil)
@@ -147,7 +147,8 @@ extension WorkspaceGraph {
             }
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
-                sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspaceProducts: resolved)
+                sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspaceProducts: resolved,
+                scriptRoot: options.allowScripts ? base.appending(path: "scripts") : nil)
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
                 item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty
             else { throw ProjectError.unsupported("Expected workspace code or resources in \(target.name)") }

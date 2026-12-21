@@ -15,6 +15,7 @@ struct BuildTarget: Sendable {
     var linkedFrameworks: [URL] = []
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
+    var scripts: [ScriptPhase] = []
     var dependencies: [String]
     var packages: [LocalProduct]
     let isApp: Bool
@@ -61,10 +62,12 @@ struct Project {
         configuration: String,
         sdk: String,
         sdkRoot: String? = nil,
-        sdkVersion: String? = nil
+        sdkVersion: String? = nil,
+        scriptRoot: URL? = nil
     ) throws -> [BuildTarget] {
         try Project(url).buildTargets(
-            named: target, configuration: configuration, sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
+            named: target, configuration: configuration, sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion,
+            scriptRoot: scriptRoot
         )
     }
 
@@ -182,7 +185,8 @@ struct Project {
         sdk: String,
         sdkRoot: String?,
         sdkVersion: String?,
-        workspaceProducts: [String: URL]? = nil
+        workspaceProducts: [String: URL]? = nil,
+        scriptRoot: URL? = nil
     ) throws -> [BuildTarget] {
         let applications = targets.filter { $0.isApplication }
         let candidates = name.map { wanted in targets.filter { $0.name == wanted } } ?? applications
@@ -234,12 +238,20 @@ struct Project {
             }
 
             let targetConfig = try config(for: current, named: configuration)
-            let settings = try buildSettings(
+            var settings = try buildSettings(
                 projectConfig, targetConfig, target: current, configuration: configuration,
                 sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
             )
             let resolved = id == target.id ? workspaceProducts ?? [:] : [:]
-            let inputs = try buildInputs(current, settings: settings, productOwners: productOwners, resolved: resolved)
+            if let scriptRoot,
+                try current.ids("buildPhases").contains(where: { try object($0).isa == "PBXShellScriptBuildPhase" })
+            {
+                let path = scriptRoot.appending(path: try digest([file.path, current.id, configuration, sdk]))
+                ScriptPhase.configure(&settings, root: path)
+            }
+            let inputs = try buildInputs(
+                current, settings: settings, productOwners: productOwners,
+                resolved: resolved, allowScripts: scriptRoot != nil)
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
             for id in try current.ids("dependencies") {
@@ -276,6 +288,7 @@ struct Project {
                     linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
                     embeddedFrameworks: inputs.embeddedFrameworks,
                     embeddedProducts: inputs.embeddedProducts,
+                    scripts: inputs.scripts,
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
                     isApp: id == target.id && !current.isStaticLibrary
@@ -456,7 +469,8 @@ struct Project {
     }
 
     private func buildInputs(
-        _ target: PBXObject, settings: [String: String], productOwners: [String: String], resolved: [String: URL]
+        _ target: PBXObject, settings: [String: String], productOwners: [String: String], resolved: [String: URL],
+        allowScripts: Bool
     ) throws
         -> BuildInputs
     {
@@ -472,6 +486,20 @@ struct Project {
             // Synchronized groups can reference a phase even if its files array is empty.
             phaseKinds[phaseID] = phase.isa
             if phase.isEmptyCopyPhase { continue }
+            if phase.isa == "PBXShellScriptBuildPhase" {
+                if try phase.string("runOnlyForDeploymentPostprocessing") == "1" { continue }
+                let script = try ScriptPhase(
+                    phase,
+                    post: phaseKinds.values.contains("PBXSourcesBuildPhase")
+                        || phaseKinds.values.contains("PBXResourcesBuildPhase"))
+                guard allowScripts else {
+                    throw ProjectError.unsupported(
+                        "PBXShellScriptBuildPhase (\(script.name)) in \(target.name). Use --allow-scripts only for trusted builds."
+                    )
+                }
+                result.scripts.append(script)
+                continue
+            }
             if phase.isa == "PBXCopyFilesBuildPhase" {
                 let files = try phase.ids("files").filter {
                     try object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
@@ -844,6 +872,11 @@ struct Project {
             return try inputURL(path, relativeTo: directory, settings: settings)
         case "SOURCE_ROOT", "SRCROOT", "PROJECT_DIR":
             return try inputURL(path, relativeTo: root, settings: settings)
+        case "DERIVED_FILE_DIR", "DERIVED_FILES_DIR", "DERIVED_SOURCES_DIR", "TARGET_TEMP_DIR":
+            guard let base = settings[tree], base.hasPrefix("/") else {
+                throw ProjectError.unsupported("Unresolved generated source tree \(tree)")
+            }
+            return try inputURL(path, relativeTo: URL(fileURLWithPath: base, isDirectory: true), settings: settings)
         case "<absolute>":
             let url = try inputURL(path, relativeTo: root, settings: settings)
             guard BuildSettings.substitute(path, values: settings).hasPrefix("/") else {
@@ -943,6 +976,7 @@ private struct BuildInputs {
     var linkedFrameworks: [URL] = []
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
+    var scripts: [ScriptPhase] = []
     var linkedTargets: [String] = []
     var linkedProducts: [String] = []
 }

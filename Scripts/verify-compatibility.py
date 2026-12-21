@@ -6,10 +6,22 @@ from pathlib import Path
 import plistlib
 import subprocess
 
-PROJECT = '''import ProjectDescription
+PROJECT = r'''import ProjectDescription
 let project = Project(name: "Suite", targets: [
     .target(name: "Messages", destinations: .iOS, product: .app, bundleId: "org.example.Messages",
             deploymentTargets: .iOS("17.0"), sources: ["Host.swift"],
+            scripts: [
+                .pre(script: #"swiftlint lint --quiet --no-cache "$SRCROOT/Host.swift""#, name: "SwiftLint"),
+                .pre(script: #"cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0""#, name: "Generate",
+                     inputPaths: ["Banner.txt"], outputPaths: ["$(DERIVED_FILE_DIR)/Banner.txt"]),
+                .post(script: #"""
+                    set -e
+                    test -f "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+                    cp "$DERIVED_FILE_DIR/Banner.txt" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/"
+                    test ! -e "$SRCROOT/Fail"
+                    """#, name: "Install Banner"),
+                .post(script: "exit 99", name: "Install only", runForInstallBuildsOnly: true)
+            ],
             dependencies: [.target(name: "Glance"), .target(name: "Watch"), .target(name: "StaticKit")]),
     .target(name: "Glance", destinations: .iOS, product: .appExtension, bundleId: "org.example.Messages.glance",
             deploymentTargets: .iOS("17.0"),
@@ -29,6 +41,7 @@ let project = Project(name: "Suite", targets: [
 SOURCES = {
     "Tuist.swift": "import ProjectDescription\nlet tuist = Tuist()\n",
     "Project.swift": PROJECT,
+    "Banner.txt": "First banner",
     "Host.swift": """import UIKit
 import StaticKit
 
@@ -95,11 +108,27 @@ def main():
     run(root, "generate", args.tuist, "generate", "--no-open")
     command = [args.xbb.resolve(), "build", "--workspace", "Suite.xcworkspace", "--sdk", "iphonesimulator",
                "--target", "Messages", "--build-dir", "products", "--no-profile"]
+    refused = run(root, "untrusted", *command, fails=True)
+    if "--allow-scripts" not in refused or "[script]" in refused:
+        raise RuntimeError("Expected script opt-in during preflight")
+    command += ["--allow-scripts"]
     run(root, "clean", *command)
     verify(root)
     log = run(root, "noop", *command)
-    if log.count("[reuse code]") != 4 or log.count("[up to date]") != 3:
+    if (log.count("[reuse code]") != 4 or log.count("[up to date]") != 2
+            or "[script] Messages SwiftLint" not in log or "[reuse script] Messages Generate" not in log):
         raise RuntimeError(f"Unexpected rebuild, see {root / 'noop.log'}")
+    banner = root / "products/Messages.app/Banner.txt"
+    (root / "Banner.txt").write_text("Updated banner")
+    (root / "Fail").touch()
+    failure = run(root, "failure", *command, fails=True)
+    if "Install Banner" not in failure or banner.read_text() != "First banner":
+        raise RuntimeError("Failed post-processing replaced the last signed app")
+    verify(root)
+    (root / "Fail").unlink()
+    run(root, "recover", *command)
+    if banner.read_text() != "Updated banner":
+        raise RuntimeError("Stale resource after script input edit")
     for source, marker in [("Watch", "watch-companion"), ("Glance", "notification-extension"),
                            ("StaticKit", "archive-message")]:
         path = root / (source + ".swift")
@@ -110,7 +139,7 @@ def main():
         path.write_text(original)
         run(root, "restore-" + source, *command)
         verify(root)
-    print(f"Verified iOS, extension, watchOS, static archive, signatures and edit/restore builds in {root}")
+    print(f"Verified iOS, extension, watchOS, archive, scripts, signatures and edit/restore builds in {root}")
 
 
 if __name__ == "__main__":

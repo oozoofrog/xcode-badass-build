@@ -13,7 +13,9 @@ extension Compiler {
         let stamp = try fingerprint(inputs)
         let key = try digest([tools.identity, digest(settings), stamp])
         let receipt = work.appendingPathComponent("product.json")
-        if !target.resources.contains(where: Metal.isSource), Record.read(receipt)?.matches(key, [output]) == true {
+        if !hasPostScripts, !target.resources.contains(where: Metal.isSource),
+            Record.read(receipt)?.matches(key, [output]) == true
+        {
             print("[up to date] \(product)")
             return
         }
@@ -22,7 +24,7 @@ extension Compiler {
         try resetDirectory(stage)
         defer { try? FileManager.default.removeItem(at: stage) }
         try builder.prepareResources()
-        try builder.finish(executable: nil)
+        try builder.finish(executable: nil) { try runScripts(product: template) }
         guard try fingerprint(inputs) == stamp else {
             throw BuildError("Resources changed while building \(product)")
         }

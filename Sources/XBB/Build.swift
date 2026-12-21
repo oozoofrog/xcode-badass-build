@@ -108,7 +108,7 @@ private struct BuildGraph {
                             throw BuildError("Static library resources require a bundle target")
                         }
                         let task = try compiler(target)
-                        group.addTask { (target.name, try task.compile(generated: [])) }
+                        group.addTask { (target.name, try task.buildArchive()) }
                         running += 1
                     }
                     guard let (name, output) = try await group.next() else {
@@ -174,6 +174,7 @@ extension Compiler {
     }
 
     func assemble(product: String, output: URL, state: URL) async throws {
+        try runScripts()
         if target.isResourceBundle {
             try assembleResourceBundle(output: output, state: state)
             return
@@ -189,7 +190,7 @@ extension Compiler {
             digest(target.embeddedFrameworks.map(\.removeHeaders)),
         ])
         let receipt = work.appendingPathComponent("product.json")
-        if Record.read(receipt)?.matches(package, [output]) == true {
+        if !hasPostScripts, Record.read(receipt)?.matches(package, [output]) == true {
             print("[up to date] \(product)")
             return
         }
@@ -227,6 +228,7 @@ extension Compiler {
             if settings["XBB_INTENTS"] == "YES" {
                 try prepareIntents(in: staged, built: built, children: target.embeddedProducts)
             }
+            try runScripts(product: staged)
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(staged, as: output, owner: owner)
