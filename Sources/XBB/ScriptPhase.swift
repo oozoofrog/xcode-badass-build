@@ -48,7 +48,9 @@ struct ScriptPhase: Sendable {
     }
 
     /// File lists are plain lines, including spaces. Preserve the list variables seen by the script.
-    func paths(environment env: inout [String: String], directory: URL) throws -> (inputs: [URL], outputs: [URL]) {
+    func paths(environment env: inout [String: String], directory: URL, expandLists: Bool = true) throws -> (
+        inputs: [URL], outputs: [URL]
+    ) {
         func url(_ text: String, _ env: [String: String]) throws -> URL {
             let path = BuildSettings.substitute(text, values: env)
             guard !path.isEmpty, !path.contains("$("), !path.contains("${") else {
@@ -65,7 +67,8 @@ struct ScriptPhase: Sendable {
             }
         }
         func expand(_ lists: [URL], _ env: [String: String]) throws -> [URL] {
-            try lists.flatMap { file in
+            guard expandLists else { return [] }
+            return try lists.flatMap { file in
                 try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline).compactMap { line in
                     let entry = line.trimmingCharacters(in: .whitespaces)
                     return entry.isEmpty || entry.hasPrefix("#") ? nil : try url(entry, env)
@@ -103,38 +106,52 @@ extension Compiler {
         return artifact
     }
 
+    private func scriptEnvironment(product: URL?) -> [String: String] {
+        var env = settings
+        if let product {
+            for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
+                env[key] = product.deletingLastPathComponent().path
+            }
+        }
+        let full = product?.lastPathComponent ?? settings["FULL_PRODUCT_NAME"] ?? wrapper
+        let contents = full + (tools.sdk == .macosx && target.isApp ? "/Contents" : "")
+        env["ACTION"] = "build"
+        env["ARCHS"] = String(triple.prefix(while: { $0 != "-" }))
+        env["CURRENT_ARCH"] = env["ARCHS"]
+        env["TOOLCHAIN_DIR"] = tools.bin.deletingLastPathComponent().deletingLastPathComponent().path
+        env["DEVELOPER_DIR"] = (0..<4).reduce(tools.bin) { u, _ in u.deletingLastPathComponent() }.path
+        env["FULL_PRODUCT_NAME"] = full
+        env["WRAPPER_NAME"] = full
+        env["CONTENTS_FOLDER_PATH"] = contents
+        env["UNLOCALIZED_RESOURCES_FOLDER_PATH"] = contents + (tools.sdk == .macosx ? "/Resources" : "")
+        env["FRAMEWORKS_FOLDER_PATH"] = contents + "/Frameworks"
+        env["PLUGINS_FOLDER_PATH"] = contents + "/PlugIns"
+        env["INFOPLIST_PATH"] = contents + "/Info.plist"
+        env["EXECUTABLE_PATH"] =
+            target.isApp
+            ? contents + (tools.sdk == .macosx ? "/MacOS/" : "/") + (settings["EXECUTABLE_NAME"] ?? self.product)
+            : full
+        return env
+    }
+
+    /// Validate declarations without reading file lists that a prior phase may create.
+    func validateScriptPaths() throws {
+        let settings = scriptEnvironment(product: nil)
+        for phase in target.scripts {
+            var env = settings
+            _ = try phase.paths(environment: &env, directory: runner.directory, expandLists: false)
+        }
+    }
+
     func runScripts(product: URL? = nil) throws {
         for phase in target.scripts where phase.post == (product != nil) {
             guard options.command == .build || options.command == .tune, options.allowScripts,
                 let temp = settings["TARGET_TEMP_DIR"], let derived = settings["DERIVED_FILE_DIR"]
             else { throw BuildError("Use --allow-scripts only for trusted builds") }
-            var env = settings
+            var env = scriptEnvironment(product: product)
             let dir = URL(fileURLWithPath: temp)
             try mkdir(URL(fileURLWithPath: derived))
-            if let product {
-                for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
-                    env[key] = product.deletingLastPathComponent().path
-                }
-            }
             if let path = env["TARGET_BUILD_DIR"] { try mkdir(URL(fileURLWithPath: path)) }
-            let full = product?.lastPathComponent ?? settings["FULL_PRODUCT_NAME"] ?? wrapper
-            let contents = full + (tools.sdk == .macosx && target.isApp ? "/Contents" : "")
-            env["ACTION"] = "build"
-            env["ARCHS"] = String(triple.prefix(while: { $0 != "-" }))
-            env["CURRENT_ARCH"] = env["ARCHS"]
-            env["TOOLCHAIN_DIR"] = tools.bin.deletingLastPathComponent().deletingLastPathComponent().path
-            env["DEVELOPER_DIR"] = (0..<4).reduce(tools.bin) { u, _ in u.deletingLastPathComponent() }.path
-            env["FULL_PRODUCT_NAME"] = full
-            env["WRAPPER_NAME"] = full
-            env["CONTENTS_FOLDER_PATH"] = contents
-            env["UNLOCALIZED_RESOURCES_FOLDER_PATH"] = contents + (tools.sdk == .macosx ? "/Resources" : "")
-            env["FRAMEWORKS_FOLDER_PATH"] = contents + "/Frameworks"
-            env["PLUGINS_FOLDER_PATH"] = contents + "/PlugIns"
-            env["INFOPLIST_PATH"] = contents + "/Info.plist"
-            env["EXECUTABLE_PATH"] =
-                target.isApp
-                ? contents + (tools.sdk == .macosx ? "/MacOS/" : "/") + (settings["EXECUTABLE_NAME"] ?? self.product)
-                : full
             let files = try phase.paths(environment: &env, directory: runner.directory)
             let key = try digest(phase.id)
             let script = dir.appending(path: key + ".sh")

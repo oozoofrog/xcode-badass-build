@@ -139,7 +139,7 @@ extension WorkspaceGraph {
     /// produce distinct modules for a phone app, its watch companion and a host tool.
     func plan(
         root: Int, options: Options, tools: Toolchain, directory: URL, state: URL,
-        observe: ((Int, SDK, Job?, Error?) -> Void)? = nil
+        observe: ((Int, SDK, Job?, Error?, PlanContext.Stage?) -> Void)? = nil
     ) throws -> [Job] {
         let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
         var jobs = [Job]()
@@ -163,19 +163,20 @@ extension WorkspaceGraph {
                 throw ProjectError.invalid("Dependency cycle at \(target.name)")
             }
             defer { active.remove(destination) }
+            let context = observe == nil ? nil : PlanContext()
             do {
-                let job = try prepare(id, sdk: sdk, project: project, target: target)
+                let job = try prepare(id, sdk: sdk, project: project, target: target, context: context)
                 if let job { planned[destination] = job.id } else { rejected.insert(destination) }
-                observe?(id, sdk, job, nil)
+                observe?(id, sdk, job, nil, nil)
                 return job
             } catch {
                 guard let observe else { throw error }
                 rejected.insert(destination)
-                observe(id, sdk, nil, error)
+                observe(id, sdk, nil, error, context?.stage)
                 return nil
             }
         }
-        func prepare(_ id: Int, sdk: SDK, project: Project, target: PBXObject) throws -> Job? {
+        func prepare(_ id: Int, sdk: SDK, project: Project, target: PBXObject, context: PlanContext?) throws -> Job? {
             guard target.isBundle || target.isHostTool || (id != root && target.isStaticLibrary) else {
                 throw ProjectError.unsupported("Workspace product \(target.productType) in \(target.name)")
             }
@@ -184,9 +185,12 @@ extension WorkspaceGraph {
             }
             var runner = Runner(
                 directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
+            context?.stage = .sdk
             if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: tools.bin, runner: runner) }
             guard let platform = platforms[sdk] else { throw BuildError("Missing SDK") }
-            let row = try inspect(id, configuration: options.configuration, sdk: sdk.rawValue, planning: true)
+            context?.stage = .dependencies
+            let row = try inspect(
+                id, configuration: options.configuration, sdk: sdk.rawValue, planning: true, context: context)
             var resolved = [String: URL]()
             var dependencies = Set<Int>()
             var archives = Set<Int>()
@@ -255,18 +259,22 @@ extension WorkspaceGraph {
                 }
             }
             if let missing { throw missing }
+            context?.stage = .settings
+            if let error = context?.settingsError { throw error }
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
                 sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspaceProducts: resolved,
-                scriptRoot: options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil)
+                scriptRoot: options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil,
+                context: context)
+            context?.stage = .product
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
                 item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty
             else { throw ProjectError.unsupported("Expected workspace code or resources in \(target.name)") }
             if target.isStaticLibrary, !item.resources.isEmpty {
                 throw BuildError("Static library resources require a bundle target")
             }
-            if blocked { return nil }
             var settings = item.settings
+            context?.stage = .settings
             if target.isHostTool {
                 if (Int((settings["MACOSX_DEPLOYMENT_TARGET"] ?? "").split(separator: ".").first ?? "") ?? 0) < 14 {
                     settings["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
@@ -293,7 +301,14 @@ extension WorkspaceGraph {
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
+            if let context, !item.scripts.isEmpty {
+                context.stage = .script
+                try compiler.validateScriptPaths()
+            }
+            context?.stage = .compiler
             _ = try compiler.otherSwiftFlags()
+            if blocked { return nil }
+            context?.stage = .embed
             if target.isApplication {
                 let embeds = Set(item.embeddedFrameworks.map(\.source))
                 imports.formUnion(compiler.binaryImports.filter(\.dynamic).map(\.library))
@@ -302,6 +317,7 @@ extension WorkspaceGraph {
                         || imports.isEmpty
                 else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
             }
+            context?.stage = .output
             _ = try component(compiler.product)
             let wrapper =
                 target.isHostTool

@@ -1,5 +1,29 @@
 import Foundation
 
+/// Track where the planner stopped without copying a project-controlled
+/// identifier, path or error message into the shareable report.
+final class PlanContext {
+    enum Stage: String, Codable {
+        case product, sdk, dependencies, settings, sources, headers, resources, links, copy, script
+        case phase, fileSettings, synchronizedGroups, intents, packages, compiler, embed, output
+
+        init(phase: String) {
+            switch phase {
+            case "PBXSourcesBuildPhase": self = .sources
+            case "PBXHeadersBuildPhase": self = .headers
+            case "PBXResourcesBuildPhase": self = .resources
+            case "PBXFrameworksBuildPhase": self = .links
+            case "PBXCopyFilesBuildPhase": self = .copy
+            case "PBXShellScriptBuildPhase": self = .script
+            default: self = .phase
+            }
+        }
+    }
+    var stage = Stage.product
+    // An invalid macro setting must not hide independent PBX edges.
+    var settingsError: Error?
+}
+
 /// Each row is an inventory node paired with its actual build SDK. No
 /// compiler, package manifest, user script or build product is needed.
 struct WorkspacePreflight: Codable {
@@ -21,6 +45,7 @@ struct WorkspacePreflight: Codable {
         let id: Int
         let sdk: SDK
         let status: Status
+        let stage: PlanContext.Stage?
         let scripts: Int
         let name: String?
         let detail: String?
@@ -36,7 +61,8 @@ struct WorkspacePreflight: Codable {
         var lines = ["Preflight planned \(planned)/\(checks.count) target and SDK pairs. No products were built."]
         if scripts > 0 { lines.append("\(scripts) planned targets require trusted scripts during the build.") }
         for check in checks where check.status != .planned {
-            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  \(check.status.rawValue)")
+            let stage = check.stage.map { "  " + $0.rawValue } ?? ""
+            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  \(check.status.rawValue)\(stage)")
         }
         return lines.joined(separator: "\n")
     }
@@ -59,13 +85,13 @@ extension WorkspaceGraph {
         _ = try plan(
             root: root, options: options, tools: tools, directory: options.output,
             state: options.output.appending(path: ".xbb-state")
-        ) { id, sdk, job, error in
+        ) { id, sdk, job, error, stage in
             let key = nodes[id]
             let local = options.summaryOnly ? nil : try? projects[key.project].object(key.id).name
             let status = error.map(WorkspacePreflight.Status.init) ?? (job == nil ? .blocked : .planned)
             checks.append(
                 .init(
-                    id: id, sdk: sdk, status: status, scripts: job?.compiler.target.scripts.count ?? 0,
+                    id: id, sdk: sdk, status: status, stage: stage, scripts: job?.compiler.target.scripts.count ?? 0,
                     name: local, detail: options.summaryOnly ? nil : error.map { String(describing: $0) }))
         }
         return WorkspacePreflight(format: .v1, checks: checks)

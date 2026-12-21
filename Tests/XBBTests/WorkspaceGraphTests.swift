@@ -36,6 +36,7 @@ final class WorkspaceGraphTests: XCTestCase {
         let check = try graph.preflight(options)
         XCTAssertFalse(check.ready)
         XCTAssertEqual(check.checks.map(\.status), [.unsupported, .configuration, .planned, .blocked])
+        XCTAssertEqual(check.checks.map(\.stage), [.phase, .settings, nil, nil])
         XCTAssertEqual(check.checks.map(\.scripts), [0, 0, 1, 0])
         let report = try JSONEncoder().encode(check)
         for word in ["Client", "One.framework", "Two", "PBXUnsupported", root.path] {
@@ -43,6 +44,42 @@ final class WorkspaceGraphTests: XCTestCase {
         }
         XCTAssertTrue(try JSONDecoder().decode(WorkspacePreflight.self, from: report).review.contains("planned 1/4"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: options.output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "unexpected").path))
+    }
+
+    func testPreflightFollowsDeclaredEdgesEvenWhenTheParentCannotResolveMacroSettings() throws {
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "resources",
+            objects: """
+                resources = { isa = PBXResourcesBuildPhase; files = (entry); };
+                entry = { isa = PBXBuildFile; fileRef = ref; };
+                ref = { isa = PBXFileReference; path = Data.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+                """
+        ).replacingOccurrences(of: "name = Debug;", with: "name = Release;")
+        let bundle = project(
+            "Data", "Data.bundle", type: "bundle", phases: "script",
+            objects: """
+                script = { isa = PBXShellScriptBuildPhase; name = PrivateScript;
+                    inputPaths = ("$(UNDECLARED_PRIVATE_SETTING)/secret");
+                    outputPaths = ("$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)");
+                    shellScript = "touch unexpected"; };
+                """)
+        let tool = project("Host", "Host", type: "tool.host-build")
+        let graph = try workspace(["Client": app, "Data": bundle, "Macro": tool])
+        let root = graph.projects[0].root
+        let args = [
+            "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path,
+            "--preflight", "--target", "Client",
+        ]
+        let local = try graph.preflight(Options(args))
+        XCTAssertEqual(local.checks.map(\.stage), [.script, .settings])
+        XCTAssertTrue(local.checks.first?.detail?.contains("UNDECLARED_PRIVATE_SETTING") == true)
+        let shared = try graph.preflight(Options(args + ["--summary-only"]))
+        let text = String(decoding: try JSONEncoder().encode(shared), as: UTF8.self)
+        XCTAssertTrue(shared.review.contains("error  script"))
+        for word in ["PrivateScript", "PRIVATE_SETTING", "secret", root.path] {
+            XCTAssertFalse(text.contains(word))
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "unexpected").path))
     }
 

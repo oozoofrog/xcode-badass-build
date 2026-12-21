@@ -198,7 +198,7 @@ struct Project {
         sdkRoot: String?,
         sdkVersion: String?,
         workspaceProducts: [String: URL]? = nil,
-        scriptRoot: URL? = nil
+        scriptRoot: URL? = nil, context: PlanContext? = nil
     ) throws -> [BuildTarget] {
         let applications = targets.filter { $0.isApplication }
         let candidates = name.map { wanted in targets.filter { $0.name == wanted } } ?? applications
@@ -265,7 +265,8 @@ struct Project {
             }
             let inputs = try buildInputs(
                 current, settings: settings, productOwners: productOwners,
-                resolved: resolved, allowScripts: scriptRoot != nil)
+                resolved: resolved, allowScripts: scriptRoot != nil, context: context)
+            context?.stage = .dependencies
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
             for id in try current.ids("dependencies") {
@@ -278,8 +279,10 @@ struct Project {
                 }
             }
             let dependencies = unique(explicit + inputs.linkedTargets, by: { $0 })
+            context?.stage = .packages
             let packages = try unique(
                 unique(products, by: { $0 }).map { try localProduct($0, settings: settings) }, by: { $0 })
+            context?.stage = .product
             if current.isResourceBundle {
                 guard inputs.sources.isEmpty, dependencies.isEmpty, packages.isEmpty, inputs.frameworks.isEmpty,
                     inputs.sdkLibraries.isEmpty, inputs.linkedFrameworks.isEmpty, inputs.binaryLinks.isEmpty,
@@ -487,7 +490,7 @@ struct Project {
 
     private func buildInputs(
         _ target: PBXObject, settings: [String: String], productOwners: [String: String], resolved: [String: URL],
-        allowScripts: Bool
+        allowScripts: Bool, context: PlanContext?
     ) throws
         -> BuildInputs
     {
@@ -499,6 +502,7 @@ struct Project {
             && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
         for phaseID in try target.ids("buildPhases") {
             let phase = try object(phaseID)
+            context?.stage = PlanContext.Stage(phase: phase.isa)
             try phase.rejectPlatformFilters()
             // Synchronized groups can reference a phase even if its files array is empty.
             phaseKinds[phaseID] = phase.isa
@@ -623,6 +627,7 @@ struct Project {
                     result.headers.append(try Header(input, attributes: perFileSettings.ids("ATTRIBUTES")))
                     continue
                 }
+                context?.stage = .fileSettings
                 if phase.isa == "PBXSourcesBuildPhase", let input, input.pathExtension != "swift",
                     Self.sourceExtensions.contains(input.pathExtension), attributes.count == 1,
                     let raw = try perFileSettings.string("COMPILER_FLAGS")
@@ -637,6 +642,7 @@ struct Project {
                         throw ProjectError.unsupported("Per-file build settings on \(buildFileID) in \(target.name)")
                     }
                 }
+                context?.stage = PlanContext.Stage(phase: phase.isa)
                 if let product = try buildFile.string("productRef") {
                     guard phase.isa == "PBXFrameworksBuildPhase", !buildFile.hasContent("fileRef") else {
                         throw ProjectError.unsupported("Swift package build product in \(phase.isa) of \(target.name)")
@@ -705,6 +711,7 @@ struct Project {
             }
         }
 
+        context?.stage = .synchronizedGroups
         let owned = try target.ids("fileSystemSynchronizedGroups")
         let shared = try navigatorItems(ofKind: "PBXFileSystemSynchronizedRootGroup")
             .filter { !owned.contains($0.id) && $0.hasContent("exceptions") }
@@ -719,10 +726,12 @@ struct Project {
             result.headers.append(contentsOf: inferred.headers)
             result.clangFlags.merge(inferred.clangFlags) { _, new in new }
         }
+        context?.stage = .sources
         if target.isAppExtension, !result.sources.contains(where: { $0.pathExtension == "swift" }) {
             throw ProjectError.unsupported("App extension \(target.name) requires Swift sources")
         }
         if result.sources.contains(where: { $0.pathExtension == "intentdefinition" }) {
+            context?.stage = .intents
             let language = settings["INTENTS_CODEGEN_LANGUAGE"] ?? "Automatic"
             guard ["Automatic", "Swift"].contains(language),
                 result.sources.contains(where: { $0.pathExtension == "swift" })

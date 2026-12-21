@@ -123,7 +123,9 @@ struct WorkspaceGraph {
         return product ? productIDs[key] : targetIDs[key]
     }
 
-    func inspect(_ index: Int, configuration: String, sdk: String, planning: Bool = false) throws -> Row {
+    func inspect(
+        _ index: Int, configuration: String, sdk: String, planning: Bool = false, context: PlanContext? = nil
+    ) throws -> Row {
         let key = nodes[index]
         let graph = projects[key.project]
         let target = try graph.object(key.id)
@@ -257,7 +259,11 @@ struct WorkspaceGraph {
                 row.count(setting)
             }
         } catch {
-            if planning { throw error }
+            if planning {
+                guard let context else { throw error }
+                context.settingsError = error
+                return row
+            }
             row.count("settingsError")
             row.diagnostics.append(String(describing: error))
         }
