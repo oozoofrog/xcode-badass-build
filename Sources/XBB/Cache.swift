@@ -57,6 +57,7 @@ struct Record: Codable {
     var generated: [URL] = []
     var sourceKeys: [String] = []
     var linkKey: String?
+    var trainingKey: String?
     var embeds: [String: EmbedReceipt]?
     var framework: FrameworkSignature?
 

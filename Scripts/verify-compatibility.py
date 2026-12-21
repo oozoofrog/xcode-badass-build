@@ -136,6 +136,37 @@ def verify(root, edited=""):
     subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
 
 
+def check_intents(root, command):
+    host = root / "Host.swift"
+    original = host.read_text()
+    definition = """
+import AppIntents
+
+struct Inbox: AppIntent {
+    static var title: LocalizedStringResource = "Visit Inbox"
+    func perform() async throws -> some IntentResult {
+        print("first")
+        return .result()
+    }
+}
+"""
+    actions = root / "products/Messages.app/Metadata.appintents/extract.actionsdata"
+    for step, body, title in [("new", "first", "Visit Inbox"), ("body", "second", "Visit Inbox"),
+                              ("title", "second", "Visit Outbox")]:
+        host.write_text(original + definition.replace("first", body).replace("Visit Inbox", title))
+        log = run(root, "intent-" + step, *command, "--verbose")
+        if title.encode() not in actions.read_bytes() or "/appintentsmetadataprocessor " not in log:
+            raise RuntimeError("Expected fresh App Intents metadata for " + step)
+        if ("/appintentsnltrainingprocessor " in log) != (step != "body"):
+            raise RuntimeError("Unexpected App Intents training decision for " + step)
+        verify(root)
+    host.write_text(original)
+    run(root, "intent-restore", *command)
+    if actions.exists():
+        raise RuntimeError("Restoring sources left stale intent metadata")
+    verify(root)
+
+
 def tune(root, tool):
     state = root.parent / "state"
     common = ["--workspace", "Suite.xcworkspace", "--target", "Messages", "--state-dir", state]
@@ -252,7 +283,8 @@ def main():
         path.write_text(original)
         run(root, "restore-" + source, *command)
         verify(root)
-    print(f"Verified iOS, watchOS, extension, archive, scripts, C/ObjC, Swift imports and edits in {root}")
+    check_intents(root, command)
+    print(f"Verified iOS, watchOS, extension, archive, scripts, C/ObjC, Swift imports and App Intents in {root}")
 
 
 if __name__ == "__main__":
