@@ -111,7 +111,7 @@
   "swift": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)",
   "swiftlint": "0.65.1",
   "runs": 6,
-  "xbb_sha256": "9f79ac3bccee5f438de6f1ae43a973d10bb40a24e339019487fe9c5334e7ee41",
+  "xbb_sha256": "26a4afa5b191e33ee5b70ab07b64755d05b8e634af32addc3cc0001a226239a6",
   "rounds": [
     {
       "warmup": true,
@@ -122,8 +122,8 @@
       "samples": {
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797858484.174798,
-            "seconds": 33.1932,
+            "started_at_unix": 1797860132.496789,
+            "seconds": 28.9881,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -131,8 +131,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858517.630448,
-            "seconds": 10.5413,
+            "started_at_unix": 1797860161.7223911,
+            "seconds": 8.683,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -140,8 +140,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858528.39493,
-            "seconds": 7.3345,
+            "started_at_unix": 1797860170.596263,
+            "seconds": 6.5744,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -149,8 +149,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858535.933753,
-            "seconds": 8.6386,
+            "started_at_unix": 1797860177.362039,
+            "seconds": 7.4629,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -158,8 +158,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858544.7947688,
-            "seconds": 8.7268,
+            "started_at_unix": 1797860185.0096672,
+            "seconds": 7.462,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -167,8 +167,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858553.736462,
-            "seconds": 7.809,
+            "started_at_unix": 1797860192.656076,
+            "seconds": 7.2778,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -176,8 +176,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858561.7695749,
-            "seconds": 7.5167,
+            "started_at_unix": 1797860200.1209579,
+            "seconds": 7.1554,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -187,8 +187,8 @@
         },
         "xbb": {
           "clean": {
-            "started_at_unix": 1797858569.479058,
-            "seconds": 8.991,
+            "started_at_unix": 1797860207.4639869,
+            "seconds": 8.6553,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -196,8 +196,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858578.93226,
-            "seconds": 0.6641,
+            "started_at_unix": 1797860216.5328152,
+            "seconds": 0.6309,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -205,8 +205,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858579.7853749,
-            "seconds": 0.7028,
+            "started_at_unix": 1797860217.3447502,
+            "seconds": 0.6302,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -214,8 +214,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858580.711209,
-            "seconds": 2.1336,
+            "started_at_unix": 1797860218.1550121,
+            "seconds": 2.0053,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -223,8 +223,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858583.039451,
-            "seconds": 2.0188,
+            "started_at_unix": 1797860220.349944,
+            "seconds": 1.9985,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -232,8 +232,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858585.252339,
-            "seconds": 1.665,
+            "started_at_unix": 1797860222.532416,
+            "seconds": 1.6506,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -241,8 +241,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858587.1265001,
-            "seconds": 1.7242,
+            "started_at_unix": 1797860224.3693702,
+            "seconds": 1.6534,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -261,8 +261,8 @@
       "samples": {
         "xbb": {
           "clean": {
-            "started_at_unix": 1797858619.3010292,
-            "seconds": 8.8204,
+            "started_at_unix": 1797860256.065098,
+            "seconds": 8.8397,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -270,8 +270,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858628.549163,
-            "seconds": 0.7016,
+            "started_at_unix": 1797860265.319551,
+            "seconds": 0.6562,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -279,8 +279,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858629.449729,
-            "seconds": 0.6718,
+            "started_at_unix": 1797860266.157975,
+            "seconds": 0.6201,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -288,8 +288,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858630.325289,
-            "seconds": 2.0829,
+            "started_at_unix": 1797860266.974507,
+            "seconds": 1.9968,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -297,8 +297,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858632.598588,
-            "seconds": 2.1007,
+            "started_at_unix": 1797860269.1563241,
+            "seconds": 2.0086,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -306,8 +306,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858634.897426,
-            "seconds": 1.7817,
+            "started_at_unix": 1797860271.351305,
+            "seconds": 1.6976,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -315,8 +315,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858636.888949,
-            "seconds": 1.8318,
+            "started_at_unix": 1797860273.239292,
+            "seconds": 1.6865,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -326,8 +326,8 @@
         },
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797858638.907215,
-            "seconds": 30.1222,
+            "started_at_unix": 1797860275.119392,
+            "seconds": 28.5427,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -335,8 +335,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858669.276118,
-            "seconds": 10.2866,
+            "started_at_unix": 1797860303.891552,
+            "seconds": 8.5297,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -344,8 +344,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858679.7946932,
-            "seconds": 7.7909,
+            "started_at_unix": 1797860312.6097238,
+            "seconds": 6.6411,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -353,8 +353,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858687.800949,
-            "seconds": 8.5663,
+            "started_at_unix": 1797860319.441511,
+            "seconds": 7.4257,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -362,8 +362,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858696.562133,
-            "seconds": 8.4135,
+            "started_at_unix": 1797860327.057378,
+            "seconds": 7.4305,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -371,8 +371,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858705.192118,
-            "seconds": 8.3546,
+            "started_at_unix": 1797860334.6734521,
+            "seconds": 7.2562,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -380,8 +380,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858713.774976,
-            "seconds": 8.8559,
+            "started_at_unix": 1797860342.11712,
+            "seconds": 7.3994,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -400,8 +400,8 @@
       "samples": {
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797858722.832789,
-            "seconds": 30.9543,
+            "started_at_unix": 1797860349.7022238,
+            "seconds": 27.9293,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -409,8 +409,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858754.0541928,
-            "seconds": 9.8472,
+            "started_at_unix": 1797860377.8663979,
+            "seconds": 8.9462,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -418,8 +418,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858764.107187,
-            "seconds": 6.999,
+            "started_at_unix": 1797860387.0095801,
+            "seconds": 6.5413,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -427,8 +427,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858771.306232,
-            "seconds": 8.2037,
+            "started_at_unix": 1797860393.738652,
+            "seconds": 7.4669,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -436,8 +436,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858779.707673,
-            "seconds": 7.7234,
+            "started_at_unix": 1797860401.397181,
+            "seconds": 7.4137,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -445,8 +445,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858787.625917,
-            "seconds": 7.329,
+            "started_at_unix": 1797860409.009877,
+            "seconds": 7.22,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -454,8 +454,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858795.144937,
-            "seconds": 7.5653,
+            "started_at_unix": 1797860416.415979,
+            "seconds": 7.2338,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -465,8 +465,8 @@
         },
         "xbb": {
           "clean": {
-            "started_at_unix": 1797858802.90526,
-            "seconds": 8.7879,
+            "started_at_unix": 1797860423.836056,
+            "seconds": 8.2705,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -474,8 +474,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858812.1123168,
-            "seconds": 0.644,
+            "started_at_unix": 1797860432.539382,
+            "seconds": 0.656,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -483,8 +483,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858812.949503,
-            "seconds": 0.6432,
+            "started_at_unix": 1797860433.381717,
+            "seconds": 0.6332,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -492,8 +492,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858813.7807832,
-            "seconds": 2.0131,
+            "started_at_unix": 1797860434.2022731,
+            "seconds": 1.9728,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -501,8 +501,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858815.995873,
-            "seconds": 2.16,
+            "started_at_unix": 1797860436.3639731,
+            "seconds": 1.9958,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -510,8 +510,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858818.391548,
-            "seconds": 1.7171,
+            "started_at_unix": 1797860438.5497978,
+            "seconds": 1.6174,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -519,8 +519,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858820.305724,
-            "seconds": 1.7342,
+            "started_at_unix": 1797860440.3528252,
+            "seconds": 1.5897,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -539,8 +539,8 @@
       "samples": {
         "xbb": {
           "clean": {
-            "started_at_unix": 1797858822.227829,
-            "seconds": 8.9136,
+            "started_at_unix": 1797860442.127826,
+            "seconds": 8.2616,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -548,8 +548,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858831.570884,
-            "seconds": 0.6527,
+            "started_at_unix": 1797860450.8106098,
+            "seconds": 0.6337,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -557,8 +557,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858832.4065762,
-            "seconds": 0.6405,
+            "started_at_unix": 1797860451.629664,
+            "seconds": 0.6489,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -566,8 +566,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858833.232028,
-            "seconds": 1.9358,
+            "started_at_unix": 1797860452.460384,
+            "seconds": 2.0008,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -575,8 +575,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858835.3533518,
-            "seconds": 2.0928,
+            "started_at_unix": 1797860454.6440902,
+            "seconds": 2.0167,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -584,8 +584,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858837.648653,
-            "seconds": 1.6739,
+            "started_at_unix": 1797860456.8446589,
+            "seconds": 1.6417,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -593,8 +593,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858839.518657,
-            "seconds": 1.6745,
+            "started_at_unix": 1797860458.689153,
+            "seconds": 1.6657,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -604,8 +604,8 @@
         },
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797858841.3839529,
-            "seconds": 29.3324,
+            "started_at_unix": 1797860460.543894,
+            "seconds": 27.7211,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -613,8 +613,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858870.95588,
-            "seconds": 9.0303,
+            "started_at_unix": 1797860488.492028,
+            "seconds": 8.5046,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -622,8 +622,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858880.178208,
-            "seconds": 6.6536,
+            "started_at_unix": 1797860497.195179,
+            "seconds": 6.5478,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -631,8 +631,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858887.0209332,
-            "seconds": 7.7663,
+            "started_at_unix": 1797860503.9361951,
+            "seconds": 7.4138,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -640,8 +640,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858894.9803252,
-            "seconds": 7.9475,
+            "started_at_unix": 1797860511.5402398,
+            "seconds": 7.3749,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -649,8 +649,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858903.122147,
-            "seconds": 7.3071,
+            "started_at_unix": 1797860519.10314,
+            "seconds": 7.2173,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -658,8 +658,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858910.6218822,
-            "seconds": 7.3037,
+            "started_at_unix": 1797860526.5073211,
+            "seconds": 7.288,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -678,8 +678,8 @@
       "samples": {
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797858918.11669,
-            "seconds": 30.4657,
+            "started_at_unix": 1797860533.983171,
+            "seconds": 27.7319,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -687,8 +687,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797858948.817575,
-            "seconds": 9.0279,
+            "started_at_unix": 1797860561.9497442,
+            "seconds": 8.422,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -696,8 +696,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797858958.039875,
-            "seconds": 6.693,
+            "started_at_unix": 1797860570.561079,
+            "seconds": 6.5064,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -705,8 +705,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797858964.933708,
-            "seconds": 7.7121,
+            "started_at_unix": 1797860577.25529,
+            "seconds": 7.4241,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -714,8 +714,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797858972.846143,
-            "seconds": 7.4985,
+            "started_at_unix": 1797860584.870249,
+            "seconds": 7.366,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -723,8 +723,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797858980.536853,
-            "seconds": 7.4274,
+            "started_at_unix": 1797860592.421909,
+            "seconds": 7.182,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -732,8 +732,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797858988.157799,
-            "seconds": 7.521,
+            "started_at_unix": 1797860599.790176,
+            "seconds": 7.2601,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -743,8 +743,8 @@
         },
         "xbb": {
           "clean": {
-            "started_at_unix": 1797858995.8712242,
-            "seconds": 9.5105,
+            "started_at_unix": 1797860607.239677,
+            "seconds": 8.1935,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -752,8 +752,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797859005.8039181,
-            "seconds": 0.6568,
+            "started_at_unix": 1797860615.853238,
+            "seconds": 0.6495,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -761,8 +761,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797859006.646985,
-            "seconds": 0.6414,
+            "started_at_unix": 1797860616.6896472,
+            "seconds": 0.6302,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -770,8 +770,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797859007.475324,
-            "seconds": 2.0957,
+            "started_at_unix": 1797860617.504236,
+            "seconds": 1.9637,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -779,8 +779,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797859009.766262,
-            "seconds": 2.0731,
+            "started_at_unix": 1797860619.657411,
+            "seconds": 1.9688,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -788,8 +788,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797859012.029398,
-            "seconds": 1.7716,
+            "started_at_unix": 1797860621.8150752,
+            "seconds": 1.672,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -797,8 +797,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797859013.997804,
-            "seconds": 1.7265,
+            "started_at_unix": 1797860623.6765702,
+            "seconds": 1.5945,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -817,8 +817,8 @@
       "samples": {
         "xbb": {
           "clean": {
-            "started_at_unix": 1797859015.918498,
-            "seconds": 9.5328,
+            "started_at_unix": 1797860625.464479,
+            "seconds": 8.1991,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -826,8 +826,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797859025.865592,
-            "seconds": 0.6405,
+            "started_at_unix": 1797860634.071826,
+            "seconds": 0.6384,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -835,8 +835,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797859026.688711,
-            "seconds": 0.6872,
+            "started_at_unix": 1797860634.890053,
+            "seconds": 0.6296,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -844,8 +844,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797859027.558177,
-            "seconds": 1.9586,
+            "started_at_unix": 1797860635.703459,
+            "seconds": 1.9514,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -853,8 +853,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797859029.7159302,
-            "seconds": 2.0147,
+            "started_at_unix": 1797860637.84388,
+            "seconds": 1.975,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -862,8 +862,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797859031.927628,
-            "seconds": 1.6923,
+            "started_at_unix": 1797860640.004216,
+            "seconds": 1.6177,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -871,8 +871,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797859033.814442,
-            "seconds": 1.6793,
+            "started_at_unix": 1797860641.808383,
+            "seconds": 1.6434,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -882,8 +882,8 @@
         },
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797859035.689962,
-            "seconds": 31.3665,
+            "started_at_unix": 1797860643.645775,
+            "seconds": 28.0062,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -891,8 +891,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797859067.297184,
-            "seconds": 8.7855,
+            "started_at_unix": 1797860671.885609,
+            "seconds": 8.6132,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -900,8 +900,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797859076.273618,
-            "seconds": 6.7695,
+            "started_at_unix": 1797860680.686988,
+            "seconds": 6.5464,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -909,8 +909,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797859083.241715,
-            "seconds": 8.2873,
+            "started_at_unix": 1797860687.425052,
+            "seconds": 7.4568,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -918,8 +918,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797859091.7209852,
-            "seconds": 8.3353,
+            "started_at_unix": 1797860695.073993,
+            "seconds": 7.4541,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -927,8 +927,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797859100.2675,
-            "seconds": 8.2877,
+            "started_at_unix": 1797860702.716136,
+            "seconds": 7.2115,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -936,8 +936,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797859108.7580018,
-            "seconds": 7.8323,
+            "started_at_unix": 1797860710.115191,
+            "seconds": 7.2482,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -956,8 +956,8 @@
       "samples": {
         "xcodebuild": {
           "clean": {
-            "started_at_unix": 1797859116.7812538,
-            "seconds": 28.9379,
+            "started_at_unix": 1797860717.563621,
+            "seconds": 26.8941,
             "swift": 225,
             "clang": 59,
             "link": 281,
@@ -965,8 +965,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797859145.9479492,
-            "seconds": 8.7637,
+            "started_at_unix": 1797860744.6870441,
+            "seconds": 8.6008,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -974,8 +974,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797859154.904437,
-            "seconds": 6.8169,
+            "started_at_unix": 1797860753.4768362,
+            "seconds": 6.5952,
             "swift": 0,
             "clang": 0,
             "link": 0,
@@ -983,8 +983,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797859161.9144242,
-            "seconds": 7.6819,
+            "started_at_unix": 1797860760.265641,
+            "seconds": 7.4346,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -992,8 +992,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797859169.789375,
-            "seconds": 7.5059,
+            "started_at_unix": 1797860767.8861241,
+            "seconds": 7.3617,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -1001,8 +1001,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797859177.483813,
-            "seconds": 7.2375,
+            "started_at_unix": 1797860775.440414,
+            "seconds": 7.1899,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -1010,8 +1010,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797859184.912651,
-            "seconds": 7.3023,
+            "started_at_unix": 1797860782.818233,
+            "seconds": 7.2356,
             "swift": 1,
             "clang": 0,
             "link": 1,
@@ -1021,8 +1021,8 @@
         },
         "xbb": {
           "clean": {
-            "started_at_unix": 1797859192.3996449,
-            "seconds": 8.7712,
+            "started_at_unix": 1797860790.243544,
+            "seconds": 8.3715,
             "swift": 225,
             "clang": 59,
             "relink": 0,
@@ -1030,8 +1030,8 @@
             "scripts": 137
           },
           "first-noop": {
-            "started_at_unix": 1797859201.59713,
-            "seconds": 0.6636,
+            "started_at_unix": 1797860799.023077,
+            "seconds": 0.638,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -1039,8 +1039,8 @@
             "scripts": 0
           },
           "noop": {
-            "started_at_unix": 1797859202.452544,
-            "seconds": 0.6392,
+            "started_at_unix": 1797860799.84537,
+            "seconds": 0.6272,
             "swift": 0,
             "clang": 0,
             "relink": 0,
@@ -1048,8 +1048,8 @@
             "scripts": 0
           },
           "edit": {
-            "started_at_unix": 1797859203.277173,
-            "seconds": 2.0671,
+            "started_at_unix": 1797860800.653441,
+            "seconds": 1.9685,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -1057,8 +1057,8 @@
             "scripts": 0
           },
           "restore": {
-            "started_at_unix": 1797859205.53341,
-            "seconds": 1.9873,
+            "started_at_unix": 1797860802.8055959,
+            "seconds": 1.941,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -1066,8 +1066,8 @@
             "scripts": 0
           },
           "shared-edit": {
-            "started_at_unix": 1797859207.709446,
-            "seconds": 1.7549,
+            "started_at_unix": 1797860804.931169,
+            "seconds": 1.63,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -1075,8 +1075,8 @@
             "scripts": 0
           },
           "shared-restore": {
-            "started_at_unix": 1797859209.68272,
-            "seconds": 1.7068,
+            "started_at_unix": 1797860806.7449431,
+            "seconds": 1.5909,
             "swift": 1,
             "clang": 0,
             "relink": 0,
@@ -1089,22 +1089,22 @@
   ],
   "median_seconds": {
     "xcodebuild": {
-      "clean": 30.29395,
-      "first-noop": 9.0291,
-      "noop": 6.793200000000001,
-      "edit": 7.984999999999999,
-      "restore": 7.83545,
-      "shared-edit": 7.3782,
-      "shared-restore": 7.54315
+      "clean": 27.8306,
+      "first-noop": 8.565249999999999,
+      "noop": 6.5471,
+      "edit": 7.430149999999999,
+      "restore": 7.3943,
+      "shared-edit": 7.2143999999999995,
+      "shared-restore": 7.25415
     },
     "xbb": {
-      "clean": 8.867,
-      "first-noop": 0.6547499999999999,
-      "noop": 0.6423,
-      "edit": 2.0401,
-      "restore": 2.0829500000000003,
-      "shared-edit": 1.736,
-      "shared-restore": 1.71665
+      "clean": 8.26605,
+      "first-noop": 0.64395,
+      "noop": 0.6299,
+      "edit": 1.97065,
+      "restore": 1.9854,
+      "shared-edit": 1.63585,
+      "shared-restore": 1.61895
     }
   }
 }
