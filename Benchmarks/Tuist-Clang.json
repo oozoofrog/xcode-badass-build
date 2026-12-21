@@ -1,0 +1,562 @@
+{
+  "sources": 128,
+  "header_users": 8,
+  "runs": 6,
+  "chip": "Apple M4 Pro",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "xbb_sha256": "1450dbec4a684e33d86c73856b6505c3aee2d6bc0e1bb9964371e5302c8a0f53",
+  "rounds": [
+    {
+      "warmup": true,
+      "order": [
+        "xcodebuild",
+        "xbb-1",
+        "xbb"
+      ],
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853132.065111,
+            "seconds": 1.6248,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853133.8246012,
+            "seconds": 0.8613,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853134.7044091,
+            "seconds": 1.0881,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853135.810074,
+            "seconds": 1.1173,
+            "objects": 8
+          }
+        },
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853136.944545,
+            "seconds": 1.6785,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853138.7541718,
+            "seconds": 0.0868,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853138.8576372,
+            "seconds": 0.2331,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853139.107689,
+            "seconds": 0.2397,
+            "objects": 8
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853139.364222,
+            "seconds": 0.3669,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853139.8635771,
+            "seconds": 0.0523,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853139.9343271,
+            "seconds": 0.1226,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853140.075229,
+            "seconds": 0.1219,
+            "objects": 8
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb-1",
+        "xbb",
+        "xcodebuild"
+      ],
+      "samples": {
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853140.2141619,
+            "seconds": 1.736,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853141.96699,
+            "seconds": 0.0821,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853142.065963,
+            "seconds": 0.2315,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853142.314401,
+            "seconds": 0.2351,
+            "objects": 8
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853142.56641,
+            "seconds": 0.3439,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853142.9272032,
+            "seconds": 0.0482,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853142.993498,
+            "seconds": 0.1161,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853143.1271732,
+            "seconds": 0.1138,
+            "objects": 8
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853143.258831,
+            "seconds": 1.3264,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853144.6031969,
+            "seconds": 0.8518,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853145.473932,
+            "seconds": 1.1139,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853146.605577,
+            "seconds": 1.4017,
+            "objects": 8
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild",
+        "xbb-1"
+      ],
+      "samples": {
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853148.025343,
+            "seconds": 0.346,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853148.388196,
+            "seconds": 0.0578,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853148.473001,
+            "seconds": 0.1446,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853148.6544142,
+            "seconds": 0.2607,
+            "objects": 8
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853148.960635,
+            "seconds": 1.6159,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853150.594372,
+            "seconds": 0.8718,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853151.485449,
+            "seconds": 1.138,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853152.6422,
+            "seconds": 1.1363,
+            "objects": 8
+          }
+        },
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853153.795858,
+            "seconds": 1.6724,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853155.4885728,
+            "seconds": 0.0909,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853155.5975108,
+            "seconds": 0.2395,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853155.8552802,
+            "seconds": 0.2479,
+            "objects": 8
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb-1",
+        "xbb"
+      ],
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853156.1207612,
+            "seconds": 1.5117,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853157.6508129,
+            "seconds": 0.8396,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853158.5084312,
+            "seconds": 0.9588,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853159.486027,
+            "seconds": 1.1227,
+            "objects": 8
+          }
+        },
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853160.626456,
+            "seconds": 1.6843,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853162.3279428,
+            "seconds": 0.0832,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853162.428364,
+            "seconds": 0.2288,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853162.6736069,
+            "seconds": 0.2307,
+            "objects": 8
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853162.920958,
+            "seconds": 0.3316,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853163.268824,
+            "seconds": 0.048,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853163.3339531,
+            "seconds": 0.1126,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853163.462676,
+            "seconds": 0.1148,
+            "objects": 8
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb-1",
+        "xbb",
+        "xcodebuild"
+      ],
+      "samples": {
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853163.595209,
+            "seconds": 1.639,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853165.251298,
+            "seconds": 0.0825,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853165.351397,
+            "seconds": 0.2448,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853165.613365,
+            "seconds": 0.2413,
+            "objects": 8
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853165.872229,
+            "seconds": 0.3317,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853166.2216902,
+            "seconds": 0.05,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853166.289215,
+            "seconds": 0.1151,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853166.421498,
+            "seconds": 0.1112,
+            "objects": 8
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853166.549357,
+            "seconds": 1.3399,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853167.908492,
+            "seconds": 0.8612,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853168.788576,
+            "seconds": 1.1384,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853169.944563,
+            "seconds": 0.9791,
+            "objects": 8
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xbb",
+        "xcodebuild",
+        "xbb-1"
+      ],
+      "samples": {
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853170.94129,
+            "seconds": 0.4381,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853171.4089699,
+            "seconds": 0.0757,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853171.5081742,
+            "seconds": 0.1502,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853171.677632,
+            "seconds": 0.1217,
+            "objects": 8
+          }
+        },
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853171.819427,
+            "seconds": 1.5016,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853173.339492,
+            "seconds": 1.037,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853174.395967,
+            "seconds": 0.996,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853175.409437,
+            "seconds": 1.1043,
+            "objects": 8
+          }
+        },
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853176.533338,
+            "seconds": 2.0485,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853178.600811,
+            "seconds": 0.1029,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853178.746279,
+            "seconds": 0.276,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853179.041285,
+            "seconds": 0.3015,
+            "objects": 8
+          }
+        }
+      }
+    },
+    {
+      "warmup": false,
+      "order": [
+        "xcodebuild",
+        "xbb-1",
+        "xbb"
+      ],
+      "samples": {
+        "xcodebuild": {
+          "clean": {
+            "started_at_unix": 1797853179.364661,
+            "seconds": 1.606,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853180.993519,
+            "seconds": 1.1041,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853182.11667,
+            "seconds": 1.1745,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853183.313426,
+            "seconds": 1.1888,
+            "objects": 8
+          }
+        },
+        "xbb-1": {
+          "clean": {
+            "started_at_unix": 1797853184.522602,
+            "seconds": 2.1721,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853186.714404,
+            "seconds": 0.0907,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853186.8273149,
+            "seconds": 0.2972,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853187.176666,
+            "seconds": 0.317,
+            "objects": 8
+          }
+        },
+        "xbb": {
+          "clean": {
+            "started_at_unix": 1797853187.514338,
+            "seconds": 0.3814,
+            "objects": 129
+          },
+          "unchanged": {
+            "started_at_unix": 1797853187.946773,
+            "seconds": 0.0636,
+            "objects": 0
+          },
+          "edit": {
+            "started_at_unix": 1797853188.0298939,
+            "seconds": 0.1409,
+            "objects": 8
+          },
+          "restore": {
+            "started_at_unix": 1797853188.190368,
+            "seconds": 0.1743,
+            "objects": 8
+          }
+        }
+      }
+    }
+  ],
+  "median_seconds": {
+    "xcodebuild": {
+      "clean": 1.50665,
+      "unchanged": 0.8665,
+      "edit": 1.12595,
+      "restore": 1.1295000000000002
+    },
+    "xbb-1": {
+      "clean": 1.71015,
+      "unchanged": 0.08695,
+      "edit": 0.24214999999999998,
+      "restore": 0.24459999999999998
+    },
+    "xbb": {
+      "clean": 0.34495,
+      "unchanged": 0.0539,
+      "edit": 0.1285,
+      "restore": 0.11825
+    }
+  }
+}

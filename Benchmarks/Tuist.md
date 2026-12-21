@@ -37,6 +37,24 @@ python3 -B Scripts/verify-workspace.py --tuist "$(command -v tuist)" \
   --xbb .build/release/xbb --output "$HOME/Builds/tuist-$(date +%s)" --runs 5 > results.json
 ```
 
+## C와 Objective-C 헤더 변경
+
+같은 환경에서 [별도 Tuist 프레임워크](../Scripts/verify-clang.py)를 만들었다. C, C++, Objective-C, Objective-C++ 파일을 32개씩 넣고 Tuist의 버전 심벌용 소스 한 개를 함께 컴파일한다. 모듈 캐시가 직접 포함한 헤더의 영향을 가리지 않도록 이 예제에서 `CLANG_ENABLE_MODULES=NO`를 지정했다. 세 가지 실행 순서를 돌려 가며 예열 한 회를 제외한 [여섯 회의 중앙값](Tuist-Clang.json)을 구했다. 다른 빌드와 겹친 기록은 없었다.
+
+| 조건 | xcodebuild | XBB `--jobs 1` | XBB 기본 | xcodebuild 시간 ÷ XBB 기본 시간 |
+| --- | ---: | ---: | ---: | ---: |
+| 클린 | 1.507초 | 1.710초 | 0.345초 | 4.37배 |
+| 헤더 수정 | 1.126초 | 0.242초 | 0.129초 | 8.76배 |
+| 원복 | 1.130초 | 0.245초 | 0.118초 | 9.55배 |
+| 무변경 | 0.867초 | 0.087초 | 0.054초 | 16.08배 |
+
+Xcode와 XBB 모두 헤더 수정과 원복 때 해당 파일을 포함하는 소스 8개만 다시 컴파일했다. XBB는 각 오브젝트의 Clang 의존성 파일을 읽고 여러 타깃이 같은 작업 큐를 사용한다. 매 단계에서 서명, 128개 함수와 버전 심벌, 바뀐 문자열을 확인했다. 예열 때는 별도의 Swift 클라이언트가 모듈을 가져오는지도 검사했다.
+
+```bash
+python3 -B Scripts/verify-clang.py --tuist "$(command -v tuist)" \
+  --xbb .build/release/xbb --output "$HOME/Builds/clang-$(date +%s)" --runs 6
+```
+
 ## 적용 범위
 
 [워크스페이스 분석기](../Sources/XBB/WorkspaceGraph.swift)는 `contents.xcworkspacedata`에 나열된 프로젝트의 `project.pbxproj`를 읽는다. 명시한 타깃과 제품 프록시는 프로젝트 경로와 PBX ID로 찾는다. `BUILT_PRODUCTS_DIR`의 제품 이름만 주어진 경우 소유자가 한 명이어야 한다. [진단과 독립 타깃 튜닝 방법](../TUNING.md#워크스페이스에서-독립-프레임워크-찾기)에서 명령을 확인할 수 있다.
