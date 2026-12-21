@@ -46,11 +46,21 @@ struct Compiler {
         return lines[2] == "#endif" || lines[2] == "#endif /* \(name) */"
     }
 
-    static func onlySwiftDefines(_ flags: [String]) -> Bool {
+    // A package identity affects access control and is covered by the settings
+    // digest. Like a conditional define, it introduces no new files to track.
+    static func selfContainedSwiftFlags(_ flags: [String]) -> Bool {
         var tokens = flags.makeIterator()
+        var hasPackage = false
         while let flag = tokens.next() {
-            guard flag.hasPrefix("-D") else { return false }
-            let name = flag == "-D" ? tokens.next() : String(flag.dropFirst(2))
+            let name: String?
+            if flag == "-package-name", !hasPackage {
+                hasPackage = true
+                name = tokens.next()
+            } else if flag.hasPrefix("-D") {
+                name = flag == "-D" ? tokens.next() : String(flag.dropFirst(2))
+            } else {
+                return false
+            }
             guard let name, name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { return false }
         }
         return true
@@ -208,7 +218,7 @@ struct Compiler {
             try !whole && cacheable && optimization == "-Onone" && (options.mode == .auto || options.mode == .balanced)
             && target.reportKind == "app" && swift.count > 64 && other.isEmpty && moduleLibraries.isEmpty
             && allFrameworks.isEmpty && binaries.isEmpty && plugins.isEmpty && target.headers.isEmpty
-            && Self.onlySwiftDefines(otherSwiftFlags())
+            && Self.selfContainedSwiftFlags(otherSwiftFlags())
         let batchCount: Int? =
             switch schedule {
             case _ where whole: nil

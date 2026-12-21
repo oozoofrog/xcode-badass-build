@@ -75,11 +75,16 @@ final class DriverTests: XCTestCase {
         }
     }
 
-    func testOnlySwiftDefinesAreSelfContained() {
-        XCTAssertTrue(Compiler.onlySwiftDefines([]))
-        XCTAssertTrue(Compiler.onlySwiftDefines(["-D", "DEBUG", "-DFEATURE_1"]))
-        for flags in [["-D"], ["-D", "-I"], ["-D", "@file"], ["-DDEBUG", "-I", "/tmp"], ["-Xfrontend"]] {
-            XCTAssertFalse(Compiler.onlySwiftDefines(flags))
+    func testSwiftDefinesAndPackageNamesAreSelfContained() {
+        XCTAssertTrue(Compiler.selfContainedSwiftFlags([]))
+        XCTAssertTrue(Compiler.selfContainedSwiftFlags(["-D", "DEBUG", "-DFEATURE_1"]))
+        XCTAssertTrue(Compiler.selfContainedSwiftFlags(["-DFEATURE", "-package-name", "swift_syntax"]))
+        for flags in [
+            ["-D"], ["-D", "-I"], ["-D", "@file"], ["-DDEBUG", "-I", "/tmp"], ["-Xfrontend"],
+            ["-package-name"], ["-package-name", "@flags"], ["-package-name", "-I"],
+            ["-package-name", "A", "-package-name", "B"], ["-package-name", "A", "-I", "Headers"],
+        ] {
+            XCTAssertFalse(Compiler.selfContainedSwiftFlags(flags), "\(flags)")
         }
     }
 

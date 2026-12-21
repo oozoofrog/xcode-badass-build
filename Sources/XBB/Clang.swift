@@ -75,7 +75,7 @@ extension Compiler {
             else { return missing }
             imports.append("@import \(first.1);")
         }
-        guard Self.onlySwiftDefines(defines) else { return missing }
+        guard Self.selfContainedSwiftFlags(defines) else { return missing }
         let path = swiftFlags == nil ? "" : settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? ""
         guard !path.isEmpty || !maps.isEmpty else { return ("", scan) }
         let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
