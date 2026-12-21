@@ -1,5 +1,16 @@
 import Foundation
 
+func prepareSimulatorSettings(_ settings: inout [String: String], runner: Runner, buildVersion: String) throws {
+    settings["XCODE_PRODUCT_BUILD_VERSION"] = buildVersion
+    settings["XBB_INTENTS"] = "YES"
+    if let path = settings["CODE_SIGN_ENTITLEMENTS"], !path.isEmpty {
+        settings["XBB_SIMULATED_ENTITLEMENTS"] = "YES"
+        settings["XBB_ENTITLEMENTS_DIGEST"] = try fingerprint([
+            URL(fileURLWithPath: path, relativeTo: runner.directory)
+        ])
+    }
+}
+
 extension Compiler {
     func metadataFlags(dir: URL, sources: [URL], outputs: inout [String: [String: String]], whole: Bool) throws
         -> [String]

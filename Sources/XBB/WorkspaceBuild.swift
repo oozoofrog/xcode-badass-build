@@ -1,8 +1,6 @@
 import Foundation
 
 extension WorkspaceGraph {
-    /// Build only a closed set of Swift frameworks, resource bundles and an optional host.
-    /// Resolve and validate the complete plan before invoking the first compiler.
     func buildWorkspace(_ options: Options) async throws -> URL {
         guard let name = options.target else { throw BuildError("Select a workspace target") }
         let root = try select(name)
@@ -10,10 +8,10 @@ extension WorkspaceGraph {
         if row.edges.isEmpty {
             var single = options
             single.project = projects[nodes[root].project].file
-            return try await build(single)
+            return try await buildSingle(single)
         }
-        guard options.sdk == .iphonesimulator else {
-            throw BuildError("Workspace dependencies require the iOS Simulator")
+        guard [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
+            throw BuildError("Workspace dependencies require the iOS or watchOS simulator")
         }
         try mkdir(options.output)
         let directory = options.output.resolvingSymlinksInPath()
@@ -22,32 +20,9 @@ extension WorkspaceGraph {
         let tools = try Toolchain(
             options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
         return try await withWorkspace(directory) { state in
-            var pending = try plan(root: root, options: options, tools: tools, directory: directory, state: state)
-            guard let result = pending.last?.output else { throw BuildError("Empty workspace plan") }
-            try await withThrowingTaskGroup(of: Int.self) { group in
-                var complete = Set<Int>()
-                var running = 0
-                while !pending.isEmpty || running > 0 {
-                    while running < options.jobs,
-                        let i = pending.firstIndex(where: { $0.dependencies.isSubset(of: complete) })
-                    {
-                        let job = pending.remove(at: i)
-                        group.addTask {
-                            try mkdir(job.compiler.work)
-                            try mkdir(job.output.deletingLastPathComponent())
-                            try await job.compiler.assemble(
-                                product: job.compiler.product, output: job.output, state: state)
-                            return job.id
-                        }
-                        running += 1
-                    }
-                    guard let id = try await group.next() else {
-                        throw BuildError("Unsatisfied workspace dependencies")
-                    }
-                    running -= 1
-                    complete.insert(id)
-                }
-            }
+            let jobs = try plan(root: root, options: options, tools: tools, directory: directory, state: state)
+            guard let result = jobs.last?.output else { throw BuildError("Empty workspace plan") }
+            try await run(jobs, state: state, limit: options.jobs)
             return result
         }
     }
@@ -55,88 +30,173 @@ extension WorkspaceGraph {
     private struct Job {
         let id: Int
         let dependencies: Set<Int>
+        let archives: [Int]
         let compiler: Compiler
         let output: URL
     }
 
+    // Each edge releases its consumer once. No rescanning pending jobs as wide layers complete.
+    private func run(_ jobs: [Job], state: URL, limit: Int) async throws {
+        var waiting = jobs.map { $0.dependencies.count }
+        var consumers = Array(repeating: [Int](), count: jobs.count)
+        for job in jobs {
+            for dep in job.dependencies { consumers[dep].append(job.id) }
+        }
+        var ready = jobs.indices.filter { waiting[$0] == 0 }
+        var cursor = 0
+        var running = 0
+        var archives = [Int: Artifact]()
+        try await withThrowingTaskGroup(of: (Int, Artifact?).self) { group in
+            while cursor < ready.count || running > 0 {
+                while running < limit, cursor < ready.count {
+                    let job = jobs[ready[cursor]]
+                    cursor += 1
+                    var task = job.compiler
+                    task.libraries = try job.archives.map { id in
+                        guard let artifact = archives[id] else { throw BuildError("Missing static library") }
+                        return artifact
+                    }
+                    group.addTask { [task] in
+                        try Task.checkCancellation()
+                        try mkdir(task.work)
+                        if !task.target.isApp { return (job.id, try task.compile(generated: [])) }
+                        try mkdir(job.output.deletingLastPathComponent())
+                        try await task.assemble(product: task.product, output: job.output, state: state)
+                        return (job.id, nil)
+                    }
+                    running += 1
+                }
+                guard let (id, archive) = try await group.next() else { break }
+                running -= 1
+                if let archive { archives[id] = archive }
+                for next in consumers[id] {
+                    waiting[next] -= 1
+                    if waiting[next] == 0 { ready.append(next) }
+                }
+            }
+        }
+        guard cursor == jobs.count else { throw BuildError("Unsatisfied workspace dependencies") }
+    }
+
+    private struct Destination: Hashable {
+        let target: Int
+        let sdk: SDK
+    }
+
+    /// Resolve the complete plan before invoking the first compiler. A dependency may
+    /// produce distinct modules for a phone app, its watch companion and a host tool.
     private func plan(root: Int, options: Options, tools: Toolchain, directory: URL, state: URL) throws -> [Job] {
         let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
         var jobs = [Job]()
-        var planned = [Int: Job]()
-        var active = Set<Int>()
+        var planned = [Destination: Int]()
+        var active = Set<Destination>()
         var names = Set<String>()
-        func visit(_ id: Int) throws -> Job {
-            if let job = planned[id] { return job }
+        var platforms = [tools.sdk: tools]
+        let buildVersion = try tools.xcodeBuildVersion()
+        func visit(_ id: Int, for sdk: SDK) throws -> Job {
             let key = nodes[id]
             let project = projects[key.project]
             let target = try project.object(key.id)
-            guard active.insert(id).inserted else { throw ProjectError.invalid("Dependency cycle at \(target.name)") }
-            defer { active.remove(id) }
-            guard target.isFramework || target.isResourceBundle || (id == root && target.isApplication) else {
+            let sdk: SDK = (id != root && target.isApplication) || target.isWatchExtension ? .watchsimulator : sdk
+            let destination = Destination(target: id, sdk: sdk)
+            if let index = planned[destination] { return jobs[index] }
+            guard active.insert(destination).inserted else {
+                throw ProjectError.invalid("Dependency cycle at \(target.name)")
+            }
+            defer { active.remove(destination) }
+            guard target.isBundle || (id != root && target.isStaticLibrary) else {
                 throw ProjectError.unsupported("Workspace product \(target.productType) in \(target.name)")
             }
-            let row = try inspect(id, configuration: options.configuration, sdk: tools.sdk.rawValue, planning: true)
+            let runner = Runner(
+                directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
+            if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: tools.bin, runner: runner) }
+            guard let platform = platforms[sdk] else { throw BuildError("Missing SDK") }
+            let row = try inspect(id, configuration: options.configuration, sdk: sdk.rawValue, planning: true)
             var resolved = [String: URL]()
             var dependencies = Set<Int>()
+            var archives = Set<Int>()
+            var imports = Set<URL>()
+            var required = Set<URL>()
             for edge in row.edges {
                 guard let next = edge.destination else {
                     throw ProjectError.target(
                         "\(edge.issue ?? "Unknown") dependency \(edge.reference) in \(target.name)")
                 }
-                let child = try visit(next)
+                let child = try visit(next, for: sdk)
                 guard edge.kind == "explicit" || edge.reference == child.output.lastPathComponent else {
                     throw ProjectError.invalid("Product name mismatch at \(edge.reference)")
                 }
                 resolved[edge.objectID] = child.output
-                dependencies.insert(next)
+                dependencies.insert(child.id)
+                if edge.kind == "link" {
+                    if child.compiler.target.isFramework {
+                        imports.insert(child.output)
+                    } else if !child.compiler.target.isApp {
+                        archives.insert(child.id)
+                        archives.formUnion(child.archives)
+                    }
+                    imports.formUnion(child.compiler.importedFrameworks)
+                }
+                if edge.kind == "copy", child.output.pathExtension == "appex" {
+                    guard child.compiler.tools.sdk == sdk else {
+                        throw ProjectError.invalid("Extension and host SDK mismatch in \(target.name)")
+                    }
+                    let own = child.compiler.target.embeddedFrameworks.map(\.source)
+                    required.formUnion(Set(child.compiler.importedFrameworks).subtracting(own))
+                }
             }
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
-                sdk: tools.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version, workspaceProducts: resolved)
+                sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspaceProducts: resolved)
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
-                item.isResourceBundle
-                    || (!item.sources.isEmpty && item.sources.allSatisfy({ $0.pathExtension == "swift" }))
-            else { throw ProjectError.unsupported("Expected Swift-only code or resources in \(target.name)") }
-            let settings = item.settings
-            let work = base.appending(path: try digest([project.file.path, target.id]))
-            let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
-            let runner = Runner(
-                directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
+                item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty
+            else { throw ProjectError.unsupported("Expected workspace code or resources in \(target.name)") }
+            if target.isStaticLibrary, !item.resources.isEmpty {
+                throw BuildError("Static library resources require a bundle target")
+            }
+            var settings = item.settings
+            if target.isAppExtension
+                || (target.isApplication && !target.isWatchContainer
+                    && item.sources.contains(where: { $0.pathExtension == "swift" })
+                    && (!item.embeddedProducts.isEmpty || !(settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty))
+            {
+                try prepareSimulatorSettings(&settings, runner: runner, buildVersion: buildVersion)
+            }
+            let work = base.appending(
+                path: try digest([project.file.path, target.id, platform.identity, sdk.rawValue]))
+            let minimum = settings[sdk.platform.deployment] ?? platform.version
             var local = options
             local.project = project.file
             local.target = item.name
+            local.sdk = sdk
             if item.isFramework && dependencies.isEmpty {
                 try Tuner.applyFrameworkProfile(to: &local, scratch: work.appending(path: "manifests"))
             }
             var compiler = Compiler(
-                target: item, settings: settings, options: local, tools: tools,
-                runner: runner, work: work, triple: tools.sdk.triple(minimum), libraries: [])
-            var imports = Set(item.linkedFrameworks)
-            for dep in dependencies {
-                if let child = planned[dep], item.linkedFrameworks.contains(child.output) {
-                    imports.formUnion(child.compiler.importedFrameworks)
-                }
-            }
+                target: item, settings: settings, options: local, tools: platform,
+                runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
             if target.isApplication {
-                guard imports.isSubset(of: Set(item.embeddedFrameworks.map(\.source))),
+                let embeds = Set(item.embeddedFrameworks.map(\.source))
+                guard required.union(imports).isSubset(of: embeds),
                     try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
                         || imports.isEmpty
                 else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
             }
             _ = try component(compiler.product)
-            guard names.insert(compiler.wrapper.lowercased()).inserted else {
-                throw ProjectError.target("Duplicate workspace product \(compiler.wrapper)")
+            let wrapper = target.isStaticLibrary ? "lib\(compiler.product).a" : compiler.wrapper
+            guard names.insert(sdk.rawValue + "/" + wrapper.lowercased()).inserted else {
+                throw ProjectError.target("Duplicate workspace product \(wrapper)")
             }
-            let folder = id == root ? directory : work.appending(path: "products/\(try digest(compiler.wrapper))")
+            let folder = id == root ? directory : work.appending(path: "products/\(try digest(wrapper))")
             let job = Job(
-                id: id, dependencies: dependencies, compiler: compiler,
-                output: folder.appending(path: compiler.wrapper))
+                id: jobs.count, dependencies: dependencies, archives: archives.sorted(), compiler: compiler,
+                output: folder.appending(path: wrapper))
+            planned[destination] = job.id
             jobs.append(job)
-            planned[id] = job
             return job
         }
-        _ = try visit(root)
+        _ = try visit(root, for: options.sdk)
         return jobs
     }
 }

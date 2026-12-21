@@ -2,10 +2,11 @@ import Foundation
 
 extension Compiler {
     func assembleResourceBundle(output: URL, state: URL) throws {
-        guard tools.sdk == .iphonesimulator, target.sources.isEmpty, target.frameworks.isEmpty,
+        guard [.iphonesimulator, .watchsimulator].contains(tools.sdk), target.sources.isEmpty,
+            target.frameworks.isEmpty,
             target.sdkLibraries.isEmpty, libraries.isEmpty, (settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty
         else {
-            throw BuildError("Expected an iOS simulator resource bundle without code, links or entitlements")
+            throw BuildError("Expected a simulator resource bundle without code, links or entitlements")
         }
         let builder = bundle(at: template)
         let inputs = target.resources + [builder.sourcePlist].compactMap { $0 }

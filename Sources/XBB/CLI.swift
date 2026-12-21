@@ -60,7 +60,7 @@ struct Options {
     var target: String?
     let configuration: String
     var output: URL
-    let sdk: SDK
+    var sdk: SDK
     let mode: Mode
     let jobs: Int
     let verbose: Bool

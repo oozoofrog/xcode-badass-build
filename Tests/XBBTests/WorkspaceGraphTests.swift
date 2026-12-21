@@ -4,6 +4,31 @@ import XCTest
 @testable import XBB
 
 final class WorkspaceGraphTests: XCTestCase {
+    func testOnlyKnownEmbedDestinationsAreAccepted() throws {
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "extensions, watches",
+            objects: """
+                extensions = { isa = PBXCopyFilesBuildPhase; files = (a); dstSubfolderSpec = 13; };
+                watches = { isa = PBXCopyFilesBuildPhase; files = (b); dstSubfolderSpec = 16;
+                    dstPath = "$(CONTENTS_FOLDER_PATH)/Watch"; };
+                a = { isa = PBXBuildFile; settings = { ATTRIBUTES = (RemoveHeadersOnCopy); }; };
+                b = { isa = PBXBuildFile; };
+                """)
+        let ext = URL(fileURLWithPath: "/products/Extension.appex")
+        let watch = URL(fileURLWithPath: "/products/Companion.app")
+        func load(_ text: String, _ products: [String: URL]) throws -> [URL] {
+            let client = try workspace(["Client": text]).projects[0]
+            let targets = try client.buildTargets(
+                named: "Client", configuration: "Debug", sdk: "iphonesimulator", sdkRoot: nil,
+                sdkVersion: nil, workspaceProducts: products)
+            return try XCTUnwrap(targets.first).embeddedProducts
+        }
+        XCTAssertEqual(try load(app, ["a": ext, "b": watch]), [ext, watch])
+        XCTAssertThrowsError(try load(app, ["a": watch, "b": ext]))
+        XCTAssertThrowsError(
+            try load(app.replacingOccurrences(of: "/Watch", with: "/../Watch"), ["a": ext, "b": watch]))
+    }
+
     func testRemoteTargetAndProductProxiesUseThePortalAndScopedIDs() throws {
         let app = project(
             "Client", "Client.app", type: "application", phases: "link", dependencies: "dep",

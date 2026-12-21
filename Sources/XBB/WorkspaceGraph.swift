@@ -58,7 +58,7 @@ struct WorkspaceGraph {
     private var byProduct = [String: [Int]]()
 
     init(_ workspace: URL) throws {
-        let files = try WorkspaceFiles.projects(in: workspace)
+        let files = workspace.pathExtension == "xcodeproj" ? [workspace] : try WorkspaceFiles.projects(in: workspace)
         guard !files.isEmpty else { throw ProjectError.invalid("Workspace has no Xcode projects") }
         let projects = try files.map(Project.init)
         self.projects = projects
@@ -272,7 +272,10 @@ struct WorkspaceGraph {
             reachableProjects: Set(visited.map { nodes[$0].project }).count, targets: rows.count)
         for row in rows {
             // Only fixed categories and counts are included in the shareable summary.
-            let types = ["framework", "application", "app-extension", "bundle", "tool.host-build", "library.static"]
+            let types = [
+                "framework", "application", "app-extension", "application.watchapp2", "watchkit2-extension",
+                "bundle", "tool.host-build", "library.static",
+            ]
             let type = types.first { "com.apple.product-type." + $0 == row.productType } ?? "other"
             summary.products[type, default: 0] += 1
             if row.standaloneSwiftFiles != nil { summary.standaloneFrameworkCandidates += 1 }

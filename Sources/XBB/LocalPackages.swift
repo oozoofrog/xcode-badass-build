@@ -38,13 +38,10 @@ struct LocalPackages {
                 products[ref] = product.targets
             }
         }
-        for target in targets {
-            let deps = target.dependencies + target.packages.flatMap { products[$0] ?? [] }
-            graph.append(
-                BuildTarget(
-                    name: target.name, settings: target.settings, sources: target.sources,
-                    resources: target.resources, frameworks: target.frameworks, sdkLibraries: target.sdkLibraries,
-                    dependencies: deps, packages: [], isApp: target.isApp))
+        for var target in targets {
+            target.dependencies += target.packages.flatMap { products[$0] ?? [] }
+            target.packages = []
+            graph.append(target)
         }
         return graph
     }

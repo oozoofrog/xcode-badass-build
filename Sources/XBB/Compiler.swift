@@ -61,7 +61,7 @@ struct Compiler {
     let runner: Runner
     let work: URL
     let triple: String
-    let libraries: [Artifact]
+    var libraries: [Artifact]
     var importedFrameworks: [URL] = []
 
     private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
@@ -152,6 +152,16 @@ struct Compiler {
 
     func compile(generated: [URL]) throws -> Artifact {
         let sources = target.sources.filter { $0.pathExtension != "intentdefinition" } + generated
+        if settings["XBB_WATCH_CONTAINER"] == "YES" {
+            guard tools.sdk == .watchsimulator, sources.isEmpty, !target.embeddedProducts.isEmpty else {
+                throw BuildError("Expected a WatchKit container with an extension and no code")
+            }
+            let stub = URL(fileURLWithPath: tools.root).appending(path: "Library/Application Support/WatchKit/WK")
+                .resolvingSymlinksInPath()
+            return try Artifact(
+                binary: stub, module: nil, signature: fingerprint([stub]), moduleKey: nil,
+                frameworks: [], usesCxx: false)
+        }
         let swift = sources.filter { $0.pathExtension == "swift" }
         let other = sources.filter { $0.pathExtension != "swift" }
         guard !sources.isEmpty else { throw BuildError("No sources for \(target.name)") }
@@ -175,7 +185,7 @@ struct Compiler {
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS"]
         let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
-        var flags = try list("OTHER_LDFLAGS")
+        var flags = target.isApp ? try list("OTHER_LDFLAGS") : []
         // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
         if !swift.isEmpty, flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
             flags = []
@@ -352,7 +362,12 @@ struct Compiler {
                 }
             }
             if settings["WRAPPER_EXTENSION"] == "appex" {
-                args += ["-application-extension", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"]
+                let watch = settings["XBB_WATCH_EXTENSION"] == "YES"
+                args += [
+                    "-application-extension", "-Xlinker", "-e", "-Xlinker",
+                    watch ? "_WKExtensionMain" : "_NSExtensionMain",
+                ]
+                if watch { args += ["-framework", "WatchKit"] }
             }
             if settings["XBB_INTENTS"] == "YES" {
                 args += try metadataFlags(dir: dir, sources: swift, outputs: &outputs, whole: whole)

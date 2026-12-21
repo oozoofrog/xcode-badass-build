@@ -4,6 +4,25 @@ func build(_ request: Options) async throws -> URL {
     if request.project.pathExtension == "xcworkspace" {
         return try await WorkspaceGraph(request.project).buildWorkspace(request)
     }
+    do {
+        return try await buildSingle(request)
+    } catch let error as ProjectError {
+        // Legacy projects may embed other PBX products even without an outer workspace.
+        guard [.iphonesimulator, .watchsimulator].contains(request.sdk),
+            FileManager.default.fileExists(atPath: request.project.appending(path: "project.pbxproj").path)
+        else { throw error }
+        let graph = try WorkspaceGraph(request.project)
+        var options = request
+        if options.target == nil {
+            let apps = graph.projects[0].targets.filter(\.isApplication)
+            guard apps.count == 1 else { throw error }
+            options.target = apps[0].name
+        }
+        return try await graph.buildWorkspace(options)
+    }
+}
+
+func buildSingle(_ request: Options) async throws -> URL {
     try mkdir(request.output)
     let directory = request.output.resolvingSymlinksInPath()
     return try await withWorkspace(directory) { state in
@@ -63,14 +82,7 @@ private struct BuildGraph {
             let libraries = targets.filter { deps.contains($0.name) }.compactMap { built[$0.name] }
             var settings = target.settings
             if settings["WRAPPER_EXTENSION"] == "appex" {
-                settings["XCODE_PRODUCT_BUILD_VERSION"] = try tools.xcodeBuildVersion()
-                settings["XBB_INTENTS"] = "YES"
-                if let path = settings["CODE_SIGN_ENTITLEMENTS"], !path.isEmpty {
-                    settings["XBB_SIMULATED_ENTITLEMENTS"] = "YES"
-                    settings["XBB_ENTITLEMENTS_DIGEST"] = try fingerprint([
-                        URL(fileURLWithPath: path, relativeTo: runner.directory)
-                    ])
-                }
+                try prepareSimulatorSettings(&settings, runner: runner, buildVersion: tools.xcodeBuildVersion())
             }
             let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
             return Compiler(
@@ -173,7 +185,7 @@ extension Compiler {
         }
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
-            fingerprint(metadata + target.embeddedFrameworks.map(\.source)),
+            fingerprint(metadata + target.embeddedFrameworks.map(\.source) + target.embeddedProducts),
             digest(target.embeddedFrameworks.map(\.removeHeaders)),
         ])
         let receipt = work.appendingPathComponent("product.json")
@@ -187,6 +199,11 @@ extension Compiler {
         let staged = stage.appendingPathComponent(output.lastPathComponent)
         try FileManager.default.copyItem(at: template, to: staged)
         try bundle(at: staged).finish(executable: built.code.binary) {
+            for child in target.embeddedProducts {
+                let folder = staged.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
+                try mkdir(folder)
+                try FileManager.default.copyItem(at: child, to: folder.appending(path: child.lastPathComponent))
+            }
             for framework in target.embeddedFrameworks {
                 let directory = staged.appending(path: "Frameworks")
                 try mkdir(directory)
@@ -208,7 +225,7 @@ extension Compiler {
                 try installFrameworkModule(built.code.module, in: staged)
             }
             if settings["XBB_INTENTS"] == "YES" {
-                try prepareIntents(in: staged, built: built, children: [])
+                try prepareIntents(in: staged, built: built, children: target.embeddedProducts)
             }
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")

@@ -14,8 +14,9 @@ struct BuildTarget: Sendable {
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
     var embeddedFrameworks: [EmbeddedFramework] = []
-    let dependencies: [String]
-    let packages: [LocalProduct]
+    var embeddedProducts: [URL] = []
+    var dependencies: [String]
+    var packages: [LocalProduct]
     let isApp: Bool
 
     var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
@@ -181,7 +182,7 @@ struct Project {
         sdk: String,
         sdkRoot: String?,
         sdkVersion: String?,
-        workspaceProducts: [String: URL] = [:]
+        workspaceProducts: [String: URL]? = nil
     ) throws -> [BuildTarget] {
         let applications = targets.filter { $0.isApplication }
         let candidates = name.map { wanted in targets.filter { $0.name == wanted } } ?? applications
@@ -191,9 +192,9 @@ struct Project {
             throw ProjectError.target("Could not select \(requested). Application targets: \(available)")
         }
         guard
-            target.isApplication
+            target.isApplication || (workspaceProducts != nil && target.isStaticLibrary)
                 || ((target.isAppExtension || target.isFramework || target.isResourceBundle)
-                    && sdk == "iphonesimulator")
+                    && (sdk == "iphonesimulator" || sdk == "watchsimulator"))
         else {
             throw ProjectError.unsupported("Target \(target.name) has product type \(target.productType)")
         }
@@ -237,7 +238,7 @@ struct Project {
                 projectConfig, targetConfig, target: current, configuration: configuration,
                 sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
             )
-            let resolved = id == target.id ? workspaceProducts : [:]
+            let resolved = id == target.id ? workspaceProducts ?? [:] : [:]
             let inputs = try buildInputs(current, settings: settings, productOwners: productOwners, resolved: resolved)
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
@@ -274,9 +275,10 @@ struct Project {
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
                     linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
                     embeddedFrameworks: inputs.embeddedFrameworks,
+                    embeddedProducts: inputs.embeddedProducts,
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
-                    isApp: id == target.id
+                    isApp: id == target.id && !current.isStaticLibrary
                 ))
             active.remove(id)
             complete.insert(id)
@@ -315,6 +317,14 @@ struct Project {
         for config in [projectConfig, targetConfig] {
             try resolver.apply(baseSettings(for: config), sdk: sdk)
             try resolver.apply(config.dictionary("buildSettings"), sdk: sdk)
+        }
+        if target.isApplication || target.isAppExtension {
+            let declared = try resolver.resolve()["SDKROOT"]
+            if (sdk == "watchsimulator" && ["iphoneos", "iphonesimulator"].contains(declared))
+                || (sdk == "iphonesimulator" && ["watchos", "watchsimulator"].contains(declared))
+            {
+                throw ProjectError.unsupported("Incompatible SDK \(sdk) for \(target.name)")
+            }
         }
         resolver.assign(.scalar(sdkRoot ?? sdk), to: "SDKROOT")
         if let sdkVersion {
@@ -468,35 +478,45 @@ struct Project {
                 }
                 if files.isEmpty { continue }
                 let paths = files.compactMap { resolved[$0] }
-                guard paths.count == files.count, try (phase.string("dstPath") ?? "").isEmpty else {
-                    throw ProjectError.unsupported("Unresolved or custom PBXCopyFilesBuildPhase in \(target.name)")
+                let folder = try phase.string("dstSubfolderSpec")
+                let path = try phase.string("dstPath") ?? ""
+                guard paths.count == files.count else {
+                    throw ProjectError.unsupported("Unresolved PBXCopyFilesBuildPhase in \(target.name)")
                 }
                 // The generator emits an install-only Dependencies phase to order resource bundles.
                 if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
-                    try phase.string("buildActionMask") == "8", try phase.string("dstSubfolderSpec") == "16",
+                    try phase.string("buildActionMask") == "8", folder == "16", path.isEmpty,
                     paths.allSatisfy({ $0.pathExtension == "bundle" })
                 {
                     continue
                 }
-                guard target.isApplication, try phase.string("dstSubfolderSpec") == "10",
+                guard target.isApplication || target.isAppExtension,
                     try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
-                    try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0",
-                    paths.allSatisfy({ $0.pathExtension == "framework" })
+                    try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0"
                 else { throw ProjectError.unsupported("Unsupported workspace embed phase in \(target.name)") }
-                for (id, path) in zip(files, paths) {
+                for (id, source) in zip(files, paths) {
                     let file = try object(id)
                     let attrs = try file.dictionary("settings")
+                    let flags = try PBXObject(id: id, fields: attrs).ids("ATTRIBUTES")
                     guard attrs.keys.allSatisfy({ $0 == "ATTRIBUTES" }),
-                        let flags = attrs["ATTRIBUTES"] as? [String],
-                        Set(flags).isSubset(of: ["CodeSignOnCopy", "RemoveHeadersOnCopy"]),
-                        flags.contains("CodeSignOnCopy")
+                        Set(flags).isSubset(of: ["CodeSignOnCopy", "RemoveHeadersOnCopy"])
                     else { throw ProjectError.unsupported("Unsupported embed attributes in \(target.name)") }
-                    guard !filter.excludes(path.lastPathComponent),
-                        !result.embeddedFrameworks.contains(where: { $0.source == path })
+                    guard !filter.excludes(source.lastPathComponent),
+                        !result.embeddedFrameworks.contains(where: { $0.source == source }),
+                        !result.embeddedProducts.contains(source)
                     else { throw ProjectError.unsupported("Filtered or duplicate embed in \(target.name)") }
-                    result.embeddedFrameworks.append(
-                        EmbeddedFramework(
-                            source: path, removeHeaders: flags.contains("RemoveHeadersOnCopy")))
+                    switch (folder, source.pathExtension) {
+                    case ("10", "framework") where path.isEmpty && flags.contains("CodeSignOnCopy"):
+                        result.embeddedFrameworks.append(
+                            EmbeddedFramework(source: source, removeHeaders: flags.contains("RemoveHeadersOnCopy")))
+                    case ("13", "appex") where target.isApplication && path.isEmpty:
+                        result.embeddedProducts.append(source)
+                    case ("16", "app")
+                    where target.isApplication && settings["PLATFORM_NAME"] == "iphonesimulator"
+                        && ["$(CONTENTS_FOLDER_PATH)/Watch", "Watch"].contains(path):
+                        result.embeddedProducts.append(source)
+                    default: throw ProjectError.unsupported("Invalid embed destination for \(source.lastPathComponent)")
+                    }
                 }
                 continue
             }
@@ -525,6 +545,7 @@ struct Project {
                     }
                     switch (phase.isa, url.pathExtension) {
                     case ("PBXFrameworksBuildPhase", "framework"): result.linkedFrameworks.append(url)
+                    case ("PBXFrameworksBuildPhase", "a"): break  // Linked from the scheduled archive artifact.
                     case ("PBXResourcesBuildPhase", "bundle"): result.resources.append(url)
                     default: throw ProjectError.unsupported("Unexpected workspace product \(url.lastPathComponent)")
                     }
@@ -921,6 +942,7 @@ private struct BuildInputs {
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
     var embeddedFrameworks: [EmbeddedFramework] = []
+    var embeddedProducts: [URL] = []
     var linkedTargets: [String] = []
     var linkedProducts: [String] = []
 }
@@ -935,8 +957,14 @@ struct PBXObject {
     }
     var name: String { (fields["name"] as? String) ?? id }
     var productType: String { (fields["productType"] as? String) ?? "(none)" }
-    var isApplication: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.application" }
-    var isAppExtension: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.app-extension" }
+    var isWatchContainer: Bool { productType == "com.apple.product-type.application.watchapp2" }
+    var isWatchExtension: Bool { productType == "com.apple.product-type.watchkit2-extension" }
+    var isApplication: Bool {
+        isa == "PBXNativeTarget" && (productType == "com.apple.product-type.application" || isWatchContainer)
+    }
+    var isAppExtension: Bool {
+        isa == "PBXNativeTarget" && (productType == "com.apple.product-type.app-extension" || isWatchExtension)
+    }
     var isFramework: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.framework" }
     var isResourceBundle: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.bundle" }
     var isBundle: Bool { isApplication || isAppExtension || isFramework || isResourceBundle }
@@ -1063,7 +1091,9 @@ struct BuildSettings {
             assign(.scalar("@rpath"), to: "DYLIB_INSTALL_NAME_BASE")
             assign(.scalar("$(FULL_PRODUCT_NAME)/$(EXECUTABLE_NAME)"), to: "EXECUTABLE_PATH")
         }
+        if target.isWatchContainer { assign(.scalar("YES"), to: "XBB_WATCH_CONTAINER") }
         if target.isAppExtension {
+            if target.isWatchExtension { assign(.scalar("YES"), to: "XBB_WATCH_EXTENSION") }
             assign(.scalar("XPC!"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")
             assign(.scalar("YES"), to: "APPLICATION_EXTENSION_API_ONLY")
         }
