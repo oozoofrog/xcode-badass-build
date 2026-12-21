@@ -5,6 +5,7 @@ enum Schedule: Hashable, Codable {
     case baseline, whole, incremental
     case batch(Int)
     case targetBatch(target: Int, count: Int)
+    case parallelTargets(Int)
 
     func supports(_ graph: [TargetSummary]) -> Bool {
         guard case .targetBatch(let index, _) = self else { return true }
@@ -22,6 +23,9 @@ enum Schedule: Hashable, Codable {
         case "incremental": return .incremental
         case "whole": return .whole
         default:
+            if text.hasPrefix("targets-"), let count = Int(text.dropFirst(8)), (1...128).contains(count) {
+                return .parallelTargets(count)
+            }
             if text.hasPrefix("batch-"), let count = Int(text.dropFirst(6)), (1...128).contains(count) {
                 return .batch(count)
             }
@@ -31,7 +35,7 @@ enum Schedule: Hashable, Codable {
             {
                 return .targetBatch(target: target, count: count)
             }
-            throw BuildError("Expected whole, incremental, batch-N or T<id>:batch-N (N = 1...128)")
+            throw BuildError("Expected whole, incremental, targets-N, batch-N or T<id>:batch-N (N = 1...128)")
         }
     }
     var label: String {
@@ -39,6 +43,7 @@ enum Schedule: Hashable, Codable {
         case .baseline: "baseline"
         case .whole: "whole"
         case .incremental: "incremental"
+        case .parallelTargets(let count): "targets-\(count)"
         case .batch(let count): "batch-\(count)"
         case .targetBatch(let id, let count): "T\(id):batch-\(count)"
         }
@@ -103,6 +108,7 @@ final class BuildTrace: @unchecked Sendable {
     private var tools: [ToolEvent] = []
     private var compilation: [CompileEvent] = []
     private var plan: [BuildReport.Target] = []
+    private var parallelTargets: Int?
     private var intervals: [BuildReport.Interval] = []
     let reporting: Bool
 
@@ -110,9 +116,10 @@ final class BuildTrace: @unchecked Sendable {
         self.reporting = reporting
         ids = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
     }
-    func configure(_ targets: [BuildReport.Target], names: [String] = []) {
+    func configure(_ targets: [BuildReport.Target], names: [String] = [], parallelTargets: Int? = nil) {
         lock.withLock {
             plan = targets
+            self.parallelTargets = parallelTargets
             ids = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
         }
     }
@@ -129,7 +136,8 @@ final class BuildTrace: @unchecked Sendable {
         let (tools, compilation) = snapshot()
         return lock.withLock {
             BuildReport(
-                format: .v1, success: success, jobs: jobs, wallMs: elapsed, targets: plan,
+                format: .v1, success: success, jobs: jobs, parallelTargets: parallelTargets, wallMs: elapsed,
+                targets: plan,
                 intervals: intervals.sorted { $0.target < $1.target }, tools: tools, compilation: compilation)
         }
     }

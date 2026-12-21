@@ -27,6 +27,7 @@ struct BuildTarget: Sendable {
     var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
     var reportKind: String {
+        if settings["XBB_WATCH_CONTAINER"] == "YES" { return "container" }
         if isHostTool { return "tool" }
         if isResourceBundle { return "bundle" }
         if isFramework { return "framework" }

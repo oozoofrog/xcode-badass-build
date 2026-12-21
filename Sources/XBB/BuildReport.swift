@@ -33,6 +33,7 @@ struct BuildReport: Codable {
     let format: Format
     let success: Bool
     let jobs: Int
+    let parallelTargets: Int?
     let wallMs: Double
     let targets: [Target]
     let intervals: [Interval]
@@ -79,11 +80,12 @@ struct BuildReport: Codable {
         guard try decoder.decode(Header.self, from: data).format != nil else { return nil }
         let report = try decoder.decode(Self.self, from: data)
         let indices = report.targets.indices
-        guard (1...1024).contains(report.jobs), (0...604_800_000).contains(report.wallMs),
+        guard (1...1024).contains(report.jobs), (1...1024).contains(report.parallelTargets ?? report.jobs),
+            (0...604_800_000).contains(report.wallMs),
             !report.success || !indices.isEmpty,
             report.targets.enumerated().allSatisfy({ index, target in
                 target.id == index && SDK(rawValue: target.sdk) != nil
-                    && ["app", "framework", "extension", "library", "bundle", "tool"].contains(target.kind)
+                    && TargetSummary.kinds.contains(target.kind)
                     && target.dependencies.allSatisfy { (0..<index).contains($0) }
                     && (target.workspaceID ?? 0) >= 0 && target.swiftFiles >= 0 && target.resources >= 0
                     && target.scripts >= 0
@@ -106,6 +108,7 @@ struct BuildReport: Codable {
             "Build \(success ? "succeeded" : "failed") in \(Int(wallMs)) ms, \(targets.count) targets, \(jobs) jobs",
             "Code reuse \(hits)/\(compilation.count), link-only \(relinks)",
         ]
+        if let parallelTargets { lines.append("Maximum parallel targets  \(parallelTargets)") }
         if !success && targets.isEmpty { lines.append("Build stopped before the target plan was ready.") }
         let categories = Dictionary(grouping: tools, by: \.tool)
             .map { ($0, $1.count, $1.reduce(0) { $0 + $1.elapsedMs }) }

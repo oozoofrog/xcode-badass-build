@@ -136,17 +136,65 @@ def verify(root, edited=""):
     subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
 
 
+def tune(root, tool):
+    state = root.parent / "state"
+    common = ["--workspace", "Suite.xcworkspace", "--target", "Messages", "--state-dir", state]
+    before = {name: ((root / name).read_bytes(), (root / name).stat().st_mtime_ns) for name in SOURCES}
+    if "--allow-scripts" not in run(root, "tune-untrusted", tool, "tune", *common, fails=True):
+        raise RuntimeError("Expected explicit trust before running tuning scripts")
+    run(root, "tune", tool, "tune", *common, "--allow-scripts", "--probe", "Host.swift",
+        "--rounds", "3", "--candidates", "targets-2,T5:batch-1")
+    for name, stamp in before.items():
+        path = root / name
+        if stamp != (path.read_bytes(), path.stat().st_mtime_ns):
+            raise RuntimeError(f"Tuning changed the original {name}")
+    folder = root.parent / "export"
+    run(root, "export", tool, "export", *common, "--to", folder)
+    text = (folder / "report.json").read_text()
+    report = json.loads(text)
+    if (any(value in text for value in (str(root), "Messages", "Host.swift", "Glance", "SwiftLint"))
+            or not report["complete"] or len(report["samples"]) != 36 or len(report["targets"]) != 6):
+        raise RuntimeError("Missing or unredacted tuning evidence")
+    for sample in report["samples"]:
+        if sample.get("failure") or sample["markerPresent"] != (sample["step"] == "edit"):
+            raise RuntimeError("Failed workspace tuning probe")
+        if "targetBatch" in sample["schedule"]:
+            root_job = next(event for event in sample["compilation"] if event["target"] == 5)
+            if root_job["mode"] != "incremental" or root_job.get("batches") != 1:
+                raise RuntimeError("Expected targeted batching on T5")
+    review = run(root, "review-tuning", tool, "review", "--report", folder)
+    chosen = review.split("selected = ")[1].splitlines()[0]
+    profile = run(root, "profile", tool, "profile", *common, "--verbose", "--allow-scripts")
+    if "T5 Messages" not in profile or "Current build schedule = " + chosen not in profile:
+        raise RuntimeError("Missing local target mapping or selected profile")
+    applied = run(root, "profiled-build", tool, "build", *common, "--allow-scripts",
+                  "--build-dir", root.parent / "profiled")
+    if "[profile] " + chosen not in applied:
+        raise RuntimeError("A verified workspace profile was not applied")
+    bypass = run(root, "bypass", tool, "build", *common, "--allow-scripts", "--no-profile",
+                 "--build-dir", root.parent / "profiled")
+    if "[profile]" in bypass:
+        raise RuntimeError("Expected explicit profile bypass")
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", root.parent / "profiled/Messages.app"], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xbb", type=Path, required=True)
     parser.add_argument("--tuist", default="tuist")
     parser.add_argument("--output", type=Path, required=True, help="New directory")
+    parser.add_argument("--check-tuning", action="store_true", help="Also validate isolated full-workspace tuning")
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
+    if args.check_tuning:
+        root = root / "checkout"
+        root.mkdir()
     for name, content in SOURCES.items():
         (root / name).write_text(content)
     run(root, "generate", args.tuist, "generate", "--no-open")
+    if args.check_tuning:
+        tune(root, args.xbb.resolve())
     command = [args.xbb.resolve(), "build", "--workspace", "Suite.xcworkspace", "--sdk", "iphonesimulator",
                "--target", "Messages", "--build-dir", "products", "--no-profile"]
     refused = run(root, "untrusted", *command, fails=True)

@@ -67,11 +67,14 @@ struct Compiler {
     var importedFrameworks: [URL] = []
     var frameworkSignatures = [URL: FrameworkSignature]()
     var driverTemplates: DriverTemplates?
+    var workspaceSchedule: Schedule?
     var inheritedBinaries: [BinarySlice] = []
     var plugins = [String: URL]()
     var pluginSupport: URL?
 
-    private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
+    private var schedule: Schedule {
+        workspaceSchedule ?? options.schedule.forTarget(target.name, selected: options.scheduledTarget)
+    }
 
     func list(_ key: String) throws -> [String] {
         try words(settings[key] ?? "")

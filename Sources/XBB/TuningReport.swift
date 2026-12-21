@@ -1,6 +1,8 @@
 import Foundation
 
 struct TargetSummary: Codable, Equatable {
+    static let kinds: Set<String> = ["library", "app", "extension", "framework", "bundle", "tool", "container"]
+    var compiles: Bool { kind != "bundle" && kind != "container" }
     let id: Int
     let sdk: String
     let kind: String
@@ -85,7 +87,7 @@ struct TuningReport: Codable {
             }),
             targets.allSatisfy({ t in
                 t.swiftFiles >= 0 && t.swiftBytes >= 0 && t.resources >= 0 && sdkVersions[t.sdk] != nil
-                    && ["library", "app", "extension", "framework"].contains(t.kind)
+                    && TargetSummary.kinds.contains(t.kind)
                     && t.dependencies.allSatisfy { $0 >= 0 && $0 < t.id }
             }),
             (state != .finished && probeIndex == -1)
@@ -96,6 +98,7 @@ struct TuningReport: Codable {
         selected = .baseline
         results = []
         var best = Double.infinity
+        let compiledTargets = targets.filter(\.compiles).map(\.id)
         for candidate in candidates {
             let measured = samples.filter { $0.schedule == candidate }
             let valid =
@@ -106,7 +109,7 @@ struct TuningReport: Codable {
                         && trial.allSatisfy {
                             $0.failure == nil && $0.markerPresent == ($0.step == .edit)
                                 && !$0.tools.isEmpty && $0.tools.allSatisfy({ $0.status == 0 })
-                                && $0.compilation.map(\.target).sorted() == Array(targets.indices)
+                                && $0.compilation.map(\.target).sorted() == compiledTargets
                         }
                 }
             guard valid else {
@@ -188,7 +191,7 @@ struct TuningReport: Codable {
             "Each round has a fresh build, a real Swift edit, and a revert. The marker must be absent, present, absent.",
             "Incremental medians include both edit directions. A candidate needs three or more measured rounds, no median regression, and at least 3% average relative improvement across both medians. The lowest sum of normalized medians wins.",
             "", "~~~", summary, "~~~", "", "## Evidence for the next experiment", "",
-            "The root is T\(targets.count - 1). The probe is source S\(probeIndex) there. Use xbb inspect locally to map IDs to paths.",
+            "The root is T\(targets.count - 1). The probe is source S\(probeIndex) there. Use xbb profile --verbose locally to map IDs to paths.",
             "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs. A relink reuses every caller object.",
             "Verification covers signatures, bundle inventory, semantic plists, stable resources and marker transitions. It does not test runtime behavior.",
             "",

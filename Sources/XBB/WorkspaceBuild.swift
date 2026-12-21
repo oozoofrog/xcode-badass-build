@@ -23,6 +23,8 @@ extension WorkspaceGraph {
         return try await withWorkspace(directory) { state in
             let jobs = try plan(root: root, options: options, tools: tools, directory: directory, state: state)
             guard let result = jobs.last?.output else { throw BuildError("Empty workspace plan") }
+            let schedule = try Tuner.workspaceSchedule(options, jobs: jobs, scratch: state)
+            let limit = if case .parallelTargets(let count) = schedule { count } else { options.jobs }
             if let trace = options.trace, trace.reporting {
                 trace.configure(
                     jobs.map {
@@ -30,14 +32,14 @@ extension WorkspaceGraph {
                             $0.id, workspaceID: $0.node, target: $0.compiler.target,
                             sdk: $0.compiler.tools.sdk.rawValue,
                             dependencies: Array($0.dependencies))
-                    })
+                    }, parallelTargets: limit)
             }
-            try await run(jobs, state: state, limit: options.jobs)
+            try await run(jobs, state: state, limit: limit, schedule: schedule)
             return result
         }
     }
 
-    private struct Job {
+    struct Job {
         let id: Int
         let node: Int
         let dependencies: Set<Int>
@@ -53,7 +55,7 @@ extension WorkspaceGraph {
     }
 
     // Each edge releases its consumer once. No rescanning pending jobs as wide layers complete.
-    private func run(_ jobs: [Job], state: URL, limit: Int) async throws {
+    private func run(_ jobs: [Job], state: URL, limit: Int, schedule: Schedule?) async throws {
         var waiting = jobs.map { $0.dependencies.count }
         var consumers = Array(repeating: [Int](), count: jobs.count)
         var links = [URL: Int]()
@@ -73,6 +75,15 @@ extension WorkspaceGraph {
                     let job = jobs[ready[cursor]]
                     cursor += 1
                     var task = job.compiler
+                    if schedule == nil, task.target.isFramework, job.dependencies.isEmpty, task.options.useProfile {
+                        var local = task.options
+                        try Tuner.applyFrameworkProfile(to: &local, scratch: task.work.appending(path: "manifests"))
+                        task.workspaceSchedule = local.schedule
+                    } else if case .targetBatch(let index, _) = schedule {
+                        task.workspaceSchedule = job.id == index ? schedule : .baseline
+                    } else {
+                        task.workspaceSchedule = schedule
+                    }
                     if task.target.isFramework { task.driverTemplates = templates }
                     for url in task.importedFrameworks + task.target.embeddedFrameworks.map(\.source) {
                         task.frameworkSignatures[url] = signatures[url]
@@ -126,7 +137,7 @@ extension WorkspaceGraph {
 
     /// Resolve the complete plan before invoking the first compiler. A dependency may
     /// produce distinct modules for a phone app, its watch companion and a host tool.
-    private func plan(root: Int, options: Options, tools: Toolchain, directory: URL, state: URL) throws -> [Job] {
+    func plan(root: Int, options: Options, tools: Toolchain, directory: URL, state: URL) throws -> [Job] {
         let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
         var jobs = [Job]()
         var planned = [Destination: Int]()
@@ -242,10 +253,7 @@ extension WorkspaceGraph {
             local.project = project.file
             local.target = item.name
             local.sdk = sdk
-            if item.isFramework && dependencies.isEmpty {
-                try Tuner.applyFrameworkProfile(to: &local, scratch: work.appending(path: "manifests"))
-            }
-            if options.trace?.reporting == true { runner.job = jobs.count }
+            if options.trace != nil { runner.job = jobs.count }
             var compiler = Compiler(
                 target: item, settings: settings, options: local, tools: platform,
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])

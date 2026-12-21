@@ -1,5 +1,21 @@
 import Foundation
 
+extension BuildTarget {
+    // Trial output directories have random names. Treat generated inputs as
+    // outputs of their declared scripts, never as editable checkout sources.
+    fileprivate var scriptDirectory: String? {
+        guard let path = settings["TARGET_TEMP_DIR"], !path.isEmpty,
+            settings["DERIVED_FILE_DIR"] == path + "/DerivedSources"
+        else { return nil }
+        return path
+    }
+
+    fileprivate func stablePath(_ path: String) -> String {
+        guard let scriptDirectory else { return path }
+        return path.replacingOccurrences(of: scriptDirectory, with: "<TARGET_TEMP_DIR>")
+    }
+}
+
 struct TuningGraph {
     let targets: [BuildTarget]
     let summary: [TargetSummary]
@@ -12,26 +28,46 @@ struct TuningGraph {
     private let rootPrefix: String
     let modern: Bool
     let projectFile: URL
+    private let manifests: Set<URL>
+    private let products: Set<URL>
+    var isWorkspace: Bool { !products.isEmpty }
 
     var requiresGit: Bool {
         targets.contains { $0.settings["XBB_PROVENANCE"] == "YES" || $0.settings["XBB_SWIFTLINT"] == "YES" }
     }
 
-    init(_ options: Options, scratch: URL) throws {
+    init(_ options: Options, scratch: URL, workspaceJobs: [WorkspaceGraph.Job]? = nil) throws {
         let project = options.project
         root = project.deletingLastPathComponent()
         rootPrefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         let runner = Runner(directory: root, verbose: options.verbose, trace: options.trace)
         self.runner = runner
-        let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
-        let bin = URL(fileURLWithPath: swift).deletingLastPathComponent()
-        let tools = try Toolchain(options.sdk, bin: bin, runner: runner)
+        let tools: Toolchain
+        if let selected = workspaceJobs?.last?.compiler.tools {
+            tools = selected
+        } else {
+            let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
+            tools = try Toolchain(
+                options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
+        }
         self.tools = tools
         let modern = FileManager.default.fileExists(atPath: project.appendingPathComponent("project.xcproj").path)
         self.modern = modern
-        projectFile = project.appendingPathComponent(modern ? "project.xcproj" : "project.pbxproj")
+        let workspace = project.pathExtension == "xcworkspace"
+        projectFile = project.appendingPathComponent(
+            workspace ? "contents.xcworkspacedata" : modern ? "project.xcproj" : "project.pbxproj")
+        var plan = [WorkspaceGraph.Job]()
         let targets: [BuildTarget]
-        if modern {
+        if workspace, let name = options.target {
+            if let workspaceJobs {
+                plan = workspaceJobs
+            } else {
+                let graph = try WorkspaceGraph(project)
+                plan = try graph.plan(
+                    root: graph.select(name), options: options, tools: tools, directory: scratch, state: scratch)
+            }
+            targets = plan.map(\.compiler.target)
+        } else if modern {
             targets = try ModernProject.load(
                 project, target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue)
         } else {
@@ -44,12 +80,15 @@ struct TuningGraph {
                 minimumOS: raw.last?.settings[options.sdk.platform.deployment] ?? tools.version)
             targets = try packages.expand(raw)
         }
-        guard targets.last?.isApp == true, Set(targets.map(\.name)).count == targets.count else {
+        guard targets.last?.isApp == true, workspace || Set(targets.map(\.name)).count == targets.count else {
             throw BuildError("Expected unique targets and one root application")
         }
         self.targets = targets
         var platforms = [options.sdk: tools]
-        let ids = Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($1.name, $0) })
+        manifests = Set(plan.map { $0.compiler.options.project.appending(path: "project.pbxproj") })
+        let products = Set(plan.map(\.output))
+        self.products = products
+        let ids = workspace ? [:] : Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($1.name, $0) })
         var items: [TargetSummary] = []
         var keys = [
             options.sdk.rawValue, options.configuration, String(options.jobs), tools.identity,
@@ -57,29 +96,46 @@ struct TuningGraph {
             String(ProcessInfo.processInfo.physicalMemory), ProcessInfo.processInfo.operatingSystemVersionString,
         ]
         for (index, target) in targets.enumerated() {
-            let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? options.sdk
-            if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: bin, runner: runner) }
+            let sdk =
+                workspace
+                ? plan[index].compiler.tools.sdk : SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? options.sdk
+            if workspace { platforms[sdk] = plan[index].compiler.tools }
+            if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: tools.bin, runner: runner) }
             let files = target.sources.filter { $0.pathExtension == "swift" }
             // Generated inputs can be absent until the trusted pre-build phases run.
             let bytes = try files.reduce(0) { size, file in
-                if !target.scripts.isEmpty, !FileManager.default.fileExists(atPath: file.path) { return size }
+                if target.stablePath(file.path) != file.path { return size }
                 return try size + (file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
             }
             let kind = target.reportKind
-            let deps = try target.dependencies.map { name in
-                guard let id = ids[name] else { throw BuildError("Missing target dependency") }
-                return id
-            }
+            let deps =
+                try workspace
+                ? plan[index].dependencies.sorted()
+                : target.dependencies.map { name in
+                    guard let id = ids[name] else { throw BuildError("Missing target dependency") }
+                    return id
+                }
             items.append(
                 TargetSummary(
                     id: index, sdk: sdk.rawValue, kind: kind, dependencies: deps, swiftFiles: files.count,
                     swiftBytes: bytes, resources: target.resources.count))
             // Source contents are deliberately excluded so normal code edits keep the profile.
             keys += try [
-                platforms[sdk]!.identity, target.name, kind, String(bytes <= 128 * 1024), digest(target.settings),
+                platforms[sdk]!.identity, target.name, kind, String(bytes <= 128 * 1024),
+                digest(target.settings.mapValues(target.stablePath)),
                 target.sdkLinkDigest(),
-                digest(target.sources.map(\.path)), digest(target.resources.map(\.path)), digest(deps),
+                digest(target.sources.map { target.stablePath($0.path) }),
+                digest(
+                    target.resources.map { products.contains($0) ? $0.lastPathComponent : target.stablePath($0.path) }),
+                digest(deps),
             ]
+            if workspace {
+                keys += try [
+                    digest(target.linkedFrameworks.map(\.lastPathComponent)),
+                    digest(target.embeddedFrameworks.map(\.source.lastPathComponent)),
+                    digest(target.scripts.map(\.body)),
+                ]
+            }
         }
         self.platforms = platforms
         versions = Dictionary(uniqueKeysWithValues: platforms.map { ($0.key.rawValue, $0.value.version) })
@@ -99,7 +155,9 @@ struct TuningGraph {
         let other = Set(targets.dropLast().flatMap(\.sources).map { $0.resolvingSymlinksInPath().path })
         let files = targets.last!.sources.filter { $0.pathExtension == "swift" }
         let choices = try files.enumerated().compactMap { i, file -> (Int, URL)? in
-            guard !other.contains(file.resolvingSymlinksInPath().path) else { return nil }
+            guard targets.last!.stablePath(file.path) == file.path,
+                !other.contains(file.resolvingSymlinksInPath().path)
+            else { return nil }
             let path = try relative(file)
             if let preferred, preferred != path { return nil }
             return (i, file)
@@ -117,21 +175,29 @@ struct TuningGraph {
             throw TrialFailure.changedInputs
         }
         for (original, isolated) in zip(targets, copy.targets) {
-            let inputs = original.sources + original.resources
-            let copied = isolated.sources + isolated.resources
-            func normalized(_ settings: [String: String], _ base: URL) -> [String: String] {
-                settings.mapValues { $0.replacingOccurrences(of: base.path, with: "<ROOT>") }
+            func normalized(_ target: BuildTarget, _ base: URL) -> [String: String] {
+                target.settings.mapValues { target.stablePath($0).replacingOccurrences(of: base.path, with: "<ROOT>") }
             }
-            guard try inputs.map(relative) == copied.map(copy.relative),
-                normalized(original.settings, root) == normalized(isolated.settings, copy.root),
+            guard try sourceInputs(original).map(relative) == copy.sourceInputs(isolated).map(copy.relative),
+                normalized(original, root) == normalized(isolated, copy.root),
                 original.frameworks == isolated.frameworks, original.sdkLibraries == isolated.sdkLibraries
             else { throw TrialFailure.changedInputs }
         }
     }
 
+    private func sourceInputs(_ target: BuildTarget) -> [URL] {
+        (target.sources + target.resources).filter { !products.contains($0) && target.stablePath($0.path) == $0.path }
+    }
+
     func inputDigest() throws -> String {
-        var inputs = Set(targets.flatMap { $0.sources + $0.resources })
+        var inputs = manifests.union(targets.flatMap(sourceInputs))
         for target in targets {
+            let base = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
+            for phase in target.scripts {
+                var env = target.settings
+                let files = try phase.paths(environment: &env, directory: base)
+                inputs.formUnion(files.inputs.filter { target.stablePath($0.path) == $0.path })
+            }
             inputs.formUnion(target.headers.map(\.source))
             inputs.formUnion(target.binaryLinks.map(\.container))
             for key in [
@@ -139,7 +205,7 @@ struct TuningGraph {
                 "MODULEMAP_FILE", "MODULEMAP_PRIVATE_FILE",
             ] {
                 if let value = target.settings[key], !value.isEmpty {
-                    inputs.insert(URL(fileURLWithPath: value, relativeTo: root).standardizedFileURL)
+                    inputs.insert(URL(fileURLWithPath: value, relativeTo: base).standardizedFileURL)
                 }
             }
         }
@@ -150,6 +216,14 @@ struct TuningGraph {
 
     func candidates(jobs: Int) -> [Schedule] {
         let count = summary.last?.swiftFiles ?? 0
+        if isWorkspace, let root = summary.last {
+            if summary.filter(\.compiles).count >= max(8, jobs) {
+                return [
+                    .parallelTargets(min(64, max(1, jobs / 2))), .parallelTargets(min(128, jobs + max(1, jobs / 2))),
+                ]
+            }
+            return [.whole, .targetBatch(target: root.id, count: min(4, jobs))]
+        }
         if count > 64 {
             return [.batch(max(1, min(4, jobs / 3))), .batch(min(128, max(2, jobs * 2 / 3)))]
         }

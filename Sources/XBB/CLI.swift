@@ -40,7 +40,8 @@ struct Options {
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
                     [--summary-only]
         xbb build   --workspace App.xcworkspace --target Name --sdk iphonesimulator
-        xbb tune    --workspace App.xcworkspace --target StandaloneFramework --sdk iphonesimulator
+        xbb tune    --workspace App.xcworkspace --target Name --sdk iphonesimulator [--allow-scripts]
+                    [--candidates targets-6,targets-12,whole]
         xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
                     --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
         xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,T0:batch-6] [--probe Relative/File.swift]
@@ -98,9 +99,9 @@ struct Options {
             } else {
                 allowed.formUnion(["--candidates", "--probe"])
             }
-        case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe", "--workspace"])
+        case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe", "--workspace", "--allow-scripts"])
         case .export: allowed.formUnion(["--to", "--workspace"])
-        case .profile: allowed.insert("--workspace")
+        case .profile: allowed.formUnion(["--workspace", "--allow-scripts"])
         case .review: allowed = ["--report", "--compare"]
         }
         while let key = it.next() {
@@ -170,8 +171,17 @@ struct Options {
                 if action == .build && target == nil { throw BuildError("Select a workspace target with --target") }
                 project = workspace
             } else {
-                guard let target else { throw BuildError("Select a standalone target with --target") }
-                project = try WorkspaceGraph(workspace).project(for: target)
+                guard let target else { throw BuildError("Select a workspace target with --target") }
+                let graph = try WorkspaceGraph(workspace)
+                let index = try graph.select(target)
+                let node = graph.nodes[index]
+                let owner = graph.projects[node.project]
+                let app = try owner.object(node.id).isApplication
+                let linked =
+                    try app
+                    && !graph.inspect(index, configuration: configuration, sdk: sdk.rawValue, planning: true).edges
+                        .isEmpty
+                project = linked ? workspace : owner.file
             }
         } else if let path = flags["--project"] {
             project = URL(fileURLWithPath: path).standardizedFileURL
@@ -182,9 +192,7 @@ struct Options {
             guard candidates.count == 1 else { throw BuildError("Select one .xcodeproj with --project") }
             project = candidates[0]
         }
-        guard
-            project.pathExtension == (workspace != nil && (inventory || action == .build) ? "xcworkspace" : "xcodeproj")
-        else {
+        guard project.pathExtension == "xcodeproj" || project == workspace else {
             throw BuildError("Expected an .xcodeproj directory")
         }
         output =

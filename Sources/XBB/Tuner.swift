@@ -14,6 +14,7 @@ struct ActiveProfile: Codable {
         evidenceDigest = try digest([String(schema), signature, runID.uuidString, selected.label])
     }
     func matches(_ graph: TuningGraph) throws -> Bool {
+        if case .parallelTargets = selected, !graph.isWorkspace { return false }
         guard schema == TuningReport.schemaVersion, signature == graph.signature, selected.supports(graph.summary),
             try Schedule.parse(selected.label) == selected
         else { return false }
@@ -37,6 +38,17 @@ enum Tuner {
         let graph = try TuningGraph(options, scratch: scratch)
         options.schedule = try active(options, graph: graph)
         if case .targetBatch = options.schedule { options.scheduledTarget = target }
+    }
+
+    static func workspaceSchedule(_ options: Options, jobs: [WorkspaceGraph.Job], scratch: URL) throws -> Schedule? {
+        if options.command == .tune { return options.schedule }
+        guard options.useProfile, options.project.pathExtension == "xcworkspace", let target = options.target else {
+            return nil
+        }
+        let file = try storage(options, target: target).appending(path: "active.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let graph = try TuningGraph(options, scratch: scratch, workspaceJobs: jobs)
+        return try active(options, graph: graph)
     }
 
     static func active(_ options: Options, graph: TuningGraph) throws -> Schedule {
@@ -109,15 +121,7 @@ enum Tuner {
             return
         }
         guard let graph = prepared else { throw BuildError("No project graph") }
-        if options.command == .profile {
-            let chosen = try active(options, graph: graph)
-            print("Current build schedule = \(chosen.label)")
-            if files.fileExists(atPath: last.path) {
-                print("Last tuning run\n" + (try TuningReport.read(last)).summary)
-            }
-            return
-        }
-        if options.command == .inspect {
+        if options.command == .inspect || (options.command == .profile && options.verbose) {
             for (target, summary) in zip(graph.targets, graph.summary) {
                 print(
                     "T\(summary.id) \(target.name) [\(summary.sdk)] \(summary.kind) • \(summary.swiftFiles) Swift files • \(summary.resources) resources • depends on \(summary.dependencies)"
@@ -135,6 +139,16 @@ enum Tuner {
             print(
                 "Candidates "
                     + (options.candidates ?? graph.candidates(jobs: options.jobs)).map(\.label).joined(separator: ", "))
+        }
+        if options.command == .profile {
+            let chosen = try active(options, graph: graph)
+            print("Current build schedule = \(chosen.label)")
+            if files.fileExists(atPath: last.path) {
+                print("Last tuning run\n" + (try TuningReport.read(last)).summary)
+            }
+            return
+        }
+        if options.command == .inspect {
             print("Active schedule = " + (try active(options, graph: graph)).label)
             return
         }
@@ -143,7 +157,9 @@ enum Tuner {
         }
         guard options.command == .tune,
             options.configuration == "Debug"
-                || graph.targets.allSatisfy({ $0.settings["SWIFT_OPTIMIZATION_LEVEL"] == "-Onone" })
+                || zip(graph.targets, graph.summary).allSatisfy({
+                    $1.swiftFiles == 0 || $0.settings["SWIFT_OPTIMIZATION_LEVEL"] == "-Onone"
+                })
         else {
             throw BuildError("Tuning requires Debug or an explicit -Onone configuration")
         }
@@ -164,6 +180,9 @@ enum Tuner {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let last = store.appendingPathComponent("latest.json")
         let schedules = [Schedule.baseline] + (options.candidates ?? graph.candidates(jobs: options.jobs))
+        for case .parallelTargets in schedules where !graph.isWorkspace {
+            throw BuildError("targets-N requires an app with workspace dependencies")
+        }
         for candidate in schedules where !candidate.supports(graph.summary) {
             throw BuildError("Invalid Swift target in \(candidate.label). Run xbb inspect for this project.")
         }
@@ -209,7 +228,7 @@ enum Tuner {
                     defer { try? FileManager.default.removeItem(at: trial.output) }
                     for step in TrialStep.allCases {
                         try workspace.setEdited(step == .edit)
-                        let trace = BuildTrace(copy.targets.map(\.name))
+                        let trace = BuildTrace(copy.isWorkspace ? [] : copy.targets.map(\.name))
                         trial.trace = trace
                         let started = trace.start
                         var elapsed: Double?
@@ -226,7 +245,7 @@ enum Tuner {
                             print("Trial error: \(error)")
                         }
                         let (events, compiles) = trace.snapshot()
-                        if failure == nil && compiles.map(\.target) != Array(graph.targets.indices) {
+                        if failure == nil && compiles.map(\.target) != graph.summary.filter(\.compiles).map(\.id) {
                             failure = .incompleteTrace
                         }
                         let sample = TrialSample(

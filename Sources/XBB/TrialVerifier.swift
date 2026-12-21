@@ -12,15 +12,32 @@ struct TrialVerifier {
             throw TrialFailure.missingExecutable
         }
         var files = [URL]()
+        var frameworks = [URL]()
         for case let path as URL in enumerator {
             if ["app", "appex"].contains(path.pathExtension) { products.append(path) }
+            if path.pathExtension == "framework" { frameworks.append(path) }
             if (try path.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true { files.append(path) }
         }
         var skip = Set<String>()
         var inventory = [String: Data]()
         var matches = false
-        let bundles = graph.targets.filter(\.isApp)
+        let bundles = graph.targets.filter {
+            $0.isApp && !$0.isHostTool && !$0.isResourceBundle && (!graph.isWorkspace || !$0.isFramework)
+        }
         guard products.count == bundles.count else { throw TrialFailure.bundleMismatch }
+        if graph.isWorkspace {
+            let embedded = graph.targets.flatMap(\.embeddedFrameworks).map(\.source).filter {
+                $0.pathExtension == "framework"
+            }
+            guard frameworks.map(\.lastPathComponent).sorted() == embedded.map(\.lastPathComponent).sorted() else {
+                throw TrialFailure.bundleMismatch
+            }
+            for framework in frameworks {
+                let image = framework.appending(path: framework.deletingPathExtension().lastPathComponent)
+                guard manager.isExecutableFile(atPath: image.path) else { throw TrialFailure.missingExecutable }
+                skip.insert(image.path)
+            }
+        }
         for product in products {
             let mac = product.appendingPathComponent("Contents/Info.plist")
             let isMac = manager.fileExists(atPath: mac.path)
@@ -40,7 +57,10 @@ struct TrialVerifier {
                 guard matches == edited else { throw TrialFailure.markerMismatch }
             }
             if target.settings["CODE_SIGNING_ALLOWED"] != "NO" {
-                do { try graph.runner.run("/usr/bin/codesign", ["--verify", "--strict", product.path]) } catch {
+                let flags = graph.isWorkspace && product == app ? ["--deep"] : []
+                do {
+                    try graph.runner.run("/usr/bin/codesign", ["--verify", "--strict"] + flags + [product.path])
+                } catch {
                     throw TrialFailure.invalidSignature
                 }
             }

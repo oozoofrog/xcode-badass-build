@@ -105,7 +105,7 @@ extension Compiler {
 
     func runScripts(product: URL? = nil) throws {
         for phase in target.scripts where phase.post == (product != nil) {
-            guard options.command == .build, options.allowScripts,
+            guard options.command == .build || options.command == .tune, options.allowScripts,
                 let temp = settings["TARGET_TEMP_DIR"], let derived = settings["DERIVED_FILE_DIR"]
             else { throw BuildError("Use --allow-scripts only for trusted builds") }
             var env = settings
