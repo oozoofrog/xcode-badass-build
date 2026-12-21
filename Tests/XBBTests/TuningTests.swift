@@ -32,7 +32,10 @@ final class TuningTests: XCTestCase {
         }
     }
 
-    private func evidence(rounds: Int = 3, clean: Double = 82, edit: Double = 90, badMarker: Bool = false) throws
+    private func evidence(
+        rounds: Int = 3, clean: Double = 82, edit: Double = 90, badMarker: Bool = false,
+        drift: Double = 0
+    ) throws
         -> TuningReport
     {
         let key = String(repeating: "a", count: 64)
@@ -49,7 +52,8 @@ final class TuningTests: XCTestCase {
             for candidate in result.candidates {
                 for step in TrialStep.allCases {
                     let base = candidate == .baseline
-                    let time = round == 0 ? (base ? 1.0 : 2000.0) : (base ? 100 : (step == .clean ? clean : edit))
+                    let cost = base ? 100 : (step == .clean ? clean : edit)
+                    let time = round == 0 ? (base ? 1.0 : 2000.0) : cost + Double(round) * drift
                     result.samples.append(
                         TrialSample(
                             round: round, schedule: candidate, step: step, wallMs: time,
@@ -77,6 +81,52 @@ final class TuningTests: XCTestCase {
         XCTAssertEqual(try evidence(clean: 56, edit: 103).selected, .baseline)
         XCTAssertEqual(try evidence(clean: 99, edit: 98).selected, .baseline)
         XCTAssertEqual(try evidence(badMarker: true).selected, .baseline)
+    }
+
+    func testLoadCheckRecognizesIndependentBuildsAndIgnoresOwnDescendants() throws {
+        let parents: [pid_t: pid_t] = [3: 1, 4: 3, 5: 4, 6: 1]
+        XCTAssertEqual(BuildActivity.classify(owner: 3, parents: parents, builds: [3, 5]), .noMatch)
+        XCTAssertEqual(BuildActivity.classify(owner: 3, parents: parents, builds: [5, 6]), .detected)
+        XCTAssertEqual(BuildActivity.classify(owner: 3, parents: [:], builds: []), .unavailable)
+        XCTAssertNotEqual(BuildActivity.sample(), .unavailable)
+        let project = ["--project", "/tmp/Example.xcodeproj"]
+        XCTAssertTrue(try Options(["tune", "--check-load"] + project).checkLoad)
+        XCTAssertFalse(try Options(["tune"] + project).checkLoad)
+        XCTAssertThrowsError(try Options(["build", "--check-load"] + project))
+    }
+
+    func testExcludeAnEntireRoundEvenIfOnlyOneCandidateOverlaps() throws {
+        var report = try evidence(rounds: 4, drift: 1)
+        let unchecked = report
+        for i in report.samples.indices {
+            let sample = report.samples[i]
+            let busy =
+                sample.round == 0 || (sample.round == 1 && sample.schedule == .batch(2) && sample.step == .restore)
+            report.samples[i].activity = busy ? .detected : .noMatch
+        }
+        try report.evaluate()
+        XCTAssertEqual(report.usableRounds, 3)
+        XCTAssertEqual(report.selected, .batch(2))
+        XCTAssertEqual(report.results.first?.cleanMs, 103)
+        XCTAssertEqual(report.results.last?.incrementalMs, 93)
+        XCTAssertTrue(try unchecked.compare(to: report).contains("unchecked → 3/4 kept"))
+        XCTAssertTrue(try report.checked().review.contains("Excluded round 1 for all schedules"))
+        XCTAssertFalse(report.review.contains("Excluded round 0"))
+        let index = try XCTUnwrap(report.samples.firstIndex { $0.round == 2 })
+        report.samples[index].activity = .unavailable
+        XCTAssertThrowsError(try report.checked())
+        try report.evaluate()
+        XCTAssertEqual(report.usableRounds, 2)
+        XCTAssertEqual(report.selected, .baseline)
+        XCTAssertEqual(report.results.last?.verdict, .diagnostic)
+        for i in report.samples.indices { report.samples[i].activity = .detected }
+        try report.evaluate()
+        XCTAssertEqual(report.usableRounds, 0)
+        XCTAssertTrue(report.results.allSatisfy { $0.cleanMs == nil && $0.incrementalMs == nil })
+        XCTAssertTrue(report.results.allSatisfy(\.verified))
+        XCTAssertTrue(try report.checked().review.contains("no usable rounds"))
+        report.samples[index].activity = nil
+        XCTAssertThrowsError(try report.evaluate())
     }
 
     func testOfflineReviewDetectsMissingEvidenceAndCorruption() throws {

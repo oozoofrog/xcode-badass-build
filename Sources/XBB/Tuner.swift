@@ -106,7 +106,7 @@ enum Tuner {
             if let other = options.comparison {
                 print(try report.compare(to: TuningReport.read(resolve(other))))
             } else {
-                print(report.review)
+                print(report.review, terminator: "")
             }
             return
         }
@@ -240,6 +240,7 @@ enum Tuner {
                     defer { try? FileManager.default.removeItem(at: trial.output) }
                     for step in TrialStep.allCases {
                         try workspace.setEdited(step == .edit)
+                        let activity = options.checkLoad ? BuildActivity.start() : nil
                         let trace = BuildTrace(copy.isWorkspace ? [] : copy.targets.map(\.name))
                         trial.trace = trace
                         let started = trace.start
@@ -249,11 +250,13 @@ enum Tuner {
                         do {
                             let app = try await build(trial)
                             elapsed = milliseconds(started.duration(to: .now))
+                            activity?.cancel()
                             marker = try verifier.check(
                                 app, graph: copy, probeTarget: probe.target, probe: workspace.probe,
                                 edited: step == .edit)
                         } catch {
                             elapsed = elapsed ?? milliseconds(started.duration(to: .now))
+                            activity?.cancel()
                             failure = (error as? TrialFailure) ?? .buildFailed
                             print("Trial error: \(error)")
                         }
@@ -263,7 +266,8 @@ enum Tuner {
                         }
                         let sample = TrialSample(
                             round: round, schedule: schedule, step: step, wallMs: elapsed!, tools: events,
-                            compilation: compiles, markerPresent: marker, failure: failure)
+                            compilation: compiles, markerPresent: marker, failure: failure,
+                            activity: await activity?.value)
                         report.samples.append(sample)
                         print(
                             "[tune] round \(round) \(schedule.label) \(step.rawValue) \(Int(sample.wallMs))ms \(failure?.rawValue ?? "verified")"
@@ -292,11 +296,11 @@ enum Tuner {
         try report.evaluate()
         try report.save(store.appendingPathComponent("latest.json"))
         print(report.summary)
-        guard report.results.first?.cleanMs != nil, report.results.dropFirst().contains(where: { $0.cleanMs != nil })
+        guard report.results.first?.verified == true, report.results.dropFirst().contains(where: \.verified)
         else {
             throw BuildError("No verified comparison. Export the latest report for failure evidence.")
         }
-        guard report.rounds >= 3 else {
+        guard report.usableRounds >= 3 else {
             print("Diagnostic only. The active profile was not changed.")
             return
         }

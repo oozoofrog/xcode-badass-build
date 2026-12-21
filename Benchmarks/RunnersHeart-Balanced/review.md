@@ -85,4 +85,3 @@ Active time merges overlapping invocations of the same tool within each build. D
 3. Tie a proposed XBB change to a measured bottleneck. Inspect Compiler.swift for scheduling, ModernBuild.swift for embedded products, and Build.swift for dependency ordering.
 4. To isolate a single Swift target, try xbb tune --candidates T<id>:batch-<count> with IDs from this graph. All other targets will use the default policy.
 5. Repeat xbb tune with the same candidate list and probe. Check both medians, verification failures, variation and the cost of the default path before recommending a change.
-

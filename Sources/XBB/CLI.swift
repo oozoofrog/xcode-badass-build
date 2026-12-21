@@ -45,13 +45,14 @@ struct Options {
         xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
                     --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
         xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,balanced-5,T0:batch-6]
-                    [--probe Relative/File.swift] [--probe-kind declaration|body]
+                    [--probe Relative/File.swift] [--probe-kind declaration|body] [--check-load]
         xbb export  --to NEW_DIRECTORY
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
 
         Default target is the only app. Defaults to Debug, macosx and .xbb/<configuration>-<sdk>.
         Tune measures fresh builds and reversible edits on isolated copies. A short trial
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
+        --check-load excludes whole rounds with other detected builds or unavailable samples.
         Only build trusted projects. Export contains timing and anonymized graph data.
         --allow-scripts runs project shell phases with your user privileges.
         """
@@ -60,6 +61,7 @@ struct Options {
     let inventory: Bool
     let summaryOnly: Bool
     let preflight: Bool
+    let checkLoad: Bool
     var project: URL
     var target: String?
     let configuration: String
@@ -107,7 +109,9 @@ struct Options {
                 allowed.formUnion(["--candidates", "--probe"])
             }
         case .tune:
-            allowed.formUnion(["--rounds", "--candidates", "--probe", "--probe-kind", "--workspace", "--allow-scripts"])
+            allowed.formUnion([
+                "--rounds", "--candidates", "--probe", "--probe-kind", "--workspace", "--allow-scripts", "--check-load",
+            ])
         case .export: allowed.formUnion(["--to", "--workspace"])
         case .profile: allowed.formUnion(["--workspace", "--allow-scripts"])
         case .review: allowed = ["--report", "--compare"]
@@ -116,9 +120,11 @@ struct Options {
             guard allowed.contains(key), flags[key] == nil else {
                 throw BuildError("Unknown or repeated option \(key)\n\(Self.usage)")
             }
-            if ["--verbose", "--no-profile", "--inventory", "--summary-only", "--preflight", "--allow-scripts"]
-                .contains(key)
-            {
+            if [
+                "--verbose", "--no-profile", "--inventory", "--summary-only", "--preflight", "--allow-scripts",
+                "--check-load",
+            ]
+            .contains(key) {
                 flags[key] = "true"
                 continue
             }
@@ -135,6 +141,7 @@ struct Options {
         inventory = flags["--inventory"] != nil || (action == .inspect && workspace != nil)
         summaryOnly = flags["--summary-only"] != nil
         preflight = flags["--preflight"] != nil
+        checkLoad = flags["--check-load"] != nil
         if preflight, flags["--target"] == nil { throw BuildError("Choose a workspace target with --target") }
         allowScripts = flags["--allow-scripts"] != nil
         rounds = runs

@@ -27,13 +27,24 @@ struct TrialSample: Codable {
     let compilation: [CompileEvent]
     let markerPresent: Bool?
     let failure: TrialFailure?
+    var activity: BuildActivity?
 }
 
 struct TrialResult: Codable, Equatable {
+    enum Verdict: String, Codable {
+        case failed = "failed or incomplete verification"
+        case filtered = "no usable rounds"
+        case baseline, eligible
+        case diagnostic = "diagnostic only"
+        case regressed = "regressed clean or incremental median"
+        case insufficient = "less than 3% mean improvement"
+        case invalidBaseline = "no valid baseline"
+    }
     let schedule: Schedule
     let cleanMs: Double?
     let incrementalMs: Double?
-    let verdict: String
+    let verdict: Verdict
+    var verified: Bool { verdict != .failed }
 }
 
 struct TuningReport: Codable {
@@ -62,6 +73,15 @@ struct TuningReport: Codable {
     var results: [TrialResult] = []
     var selected = Schedule.baseline
     var complete = false
+
+    private var excluded: Set<Int> {
+        Set(
+            samples.compactMap { sample in
+                guard sample.round > 0, let activity = sample.activity, activity != .noMatch else { return nil }
+                return sample.round
+            })
+    }
+    var usableRounds: Int { rounds - excluded.count }
 
     static func median(_ numbers: [Double]) -> Double {
         let sorted = numbers.sorted()
@@ -99,13 +119,15 @@ struct TuningReport: Codable {
             probeID == targets.count - 1 || ["app", "extension", "framework"].contains(targets[probeID].kind),
             (state != .finished && probeIndex == -1)
                 || ((schema == 1 || probeTarget != nil) && probeIndex >= 0 && probeIndex < targets[probeID].swiftFiles),
-            samples.allSatisfy(valid)
+            samples.allSatisfy(valid),
+            samples.allSatisfy({ $0.activity == nil }) || samples.allSatisfy({ $0.activity != nil })
         else { throw BuildError("Invalid tuning report header or samples") }
 
         selected = .baseline
         results = []
         var best = Double.infinity
         let compiledTargets = targets.filter(\.compiles).map(\.id)
+        let omit = excluded
         for candidate in candidates {
             let measured = samples.filter { $0.schedule == candidate }
             let valid =
@@ -127,31 +149,36 @@ struct TuningReport: Codable {
                 results.append(
                     TrialResult(
                         schedule: candidate, cleanMs: nil, incrementalMs: nil,
-                        verdict: "failed or incomplete verification"))
+                        verdict: .failed))
                 continue
             }
-            let timed = measured.filter { $0.round > 0 }
+            let timed = measured.filter { $0.round > 0 && !omit.contains($0.round) }
+            guard !timed.isEmpty else {
+                results.append(
+                    TrialResult(schedule: candidate, cleanMs: nil, incrementalMs: nil, verdict: .filtered))
+                continue
+            }
             let clean = Self.median(timed.filter { $0.step == .clean }.map(\.wallMs))
             let changed = Self.median(timed.filter { $0.step != .clean }.map(\.wallMs))
-            var reason = "baseline"
+            var reason = TrialResult.Verdict.baseline
             if candidate != .baseline {
                 if let base = results.first, let cleanBase = base.cleanMs, let editBase = base.incrementalMs {
                     let cost = clean / cleanBase + changed / editBase
-                    if rounds < 3 {
-                        reason = "diagnostic only"
+                    if rounds - omit.count < 3 {
+                        reason = .diagnostic
                     } else if clean > cleanBase || changed > editBase {
-                        reason = "regressed clean or incremental median"
+                        reason = .regressed
                     } else if cost > 1.94 {
-                        reason = "less than 3% mean improvement"
+                        reason = .insufficient
                     } else {
-                        reason = "eligible"
+                        reason = .eligible
                         if cost < best {
                             best = cost
                             selected = candidate
                         }
                     }
                 } else {
-                    reason = "no valid baseline"
+                    reason = .invalidBaseline
                 }
             }
             results.append(TrialResult(schedule: candidate, cleanMs: clean, incrementalMs: changed, verdict: reason))
@@ -186,9 +213,19 @@ struct TuningReport: Codable {
         ]
         for row in results {
             func ms(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? "-" }
-            lines.append("\(row.schedule.label) | \(ms(row.cleanMs)) | \(ms(row.incrementalMs)) | \(row.verdict)")
+            lines.append(
+                "\(row.schedule.label) | \(ms(row.cleanMs)) | \(ms(row.incrementalMs)) | \(row.verdict.rawValue)")
         }
         lines.append("selected = " + selected.label)
+        if samples.first?.activity != nil {
+            lines.append("Load check kept \(usableRounds)/\(rounds) measured rounds.")
+            for round in excluded.sorted() {
+                let found = samples.contains { $0.round == round && $0.activity == .detected }
+                lines.append(
+                    "  Excluded round \(round) for all schedules (\(found ? "other build detected" : "sampling unavailable"))."
+                )
+            }
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -211,6 +248,7 @@ struct TuningReport: Codable {
             "Active time merges overlapping invocations of the same tool within each build. Different tools can still overlap.",
             "",
         ]
+        let omit = excluded
         for candidate in candidates {
             let group = samples.filter { $0.schedule == candidate }
             if let failure = group.first(where: { $0.failure != nil }), let cause = failure.failure {
@@ -220,7 +258,7 @@ struct TuningReport: Codable {
                 continue
             }
             for step in TrialStep.allCases {
-                let timed = group.filter { $0.round > 0 && $0.step == step }
+                let timed = group.filter { $0.round > 0 && $0.step == step && !omit.contains($0.round) }
                 guard let longest = timed.flatMap(\.tools).max(by: { $0.elapsedMs < $1.elapsedMs }) else { continue }
                 let target = longest.target.map { "T\($0)" } ?? "project"
                 let span = timed.map(\.wallMs)
@@ -283,8 +321,14 @@ extension TuningReport {
         var lines = [
             "\(runID.uuidString) → \(newer.runID.uuidString)",
             "XBB binary " + (xbbID == newer.xbbID ? "unchanged" : "changed"),
-            "Median time changes in matching schedules (negative is faster)",
         ]
+        if samples.first?.activity != nil || newer.samples.first?.activity != nil {
+            func load(_ report: Self) -> String {
+                report.samples.first?.activity == nil ? "unchecked" : "\(report.usableRounds)/\(report.rounds) kept"
+            }
+            lines.append("Load check \(load(self)) → \(load(newer))")
+        }
+        lines.append("Median time changes in matching schedules (negative is faster)")
         for before in results {
             guard let after = newer.results.first(where: { $0.schedule == before.schedule }),
                 let a = before.cleanMs, let b = before.incrementalMs, let c = after.cleanMs, let d = after.incrementalMs
@@ -296,7 +340,7 @@ extension TuningReport {
                 before.schedule.label
                     + String(format: "  clean %+.2f%%  incremental %+.2f%%", 100 * (c / a - 1), 100 * (d / b - 1)))
         }
-        if min(rounds, newer.rounds) < 3 { lines.append("Diagnostic comparison only") }
+        if min(usableRounds, newer.usableRounds) < 3 { lines.append("Diagnostic comparison only") }
         return lines.joined(separator: "\n")
     }
 }
