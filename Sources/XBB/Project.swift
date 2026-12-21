@@ -26,6 +26,13 @@ struct BuildTarget: Sendable {
 
     var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
+    var reportKind: String {
+        if isHostTool { return "tool" }
+        if isResourceBundle { return "bundle" }
+        if isFramework { return "framework" }
+        if settings["WRAPPER_EXTENSION"] == "appex" { return "extension" }
+        return isApp ? "app" : "library"
+    }
     var intentDefinitions: [URL] { sources.filter { $0.pathExtension == "intentdefinition" } }
 }
 

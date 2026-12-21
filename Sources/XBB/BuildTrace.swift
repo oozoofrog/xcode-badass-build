@@ -52,7 +52,7 @@ func milliseconds(_ duration: Duration) -> Double {
 
 struct ToolEvent: Codable {
     static let known: Set<String> = [
-        "other",
+        "other", "script",
         "swiftc", "swift-frontend", "clang", "clang++", "actool", "ibtool", "xcstringstool", "codesign",
         "swift-package", "libtool", "derq", "appintentsmetadataprocessor", "appintentsnltrainingprocessor",
         "metal", "metallib", "xcrun", "tapi", "run_swiftlint.sh", "embed_internal_build_provenance.sh",
@@ -74,17 +74,64 @@ struct CompileEvent: Codable {
     let rewrittenObjects: [Int]
 }
 
+func validEvents(_ tools: [ToolEvent], _ compilation: [CompileEvent], targets: Range<Int>, wallMs: Double) -> Bool {
+    for tool in tools {
+        guard ToolEvent.known.contains(tool.tool), tool.target.map({ targets.contains($0) }) ?? true,
+            (0...wallMs + 2).contains(tool.startMs), (0...wallMs + 2).contains(tool.elapsedMs),
+            tool.startMs + tool.elapsedMs <= wallMs + 2
+        else { return false }
+    }
+    for compile in compilation {
+        guard targets.contains(compile.target), compile.inputs >= 0,
+            ["whole", "incremental", "clang"].contains(compile.mode),
+            ["fresh", "unchanged", "relink", "external-inputs", "invalid-output", "source-edit", "plan-change"]
+                .contains(compile.reason),
+            compile.reason != "relink" || (compile.rewrittenObjects.isEmpty && compile.mode != "clang"),
+            compile.rewrittenObjects.allSatisfy({ $0 >= 0 && $0 < compile.inputs }),
+            compile.batches.map({ (1...128).contains($0) }) ?? true
+        else { return false }
+    }
+    return true
+}
+
 /// Only tool categories and integer IDs cross the boundary into the portable report.
 /// Paths, compiler arguments, settings, stdout and stderr stay on the build machine.
 final class BuildTrace: @unchecked Sendable {
     let start = ContinuousClock.now
-    let ids: [String: Int]
+    private var ids: [String: Int]
     private let lock = NSLock()
     private var tools: [ToolEvent] = []
     private var compilation: [CompileEvent] = []
+    private var plan: [BuildReport.Target] = []
+    private var intervals: [BuildReport.Interval] = []
+    let reporting: Bool
 
-    init(_ names: [String]) {
+    init(_ names: [String], reporting: Bool = false) {
+        self.reporting = reporting
         ids = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
+    }
+    func configure(_ targets: [BuildReport.Target], names: [String] = []) {
+        lock.withLock {
+            plan = targets
+            ids = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
+        }
+    }
+    func id(for name: String) -> Int? { lock.withLock { ids[name] } }
+
+    func completed(_ job: Int, since: ContinuousClock.Instant) {
+        let interval = BuildReport.Interval(
+            target: job, startMs: milliseconds(start.duration(to: since)),
+            elapsedMs: milliseconds(since.duration(to: .now)))
+        lock.withLock { intervals.append(interval) }
+    }
+    func report(success: Bool, jobs: Int) -> BuildReport {
+        let elapsed = milliseconds(start.duration(to: .now))
+        let (tools, compilation) = snapshot()
+        return lock.withLock {
+            BuildReport(
+                format: .v1, success: success, jobs: jobs, wallMs: elapsed, targets: plan,
+                intervals: intervals.sorted { $0.target < $1.target }, tools: tools, compilation: compilation)
+        }
     }
     func snapshot() -> ([ToolEvent], [CompileEvent]) {
         lock.withLock { (tools.sorted { $0.startMs < $1.startMs }, compilation.sorted { $0.target < $1.target }) }
@@ -92,12 +139,12 @@ final class BuildTrace: @unchecked Sendable {
     func record(_ event: CompileEvent) { lock.withLock { compilation.append(event) } }
 
     func finished(
-        _ command: String, arguments: [String], target: String?, since: ContinuousClock.Instant, status: Int32
+        _ command: String, arguments: [String], target: Int?, since: ContinuousClock.Instant, status: Int32
     ) {
         var tool = URL(fileURLWithPath: command).lastPathComponent
         if tool == "xcrun", arguments.count >= 3, arguments[0] == "--sdk" { tool = arguments[2] }
         let event = ToolEvent(
-            target: target.flatMap { ids[$0] }, tool: ToolEvent.known.contains(tool) ? tool : "other",
+            target: target, tool: ToolEvent.known.contains(tool) ? tool : "other",
             startMs: milliseconds(start.duration(to: since)), elapsedMs: milliseconds(since.duration(to: .now)),
             status: status)
         lock.withLock { tools.append(event) }

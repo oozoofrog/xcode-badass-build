@@ -151,7 +151,7 @@ extension Compiler {
             try Data(phase.body.utf8).write(to: script, options: .atomic)
             print("[script] \(target.name) \(phase.name)")
             do {
-                _ = try runner.execute(phase.shell, [script.path], capture: false, environment: env)
+                _ = try runner.execute(phase.shell, [script.path], capture: false, environment: env, script: true)
             } catch {
                 throw BuildError("Script \(phase.name) in \(target.name) failed: \(error)")
             }

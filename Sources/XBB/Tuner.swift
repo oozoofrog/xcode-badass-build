@@ -60,16 +60,28 @@ enum Tuner {
     static func run(_ options: Options) async throws {
         let files = FileManager.default
         if options.command == .review, let path = options.transfer {
-            func read(_ path: URL) throws -> TuningReport {
+            func resolve(_ path: URL) throws -> URL {
                 var folder: ObjCBool = false
                 guard files.fileExists(atPath: path.path, isDirectory: &folder) else {
                     throw BuildError("Report not found")
                 }
-                return try TuningReport.read(folder.boolValue ? path.appendingPathComponent("report.json") : path)
+                return folder.boolValue ? path.appendingPathComponent("report.json") : path
             }
-            let report = try read(path)
+            let file = try resolve(path)
+            if let report = try BuildReport.readIfPresent(file) {
+                if let other = options.comparison {
+                    guard let newer = try BuildReport.readIfPresent(resolve(other)) else {
+                        throw BuildError("Choose two build reports")
+                    }
+                    print(try report.compare(to: newer))
+                } else {
+                    print(report.review)
+                }
+                return
+            }
+            let report = try TuningReport.read(file)
             if let other = options.comparison {
-                print(try report.compare(to: read(other)))
+                print(try report.compare(to: TuningReport.read(resolve(other))))
             } else {
                 print(report.review)
             }

@@ -57,16 +57,31 @@ final class ScriptPhaseTests: XCTestCase {
         let runs = root.appending(path: "Runs")
         XCTAssertThrowsError(try Options(["inspect", "--project", project.path, "--allow-scripts"]))
         _ = try Project.inventory(project, target: nil)
+        let refused = root.appending(path: "refused.json")
         do {
-            _ = try await build(Options(args))
+            _ = try await build(Options(args + ["--report", refused.path]))
             XCTFail("Expected explicit opt-in")
         } catch { XCTAssertTrue(String(describing: error).contains("--allow-scripts")) }
+        XCTAssertEqual(try BuildReport.readIfPresent(refused)?.success, false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: runs.path))
-        let trusted = try Options(args + ["--allow-scripts"])
         let runner = Runner(directory: root, verbose: false)
-        for (text, count) in [("first", 1), ("first", 1), ("second", 2), ("second", 3)] {
+        let cases = [("first", 1), ("first", 1), ("second", 2), ("second", 3)]
+        var reports: [BuildReport] = []
+        for (index, item) in cases.enumerated() {
+            let (text, count) = item
+            let file = root.appending(path: "\(index).json")
+            let trusted = try Options(args + ["--allow-scripts", "--report", file.path])
             try Data("print(\"\(text)\")\n".utf8).write(to: root.appending(path: "Text"))
             let app = try await build(trusted)
+            let report = try XCTUnwrap(BuildReport.readIfPresent(file))
+            XCTAssertTrue(report.success)
+            XCTAssertEqual(report.targets.map(\.scripts), [1])
+            XCTAssertEqual(report.tools.filter { $0.tool == "script" }.map(\.target), index == 1 ? [] : [0])
+            let json = try String(contentsOf: file, encoding: .utf8)
+            for value in ["Example", "Generated", "main.swift", "echo", "Runs", root.path] {
+                XCTAssertFalse(json.contains(value))
+            }
+            reports.append(report)
             XCTAssertEqual(
                 try runner.execute(app.appending(path: "Contents/MacOS/Example").path, [], capture: true), text)
             XCTAssertEqual(try String(contentsOf: runs, encoding: .utf8), String(repeating: "run\n", count: count))
@@ -77,5 +92,14 @@ final class ScriptPhaseTests: XCTestCase {
                 try Data("#error(\"stale\")".utf8).write(to: generated)
             }
         }
+        XCTAssertTrue(try reports[0].compare(to: reports[1]).contains("Code reuse  0 -> 1"))
+        do {
+            _ = try await build(Options(args + ["--allow-scripts", "--report", refused.path]))
+            XCTFail("Must not overwrite a previous report")
+        } catch { XCTAssertEqual(try BuildReport.readIfPresent(refused)?.success, false) }
+        let forged = root.appending(path: "forged.json")
+        let content = try String(contentsOf: root.appending(path: "0.json"), encoding: .utf8)
+        try Data(content.replacingOccurrences(of: "\"script\"", with: "\"private tool path\"").utf8).write(to: forged)
+        XCTAssertThrowsError(try BuildReport.readIfPresent(forged))
     }
 }

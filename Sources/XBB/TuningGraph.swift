@@ -65,13 +65,7 @@ struct TuningGraph {
                 if !target.scripts.isEmpty, !FileManager.default.fileExists(atPath: file.path) { return size }
                 return try size + (file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
             }
-            let kind =
-                target.isResourceBundle
-                ? "bundle"
-                : target.isFramework
-                    ? "framework"
-                    : (target.settings["WRAPPER_EXTENSION"] == "appex"
-                        ? "extension" : (target.isApp ? "app" : "library"))
+            let kind = target.reportKind
             let deps = try target.dependencies.map { name in
                 guard let id = ids[name] else { throw BuildError("Missing target dependency") }
                 return id

@@ -35,6 +35,8 @@ struct Runner: Sendable {
     let verbose: Bool
     var trace: BuildTrace?
     var owner: String?
+    var job: Int?
+    var traceID: Int? { job ?? owner.flatMap { trace?.id(for: $0) } }
     func owned(by name: String) -> Runner {
         Runner(directory: directory, verbose: verbose, trace: trace, owner: name)
     }
@@ -43,7 +45,10 @@ struct Runner: Sendable {
         _ = try execute(command, arguments, capture: false)
     }
 
-    func execute(_ command: String, _ arguments: [String], capture: Bool, environment: [String: String] = [:]) throws
+    func execute(
+        _ command: String, _ arguments: [String], capture: Bool, environment: [String: String] = [:],
+        script: Bool = false
+    ) throws
         -> String
     {
         let process = Process()
@@ -62,7 +67,9 @@ struct Runner: Sendable {
         try process.run()
         let data = pipe?.fileHandleForReading.readDataToEndOfFile()
         done.wait()
-        trace?.finished(command, arguments: arguments, target: owner, since: start, status: process.terminationStatus)
+        trace?.finished(
+            script ? "script" : command, arguments: arguments, target: traceID, since: start,
+            status: process.terminationStatus)
         let tool = URL(fileURLWithPath: command).lastPathComponent
         if verbose { print("[\(tool)] \(start.duration(to: .now))") }
         guard process.terminationStatus == 0 else {

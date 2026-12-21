@@ -16,13 +16,22 @@ extension WorkspaceGraph {
         }
         try mkdir(options.output)
         let directory = options.output.resolvingSymlinksInPath()
-        let runner = Runner(directory: directory, verbose: options.verbose)
+        let runner = Runner(directory: directory, verbose: options.verbose, trace: options.trace)
         let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
         let tools = try Toolchain(
             options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
         return try await withWorkspace(directory) { state in
             let jobs = try plan(root: root, options: options, tools: tools, directory: directory, state: state)
             guard let result = jobs.last?.output else { throw BuildError("Empty workspace plan") }
+            if let trace = options.trace, trace.reporting {
+                trace.configure(
+                    jobs.map {
+                        BuildReport.Target(
+                            $0.id, workspaceID: $0.node, target: $0.compiler.target,
+                            sdk: $0.compiler.tools.sdk.rawValue,
+                            dependencies: Array($0.dependencies))
+                    })
+            }
             try await run(jobs, state: state, limit: options.jobs)
             return result
         }
@@ -30,6 +39,7 @@ extension WorkspaceGraph {
 
     private struct Job {
         let id: Int
+        let node: Int
         let dependencies: Set<Int>
         let archives: [Int]
         let compiler: Compiler
@@ -72,6 +82,12 @@ extension WorkspaceGraph {
                     let clients = task.target.isFramework && job.id != jobs.count - 1 ? (links[job.output] ?? 0) : nil
                     group.addTask { [task] in
                         try Task.checkCancellation()
+                        let started = ContinuousClock.now
+                        defer {
+                            if let trace = task.runner.trace, trace.reporting {
+                                trace.completed(job.id, since: started)
+                            }
+                        }
                         try mkdir(task.work)
                         if !task.target.isApp { return try Completed(id: job.id, archive: task.buildArchive()) }
                         try mkdir(job.output.deletingLastPathComponent())
@@ -135,7 +151,7 @@ extension WorkspaceGraph {
             if sdk == .macosx, target.isFramework {
                 throw ProjectError.unsupported("Macro host dependency \(target.name) must be a static library")
             }
-            let runner = Runner(
+            var runner = Runner(
                 directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
             if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: tools.bin, runner: runner) }
             guard let platform = platforms[sdk] else { throw BuildError("Missing SDK") }
@@ -227,6 +243,7 @@ extension WorkspaceGraph {
             if item.isFramework && dependencies.isEmpty {
                 try Tuner.applyFrameworkProfile(to: &local, scratch: work.appending(path: "manifests"))
             }
+            if options.trace?.reporting == true { runner.job = jobs.count }
             var compiler = Compiler(
                 target: item, settings: settings, options: local, tools: platform,
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
@@ -251,7 +268,7 @@ extension WorkspaceGraph {
             }
             let folder = id == root ? directory : work.appending(path: "products/\(try digest(wrapper))")
             let job = Job(
-                id: jobs.count, dependencies: dependencies, archives: archives.sorted(), compiler: compiler,
+                id: jobs.count, node: id, dependencies: dependencies, archives: archives.sorted(), compiler: compiler,
                 output: folder.appending(path: wrapper))
             planned[destination] = job.id
             jobs.append(job)

@@ -197,7 +197,7 @@ struct Compiler {
             default: nil
             }
         func trace(_ reason: String, _ rewritten: [Int] = []) {
-            guard let trace = runner.trace, let id = trace.ids[target.name] else { return }
+            guard let trace = runner.trace, let id = runner.traceID ?? trace.id(for: target.name) else { return }
             trace.record(
                 CompileEvent(
                     target: id, mode: swift.isEmpty ? "clang" : (whole ? "whole" : "incremental"),

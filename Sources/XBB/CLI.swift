@@ -35,7 +35,7 @@ struct Options {
         xbb build|inspect|tune|profile|export [--project App.xcodeproj] [--target Name]
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
                   [--build-dir DIR] [--state-dir DIR] [--verbose]
-        xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N] [--allow-scripts]
+        xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N] [--allow-scripts] [--report NEW_FILE]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
                     [--summary-only]
@@ -87,7 +87,8 @@ struct Options {
             "--project", "--target", "--configuration", "--sdk", "--build-dir", "--state-dir", "--verbose",
         ]
         switch action {
-        case .build: allowed.formUnion(["--mode", "--jobs", "--no-profile", "--workspace", "--allow-scripts"])
+        case .build:
+            allowed.formUnion(["--mode", "--jobs", "--no-profile", "--workspace", "--allow-scripts", "--report"])
         case .rebuild: allowed = ["--project", "--target", "--sdk", "--build-dir", "--xcode-log", "--verbose"]
         case .inspect:
             if args.contains("--workspace") {

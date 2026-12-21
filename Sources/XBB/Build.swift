@@ -1,6 +1,13 @@
 import Foundation
 
 func build(_ request: Options) async throws -> URL {
+    if request.command == .build, let file = request.transfer {
+        return try await BuildReport.capture(request, file: file, body: performBuild)
+    }
+    return try await performBuild(request)
+}
+
+private func performBuild(_ request: Options) async throws -> URL {
     if request.project.pathExtension == "xcworkspace" {
         return try await WorkspaceGraph(request.project).buildWorkspace(request)
     }
@@ -27,6 +34,12 @@ func buildSingle(_ request: Options) async throws -> URL {
     let directory = request.output.resolvingSymlinksInPath()
     return try await withWorkspace(directory) { state in
         let resolved = try TuningGraph(request, scratch: state.appendingPathComponent("manifests"))
+        if let trace = request.trace, trace.reporting {
+            let targets = resolved.summary.map {
+                BuildReport.Target($0.id, target: resolved.targets[$0.id], sdk: $0.sdk, dependencies: $0.dependencies)
+            }
+            trace.configure(targets, names: resolved.targets.map(\.name))
+        }
         var effective = request
         if request.useProfile { effective.schedule = try Tuner.active(request, graph: resolved) }
         if case .targetBatch(let index, _) = effective.schedule {

@@ -66,23 +66,7 @@ struct TuningReport: Codable {
         guard (0...rounds).contains(sample.round), candidates.contains(sample.schedule),
             (0.000001...604_800_000).contains(sample.wallMs)
         else { return false }
-        for tool in sample.tools {
-            guard ToolEvent.known.contains(tool.tool), tool.target.map({ targets.indices.contains($0) }) ?? true,
-                (0...sample.wallMs + 2).contains(tool.startMs), (0...sample.wallMs + 2).contains(tool.elapsedMs),
-                tool.startMs + tool.elapsedMs <= sample.wallMs + 2
-            else { return false }
-        }
-        for compile in sample.compilation {
-            guard targets.indices.contains(compile.target), compile.inputs >= 0,
-                ["whole", "incremental", "clang"].contains(compile.mode),
-                ["fresh", "unchanged", "relink", "external-inputs", "invalid-output", "source-edit", "plan-change"]
-                    .contains(compile.reason),
-                compile.reason != "relink" || (compile.rewrittenObjects.isEmpty && compile.mode != "clang"),
-                compile.rewrittenObjects.allSatisfy({ $0 >= 0 && $0 < compile.inputs }),
-                compile.batches.map({ (1...128).contains($0) }) ?? true
-            else { return false }
-        }
-        return true
+        return validEvents(sample.tools, sample.compilation, targets: targets.indices, wallMs: sample.wallMs)
     }
 
     /// Every candidate runs as a single complete graph. Never combine individually

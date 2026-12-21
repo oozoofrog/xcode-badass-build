@@ -2,6 +2,7 @@
 """Build an isolated, generated PBX app and validate products across edits."""
 
 import argparse
+import json
 from pathlib import Path
 import plistlib
 import subprocess
@@ -152,13 +153,26 @@ def main():
     if "--allow-scripts" not in refused or "[script]" in refused:
         raise RuntimeError("Expected script opt-in during preflight")
     command += ["--allow-scripts"]
-    run(root, "clean", *command)
+    run(root, "clean", *command, "--report", "clean.json")
     verify(root)
-    log = run(root, "noop", *command)
+    log = run(root, "noop", *command, "--report", "noop.json")
     if (log.count("[reuse code]") != 6 or log.count("[up to date]") != 4 or "[clang]" in log
             or "[script] Messages SwiftLint" not in log or "[reuse script] Messages Generate" not in log
             or "[embed] Messages reused 2/2" not in log):
         raise RuntimeError(f"Unexpected rebuild, see {root / 'noop.log'}")
+    for name in ("clean", "noop"):
+        text = (root / f"{name}.json").read_text()
+        report = json.loads(text)
+        if (any(value in text for value in (str(root), "Messages", "Glance", "SwiftLint", ".swift", "Info.plist"))
+                or not report["success"] or len(report["intervals"]) != 6
+                or {node["workspaceID"] for node in report["targets"]} != set(range(6))
+                or {event["target"] for event in report["compilation"]} != set(range(6))):
+            raise RuntimeError(f"Invalid or unredacted workspace report: {name}")
+    review = [args.xbb.resolve(), "review", "--report", "clean.json"]
+    if "inspect id" not in run(root, "review", *review):
+        raise RuntimeError("Missing inventory mapping in build review")
+    if "Code reuse  0 -> 6" not in run(root, "compare", *review, "--compare", "noop.json"):
+        raise RuntimeError("Missing comparison between observed builds")
     (root / "products/Messages.app/Frameworks/CStuff.framework/CStuff").write_bytes(b"damaged")
     if "[embed] Messages reused 1/2" not in run(root, "repair", *command):
         raise RuntimeError("Expected a selective repair of the damaged embedded framework")
@@ -166,7 +180,10 @@ def main():
     banner = root / "products/Messages.app/Banner.txt"
     (root / "Banner.txt").write_text("Updated banner")
     (root / "Fail").touch()
-    failure = run(root, "failure", *command, fails=True)
+    failure = run(root, "failure", *command, "--report", "failure.json", fails=True)
+    failed = run(root, "review-failure", args.xbb.resolve(), "review", "--report", "failure.json")
+    if "Build failed" not in failed or "script exited" not in failed:
+        raise RuntimeError("Missing failed script in build review")
     if "Install Banner" not in failure or banner.read_text() != "First banner":
         raise RuntimeError("Failed post-processing replaced the last signed app")
     verify(root)
