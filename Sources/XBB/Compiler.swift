@@ -340,30 +340,49 @@ struct Compiler {
                 key: cacheable ? key : nil)
         }
         let clangObjects = try await compileClang(other, frameworks: clangSearch, interface: interface, maps: maps)
-        var linkKey: String?
-        if separateLink && !archive
+        let canRelink =
+            separateLink && !archive
             && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty || !binaries.isEmpty)
-        {
-            linkKey = try digest([
-                digest(link), digest(builtFrameworks.map(\.link)),
-                fingerprint(libraries.map(\.binary) + clangObjects + binaries.map(\.binary)),
-            ])
+        let indirectFrameworks =
+            canRelink
+            ? Set(importedFrameworks).subtracting(target.linkedFrameworks).subtracting(runtimeLibraries.keys) : []
+        let linksIntents = !archive && !swift.isEmpty && settings["XBB_INTENTS"] == "YES"
+        let dependencies = dir.appending(path: "dependencies.dat")
+        if linksIntents || !indirectFrameworks.isEmpty {
+            link += ["-Xlinker", "-dependency_info", "-Xlinker", dependencies.path]
+        }
+        let linkInputs =
+            try canRelink ? fingerprint(libraries.map(\.binary) + clangObjects + binaries.map(\.binary)) : ""
+        // Read the last successful link before deciding on reuse, then record
+        // the new link's actual inputs. Source edits can change autolinking.
+        func linkKey() throws -> String? {
+            guard canRelink else { return nil }
+            var signatures = builtFrameworks.map(\.link)
+            if !indirectFrameworks.isEmpty, let data = try? Data(contentsOf: dependencies),
+                let loaded = Self.loadedFrameworks(data, output: binary)
+            {
+                signatures = zip(importedFrameworks, signatures).compactMap { url, signature in
+                    indirectFrameworks.contains(url) && !loaded.contains(url.lastPathComponent.lowercased())
+                        ? nil : signature
+                }
+            }
+            return try digest([digest(link), digest(signatures), linkInputs])
         }
         let plan = try digest([
             pluginKey, digest(pluginFlags()),
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
             String(batchCount ?? 0), String(balance),
-            target.sdkLinkDigest(), interface, linkKey == nil ? fingerprint(clangObjects) : "",
+            target.sdkLinkDigest(), interface, canRelink ? "" : fingerprint(clangObjects),
             digest(separateLink ? imports : moduleLibraries.map(\.signature)),
-            linkKey == nil ? digest(link) : "",
+            canRelink ? "" : digest(link),
             String(whole), String(!archive), String(trackModule),
         ])
-        let key = try digest([plan] + inputs.prefix(linkKey == nil ? inputs.count : swift.count))
+        let key = try digest([plan] + inputs.prefix(canRelink ? swift.count : inputs.count))
         let paths = [dir]
         let healthy = cacheable && previous != nil && (try? fingerprint(paths)) == previous?.output
         let sameCompilation = healthy && previous?.input == key
-        if sameCompilation, let previous, previous.linkKey == linkKey {
+        if sameCompilation, let previous, previous.linkKey == (try linkKey()) {
             trace("unchanged")
             print("[reuse code] \(target.name)")
             return try artifact(previous.output)
@@ -372,7 +391,7 @@ struct Compiler {
         // A failed or interrupted driver invocation may have changed some objects.
         // Reuse the driver's graph only after a completed build with the same plan.
         let reuseGraph = healthy && (try? String(contentsOf: shape, encoding: .utf8)) == plan
-        let relink = sameCompilation && reuseGraph && linkKey != nil
+        let relink = sameCompilation && reuseGraph && canRelink
         let reason: String
         if !cacheable {
             reason = "external-inputs"
@@ -393,6 +412,9 @@ struct Compiler {
         }
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
+        if reuseGraph, !indirectFrameworks.isEmpty, FileManager.default.fileExists(atPath: dependencies.path) {
+            try FileManager.default.removeItem(at: dependencies)
+        }
         let objects = try driverInputs(
             clangObjects, list: dir.appending(path: "clang-objects.rsp"), archive: swift.isEmpty && archive)
         // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
@@ -413,9 +435,7 @@ struct Compiler {
                 ]
                 if watch { imageFlags += ["-framework", "WatchKit"] }
             }
-            if settings["XBB_INTENTS"] == "YES" {
-                imageFlags += try metadataLinkFlags(dir: dir)
-            }
+            if linksIntents { imageFlags += try metadataLinkFlags(dir: dir) }
         }
         if relink {
             let names = whole ? ["module.o"] : swift.indices.map { "swift-\($0).o" }
@@ -510,7 +530,7 @@ struct Compiler {
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
-        try Record(input: key, output: signature, sourceKeys: inputs, batchSeed: seed, linkKey: linkKey).write(
+        try Record(input: key, output: signature, sourceKeys: inputs, batchSeed: seed, linkKey: linkKey()).write(
             to: state)
         try Data(plan.utf8).write(to: shape, options: .atomic)
         return try artifact(signature)

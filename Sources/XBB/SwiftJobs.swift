@@ -81,6 +81,8 @@ final class DriverTemplates: @unchecked Sendable {
                 directory.appending(path: "outputs.json").path, directory.appending(path: "module.o").path,
                 base + ".swiftdoc", base + ".swiftsourceinfo", base + ".abi.json",
             ]
+            let dependencies = directory.appending(path: "dependencies.dat").path
+            if args.contains(dependencies) { fields.append(dependencies) }
             let imports = Set(compiler.importedFrameworks.map { $0.deletingLastPathComponent().path })
             let links = Set(target.linkedFrameworks.map { $0.deletingPathExtension().lastPathComponent })
             if compiler.settings["VERSIONING_SYSTEM"] == "apple-generic" {

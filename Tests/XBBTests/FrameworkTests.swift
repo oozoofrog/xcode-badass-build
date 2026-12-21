@@ -4,6 +4,26 @@ import XCTest
 @testable import XBB
 
 final class FrameworkTests: XCTestCase {
+    func testLinkerInputsDistinguishLoadedFrameworksFromSearchMisses() {
+        let output = URL(fileURLWithPath: "/Build/App")
+        let version = "\0@(#)PROGRAM:ld PROJECT:ld-27200\n\0"
+        let input = "\u{10}/Build/Imports/Kit.framework/Kit\0"
+        let missing = "\u{11}/Build/Unused.framework/Unused\0"
+        let end = "\u{40}/Build/App\0"
+        func read(_ bytes: String) -> Set<String>? {
+            Compiler.loadedFrameworks(Data(bytes.utf8), output: output)
+        }
+        XCTAssertEqual(read(version + input + missing + end), ["kit.framework"])
+        XCTAssertEqual(read(version + "\u{10}/Build/main.o\0" + end), [])
+        for malformed in [
+            "", version, input + end, version + missing + end, version + input, version + input + "@wrong\0",
+            version + input + "\u{12}/path\0" + end, version + input + end + "extra", version + input + end + end,
+            version + input + "\u{11}relative\0" + end, version + input + "\0" + end,
+        ] {
+            XCTAssertNil(read(malformed))
+        }
+    }
+
     func testModuleHeadersWithEqualTimestampsCannotReuseAStaleClangModule() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "XBB pcm \(UUID())")

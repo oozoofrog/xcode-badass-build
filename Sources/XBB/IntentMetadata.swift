@@ -31,12 +31,9 @@ extension Compiler {
         return ["-emit-const-values", "-const-gather-protocols-list", list.path]
     }
 
-    // The .swiftconstvalues belong to the object files. Regenerate the linker's
-    // dependency file and embedded entitlements even when reusing those objects.
+    // Regenerate embedded entitlements even when reusing the object files.
     func metadataLinkFlags(dir: URL) throws -> [String] {
-        var flags = [
-            "-Xlinker", "-dependency_info", "-Xlinker", dir.appendingPathComponent("dependencies.dat").path,
-        ]
+        var flags = [String]()
         if let path = settings["CODE_SIGN_ENTITLEMENTS"], settings["XBB_SIMULATED_ENTITLEMENTS"] == "YES" {
             let source = URL(fileURLWithPath: path, relativeTo: runner.directory)
             guard
