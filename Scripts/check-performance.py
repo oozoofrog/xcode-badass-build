@@ -93,7 +93,8 @@ def scale(file):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group()
-    inputs.add_argument("--directory", type=Path, default=Path(__file__).resolve().parents[1] / "Benchmarks")
+    inputs.add_argument("--directory", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "Benchmarks/RunnersHeart-Balanced")
     inputs.add_argument("--scale", type=Path, help="Check a paired verify-scale.py --with-lint results.json")
     parser.add_argument("--require-speedup", type=float, default=3.0)
     args = parser.parse_args()

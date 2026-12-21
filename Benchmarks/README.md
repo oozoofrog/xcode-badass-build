@@ -1,5 +1,40 @@
 # 러너스 하트 빌드 시간
 
+## 2026년 12월 21일
+
+XBB `d49dd2d`의 릴리스 실행 파일로 측정했다. Swift 한 파일을 바꾼 빌드가 목표인 3배를 넘었다. **클린 빌드는 1.55배로 목표에 못 미쳤다.** 무변경 재빌드는 별도로 집계했다.
+
+| 빌드 | 측정 쌍 | xcodebuild 중앙값 (범위) | XBB 중앙값 (범위) | 단축률 | 배수 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 클린 | 6 | 17.565초 (16.877–18.558) | 11.328초 (10.871–13.560) | 35.5% | 1.55배 |
+| Swift 파일 한 개 수정·원복 | 6 | 5.546초 (5.506–6.173) | 1.673초 (1.643–1.774) | 69.8% | 3.32배 |
+| 무변경 | 6 | 4.544초 (3.985–5.705) | 0.801초 (0.722–0.980) | 82.4% | 5.67배 |
+
+[클린·무변경 기록](RunnersHeart-Balanced/RunnersHeart.json)과 [변경·원복 기록](RunnersHeart-Balanced/RunnersHeart-Incremental.json)은 같은 앱 커밋과 XBB 실행 파일을 사용했다. 앱의 원본 커밋과 파일명은 가렸다. 아래 측정 방법을 따랐으며 클린 빌드는 예열 후 여섯 쌍을 측정했다. 약 2초마다 다른 빌드 잠금과 프로세스를 확인했고 측정 구간에 겹친 빌드는 감지되지 않았다. 그 밖의 배경 작업이나 발열은 통제하지 않았다. 앞선 클린 측정 때는 빌드 폴더의 용량 조회가 겹쳐 여섯 쌍을 모두 다시 측정했다.
+
+클린 빌드에서 두 앱의 Swift 소스를 파일 크기에 따라 배치하고 최초 모듈 생성과 오브젝트 생성을 겹쳐 실행했다. 변경과 원복 때마다 iPhone 앱의 161개 입력 중 한 개만 다시 컴파일했다. 나머지 세 타깃의 컴파일 결과를 그대로 썼다. 부분 모듈의 선언과 문서가 같고 소스 위치 정보를 갱신할 수 있을 때만 기존 Swift 모듈을 재사용한다. 위치 정보 해석이 불가능하거나 선언이 바뀌면 모듈을 다시 만든다.
+
+### 배치 수에 따른 차이
+
+별도의 [튜닝 기록](RunnersHeart-Balanced/report.json)에서는 XBB만 실행했다. 시험 함수의 본문을 수정한 뒤 원복하고, 다섯 설정마다 예열 한 회와 본측정 세 회를 실행했다. 클린 20회와 변경·원복 40회의 서명, 제품 구성과 실행 파일 표식을 확인했다.
+
+| 배치 수 | 클린 중앙값 | 변경·원복 중앙값 |
+| --- | ---: | ---: |
+| 5개 (기본값) | 10.412초 | 1.688초 |
+| 4개 | 10.219초 | 1.732초 |
+| 6개 | 10.751초 | 1.762초 |
+| 7개 | 10.043초 | 1.719초 |
+| 8개 | 10.525초 | 1.727초 |
+
+7개로 나눴을 때 클린 빌드가 가장 빨랐다. 네 후보 모두 증분 중앙값이 늘어 기본값을 유지했다. 이 실험의 시험 함수와 비교 대상은 위의 Xcode 비교와 다르다.
+
+```bash
+python3 Scripts/check-performance.py --directory Benchmarks/RunnersHeart-Balanced
+.build/release/xbb review --report Benchmarks/RunnersHeart-Balanced
+```
+
+## 2026년 12월 19일
+
 2026년 12월 19일 러너스 하트 3.1.0 (105)에서 측정했다. 클린 빌드와 Swift 파일 하나를 수정한 증분 빌드 모두 단축됐다. **두 경우 모두 기존 시간의 3분의 1이라는 목표에는 미달했다.** 무변경 재빌드는 별도 참고값이다.
 
 | 빌드 | 측정 쌍 | xcodebuild 중앙값 (범위) | XBB 중앙값 (범위) | 단축률 | 3배 목표 시간 |
@@ -47,7 +82,7 @@ root="$PWD"
 report="$root/.audit/repeat"
 cd "$HOME/develop/apps/RunnersHeart"
 eyebuild run xbb-full -- python3 "$root/Scripts/benchmark-runners-heart.py" \
-  --xbb "$root/.build/release/xbb" --runs 5 --evidence "$report/RunnersHeart.json"
+  --xbb "$root/.build/release/xbb" --runs 6 --evidence "$report/RunnersHeart.json"
 eyebuild run xbb-edit -- python3 "$root/Scripts/benchmark-incremental.py" \
   --xbb "$root/.build/release/xbb" --runs 6 --evidence "$report/RunnersHeart-Incremental.json"
 python3 "$root/Scripts/check-performance.py" --directory "$report"

@@ -4,7 +4,7 @@ XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로
 
 공개 벤치마크는 **Pocket Casts → WooCommerce → Telegram iOS** 순으로 진행한다. [공개 앱별 기준 커밋과 빌드 대상](Benchmarks/PublicApps.md)에 비교 방법과 현재 지원 범위를 정리했다.
 
-기존 회귀 테스트에는 러너스 하트 3.1.0 (105)의 arm64 Debug 시뮬레이터 빌드를 사용한다. iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [측정 결과와 조건](Benchmarks/README.md)에서 클린 빌드, 소스 변경 후 증분 빌드, 무변경 재빌드를 구분한다.
+러너스 하트의 arm64 Debug 시뮬레이터 빌드에서는 iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [여섯 쌍씩 측정한 결과](Benchmarks/README.md) 클린 빌드는 17.57초에서 11.33초로, Swift 파일 한 개의 변경·원복은 5.55초에서 1.67초로 줄었다. 무변경 재빌드는 따로 측정했다.
 
 ## 빌드 전에 프로젝트 구조 확인하기
 
