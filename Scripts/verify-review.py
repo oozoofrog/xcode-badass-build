@@ -26,21 +26,37 @@ def main():
     root, state, products, export = (area / name for name in ("checkout", "profiles", "products", "review"))
     root.mkdir()
     workspace = scale["fixture"](root, lint)
-    scale["inspect"](xbb, workspace, lint)
+    inventory = scale["inspect"](xbb, workspace, lint)
     scale["check_blockers"](xbb, workspace)
-    shared = ["--workspace", workspace, "--configuration", scale["CONFIG"], "--target", scale["APP"],
-              "--state-dir", state]
+    selection = ["--workspace", workspace, "--configuration", scale["CONFIG"], "--target", scale["APP"]]
+    shared = [*selection, "--state-dir", state]
     probe = Path("Sources/Kit114/Kit114.swift")
 
-    def run(label, *command):
+    def run(label, *command, expected=0):
         path = area / (label + ".log")
         with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as errors:
-            subprocess.run([xbb, *command], stdout=log, stderr=errors, cwd=root, check=True)
+            result = subprocess.run([xbb, *command], stdout=log, stderr=errors, cwd=root)
+        if result.returncode != expected:
+            raise RuntimeError(f"Exit status {result.returncode} in {label}, see {path}")
         return path.read_text(errors="replace")
 
+    missing = area / "missing"
+    run("missing", "inspect", "--workspace", "Private.xcworkspace", "--target", "Private",
+        "--preflight", "--to", missing, expected=1)
+    if "before target planning" not in run("review-missing", "review", "--report", missing):
+        raise RuntimeError("No offline diagnostic for a missing workspace")
+    plan = area / "plan"
+    run("plan", "inspect", *selection, "--preflight", "--to", plan)
+    if json.loads((plan / "inventory.json").read_bytes()) != {"schema": 1, "summary": inventory}:
+        raise RuntimeError("One-step export should contain only the declared graph summary")
+    if json.loads((plan / "report.json").read_bytes()) != json.loads((root / "preflight.json").read_bytes()):
+        raise RuntimeError("One-step preflight differs from the anonymous JSON")
+    if run("verify-plan", "review", "--report", plan) not in (plan / "review.md").read_text():
+        raise RuntimeError("Preflight review did not reproduce offline")
     run("tune", "tune", *shared, "--allow-scripts", "--rounds", str(args.rounds), "--check-load",
         "--candidates", "targets-6,targets-16", "--probe", probe, "--probe-kind", "body")
     run("export", "export", *shared, "--to", export)
+    shutil.copyfile(missing / "report.json", export / "setup.json")
     for name in ("blocked.json", "preflight.json"):
         shutil.copyfile(root / name, export / name)
     blocked = json.loads((export / "blocked.json").read_bytes())
@@ -83,7 +99,8 @@ def main():
     for path in export.iterdir():
         if path.suffix == ".json" and json.loads(path.read_bytes()).get("xbbID") != identity:
             raise RuntimeError(f"Wrong XBB identity in {path}")
-        if any(s in path.read_text() for s in (str(area), "/Users/", "/Volumes/", "Kit114", "Client.app", "Sandbox(Team)")):
+        if any(s in path.read_text() for s in (str(area), "/Users/", "/Volumes/", "Private.xcworkspace",
+                                              "Kit114", "Client.app", "Sandbox(Team)")):
             raise RuntimeError(f"Local data in {path}")
     print(f"Verified offline diagnostics, tuning ({kept}/{args.rounds} rounds) and build reports in {export}")
 

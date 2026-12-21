@@ -4,6 +4,55 @@ import XCTest
 @testable import XBB
 
 final class WorkspaceGraphTests: XCTestCase {
+    func testOneStepExportRedactsInventoryAndFailuresEvenBeforeTargetSelection() throws {
+        let client = project(
+            "SecretClient", "SecretClient.app", type: "application", phases: "script,bad",
+            objects: """
+                script = { isa = PBXShellScriptBuildPhase; name = SecretScript; shellScript = "touch unexpected"; };
+                bad = { isa = PBXUnsupportedBuildPhase; files = (); };
+                """)
+        let graph = try workspace(["SecretProject": client])
+        let root = graph.projects[0].root
+        let directory = root.appending(path: "Example.xcworkspace")
+        let command = ["inspect", "--workspace", directory.path, "--target", "SecretClient"]
+        let destination = root.appending(path: "Share")
+        let output = ["--to", destination.path]
+        XCTAssertThrowsError(try Options(command + output))
+        let options = try Options(command + ["--preflight"] + output)
+        XCTAssertTrue(options.summaryOnly)
+        let check = try WorkspacePreflight.inspect(options)
+        XCTAssertEqual(check.checks.first?.status, .unsupported)
+        XCTAssertThrowsError(try WorkspacePreflight.inspect(options), "Do not replace a previous report")
+        let files = FileManager.default
+        XCTAssertFalse(files.fileExists(atPath: root.appending(path: "unexpected").path))
+        let names = try files.contentsOfDirectory(atPath: destination.path)
+        XCTAssertEqual(Set(names), ["inventory.json", "review.md", "report.json"])
+        for name in names {
+            let text = try String(contentsOf: destination.appending(path: name), encoding: .utf8)
+            for value in ["Secret", "PBXUnsupportedBuildPhase", "unexpected", root.path] {
+                XCTAssertFalse(text.contains(value))
+            }
+        }
+        let json = try Data(contentsOf: destination.appending(path: "inventory.json"))
+        let inventory = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertNotNil(inventory["summary"])
+        XCTAssertNil(inventory["targets"])
+        try files.removeItem(at: directory)
+        let early = root.appending(path: "Early")
+        let args = command + ["--preflight"]
+        let local = try WorkspacePreflight.inspect(Options(args))
+        XCTAssertTrue(local.setupFailure?.detail?.contains(directory.path) == true)
+        let missing = try WorkspacePreflight.inspect(Options(args + ["--to", early.path]))
+        XCTAssertFalse(missing.ready)
+        XCTAssertTrue(missing.checks.isEmpty)
+        let decoded = try XCTUnwrap(WorkspacePreflight.readIfPresent(early.appending(path: "report.json")))
+        XCTAssertEqual(decoded.setupFailure?.status, .invalid)
+        XCTAssertNil(decoded.setupFailure?.detail)
+        XCTAssertFalse(files.fileExists(atPath: early.appending(path: "inventory.json").path))
+        XCTAssertTrue(decoded.review.contains("XBB WorkspaceFiles.swift:"))
+        XCTAssertTrue(decoded.compare(to: check).contains("before target planning"))
+    }
+
     func testPreflightChecksIndependentBranchesWithoutRunningScripts() throws {
         let host = project(
             "Client", "Client.app", type: "application", phases: "link,src,resources",

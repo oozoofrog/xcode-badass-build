@@ -57,7 +57,17 @@ xbb inspect "${ws[@]}" --target Client --preflight --summary-only > plan.share.j
 xbb review --report plan.share.json
 ```
 
-계획을 완성할 수 없으면 JSON을 출력하고 종료 코드 1을 반환한다. 워크스페이스나 SDK 자체를 열지 못하면 JSON을 만들기 전 중단될 수 있다. `checks`는 인벤토리의 `id`와 SDK를 함께 표시한다.
+첫 오류부터 외부 검토가 필요하면 `--preflight --to`로 새 폴더에 한 번에 내보낸다. 이때 `--summary-only`가 자동으로 적용된다. 컴파일이나 프로젝트 스크립트를 실행할 필요가 없다.
+
+```bash
+run=$(mktemp -d)
+xbb inspect "${ws[@]}" --target Client --preflight --to "$run/plan"
+xbb review --report "$run/plan"
+```
+
+`plan` 폴더에는 익명 검사 기록 `report.json`과 읽기용 `review.md`가 들어간다. 선언된 그래프를 집계할 수 있으면 `inventory.json`도 들어간다. 이 폴더만 전달하면 앱이 없는 Mac에서도 검토할 수 있다. 기존 폴더를 덮어쓰지 않는다.
+
+계획을 완성하지 못하면 보고서를 남기고 종료 코드 1을 반환한다. 워크스페이스를 열거나 대상 타깃을 선택하지 못하면 `setupFailure`에 사유를 분류하며 `checks`는 비어 있다. 타깃별 검사에 들어가면 `checks`에 인벤토리의 `id`와 SDK가 함께 표시된다. 명령 인수나 출력 경로가 잘못된 경우에는 파일을 만들지 못할 수 있다.
 
 - `planned`는 계획을 세운 항목이며 `scripts`는 빌드할 때 실행 권한이 필요한 단계 수다. 스크립트 입출력 경로에 변수를 대입해 보지만 선행 단계가 만들 수 있는 파일 목록은 실행 시점에 읽는다.
 - `blocked`는 의존 타깃 오류로 보류한 항목이다. 그 외 오류는 해당 타깃에서 직접 확인했다. `stage`로 설정, 헤더, 소스, 스크립트, 동기화 그룹, 링크, 임베드 등 어느 단계에서 멈췄는지 구분한다.

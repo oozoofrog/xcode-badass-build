@@ -1,5 +1,24 @@
 import Foundation
 
+/// Offline review accepts the same directory layout for both tuning and preflight.
+func exportReview(
+    _ report: some Encodable, review: String, inventory: WorkspaceGraph.Summary? = nil, to destination: URL
+) throws {
+    let files = FileManager.default
+    guard !files.fileExists(atPath: destination.path) else { throw BuildError("Choose a new export directory") }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    let data = try encoder.encode(report)
+    try files.createDirectory(
+        at: destination, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try data.write(to: destination.appending(path: "report.json"), options: .withoutOverwriting)
+    try Data(review.utf8).write(to: destination.appending(path: "review.md"), options: .withoutOverwriting)
+    if let inventory {
+        try encoder.encode(WorkspaceGraph.Report(summary: inventory, targets: nil))
+            .write(to: destination.appending(path: "inventory.json"), options: .withoutOverwriting)
+    }
+}
+
 struct TargetSummary: Codable, Equatable {
     static let kinds: Set<String> = ["library", "app", "extension", "framework", "bundle", "tool", "container"]
     var compiles: Bool { kind != "bundle" && kind != "container" }

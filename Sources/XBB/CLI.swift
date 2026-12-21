@@ -45,7 +45,7 @@ struct Options {
         xbb build   [--no-profile] [--mode auto|whole|incremental|balanced] [--jobs N] [--allow-scripts] [--report NEW_FILE]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
-                    [--summary-only] [--preflight]
+                    [--summary-only] [--preflight [--to NEW_DIRECTORY]]
         xbb build   --workspace App.xcworkspace --target Name --sdk iphonesimulator
         xbb tune    --workspace App.xcworkspace --target Name --sdk iphonesimulator [--allow-scripts]
                     [--candidates targets-6,targets-12,whole]
@@ -56,10 +56,12 @@ struct Options {
         xbb export  --to NEW_DIRECTORY
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
 
-        Default target is the only app. Defaults to Debug, macosx and .xbb/<configuration>-<sdk>.
+        Select a workspace target explicitly. A project defaults to its only app.
+        Defaults to Debug, iphonesimulator for workspaces or macosx for projects, and .xbb/<configuration>-<sdk>.
         Tune measures fresh builds and reversible edits on isolated copies. A short trial
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
         --check-load excludes whole rounds with other detected builds or unavailable samples.
+        --preflight --to exports anonymized checks and an inventory without running project scripts.
         Only build trusted projects. Export contains timing and anonymized graph data.
         --allow-scripts runs project shell phases with your user privileges.
         """
@@ -108,7 +110,7 @@ struct Options {
             if args.contains("--workspace") {
                 allowed = [
                     "--workspace", "--inventory", "--summary-only", "--preflight", "--target", "--sdk",
-                    "--configuration",
+                    "--configuration", "--to",
                 ]
             } else if args.contains("--inventory") {
                 allowed = ["--inventory", "--project", "--target"]
@@ -146,8 +148,11 @@ struct Options {
         let workspace = flags["--workspace"].map { URL(fileURLWithPath: $0).standardizedFileURL }
         if workspace != nil && flags["--project"] != nil { throw BuildError("Choose --workspace or --project") }
         inventory = flags["--inventory"] != nil || (action == .inspect && workspace != nil)
-        summaryOnly = flags["--summary-only"] != nil
         preflight = flags["--preflight"] != nil
+        if action == .inspect, flags["--to"] != nil, !preflight {
+            throw BuildError("Use --preflight when exporting workspace checks")
+        }
+        summaryOnly = flags["--summary-only"] != nil || (preflight && flags["--to"] != nil)
         checkLoad = flags["--check-load"] != nil
         if preflight, flags["--target"] == nil { throw BuildError("Choose a workspace target with --target") }
         allowScripts = flags["--allow-scripts"] != nil
@@ -254,13 +259,17 @@ enum CLI {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let data: Data
                 if options.project.pathExtension == "xcworkspace" {
-                    let graph = try WorkspaceGraph(options.project)
                     if options.preflight {
-                        let check = try graph.preflight(options)
-                        print(String(decoding: try encoder.encode(check), as: UTF8.self))
+                        let check = try WorkspacePreflight.inspect(options)
+                        if let destination = options.transfer {
+                            print("Preflight \(check.ready ? "ready" : "failed"). Exported \(destination.path)")
+                        } else {
+                            print(String(decoding: try encoder.encode(check), as: UTF8.self))
+                        }
                         if !check.ready { exit(1) }
                         return
                     }
+                    let graph = try WorkspaceGraph(options.project)
                     data = try encoder.encode(
                         graph.report(
                             target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue,

@@ -19,13 +19,13 @@ xbb inspect --workspace Example.xcworkspace --target Client \
   --configuration 'Sandbox(Team)' --sdk iphonesimulator --summary-only
 ```
 
-`--preflight`를 주면 빌드에 쓰는 SDK별 계획을 확인한다. 첫 오류 뒤에도 독립적인 의존성을 계속 검사한다. 아래 예제는 검사 결과를 이름과 경로 없이 저장하고, 실제 빌드에서 시간을 기록한다.
+`--preflight`를 주면 빌드에 쓰는 SDK별 계획을 확인한다. 첫 오류 뒤에도 독립적인 의존성을 계속 검사한다. 아래 예제는 이름과 경로를 뺀 계획과 검토 문서를 새 폴더에 저장한다. 타깃 선택이나 워크스페이스 읽기에 실패해도 이 폴더로 원인을 검토할 수 있다. 계획을 확인한 다음 실제 빌드 시간을 기록한다.
 
 ```bash
 app=(--workspace Example.xcworkspace --target Client --configuration 'Sandbox(Team)' --sdk iphonesimulator)
 run=$(mktemp -d)
-xbb inspect "${app[@]}" --preflight --summary-only > "$run/plan.json"
-xbb review --report "$run/plan.json"
+xbb inspect "${app[@]}" --preflight --to "$run/plan"
+xbb review --report "$run/plan"
 xbb build "${app[@]}" --build-dir "$run/products" --report "$run/build.json"
 xbb review --report "$run/build.json"
 ```

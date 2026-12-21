@@ -43,6 +43,11 @@ struct WorkspacePreflight: Codable {
             }
         }
     }
+    struct SetupFailure: Codable {
+        let status: Status
+        let origin: XBBSource?
+        let detail: String?
+    }
     struct Check: Codable {
         let id: Int
         let sdk: SDK
@@ -60,14 +65,53 @@ struct WorkspacePreflight: Codable {
     let format: Format
     let checks: [Check]
     var xbbID: String?
+    var setupFailure: SetupFailure?
     var ready: Bool { !checks.isEmpty && checks.allSatisfy { $0.status == .planned } }
+
+    static func inspect(_ options: Options) throws -> Self {
+        let report: Self
+        var workspace: WorkspaceGraph?
+        do {
+            let graph = try WorkspaceGraph(options.project)
+            workspace = graph
+            report = try graph.preflight(options)
+        } catch {
+            // A missing project or ambiguous root has no target ID. Keep this
+            // separate from per-target checks and never invent an inventory row.
+            report = Self(
+                format: .v1, checks: [], xbbID: try? executableID(),
+                setupFailure: SetupFailure(
+                    status: Status(error), origin: XBBSource(error),
+                    detail: options.summaryOnly ? nil : String(describing: error)))
+        }
+        if let destination = options.transfer {
+            guard options.summaryOnly else { throw BuildError("Only anonymized preflight reports may be exported") }
+            let summary = try? workspace?.report(
+                target: options.target, configuration: options.configuration,
+                sdk: options.sdk.rawValue, summaryOnly: true
+            ).summary
+            var text = "# XBB workspace preflight\n\n"
+            if let summary {
+                text +=
+                    "The declared graph reaches \(summary.targets) targets in \(summary.reachableProjects) projects. "
+                text += "See inventory.json for counts before platform filters.\n\n"
+            }
+            text += "~~~\n\(report.review)\n~~~\n\n"
+            text += "Run `xbb review --report .` to review the checks offline. "
+            text += "Use the matching XBB revision for source lines. Blocked targets can share several causes.\n"
+            try exportReview(report, review: text, inventory: summary, to: destination)
+        }
+        return report
+    }
 
     static func readIfPresent(_ file: URL) throws -> Self? {
         let data = try Data(contentsOf: file)
         guard let report = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
         var seen = Set<WorkspaceGraph.Destination>()
         var failures = Set<WorkspaceGraph.Destination>()
-        guard !report.checks.isEmpty, report.xbbID.map({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }) ?? true
+        guard report.checks.isEmpty == (report.setupFailure != nil),
+            report.setupFailure?.status != .planned, report.setupFailure?.status != .blocked,
+            report.xbbID.map({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }) ?? true
         else { throw BuildError("Invalid preflight report") }
         for check in report.checks {
             guard check.id >= 0, seen.insert(check.destination).inserted, check.scripts >= 0,
@@ -91,6 +135,10 @@ struct WorkspacePreflight: Codable {
     private var errors: [Check] { checks.filter { $0.status != .planned && $0.status != .blocked } }
 
     var review: String {
+        if let failure = setupFailure {
+            let site = failure.origin.map { "  \($0.label)" } ?? ""
+            return "Preflight failed before target planning (\(failure.status.rawValue)).\(site)"
+        }
         var lines = ["Preflight planned \(planned) target and SDK pairs. No products were built."]
         if scripts > 0 { lines.append("\(scripts) planned targets require trusted scripts during the build.") }
         guard !ready else { return lines.joined(separator: "\n") }
@@ -113,6 +161,12 @@ struct WorkspacePreflight: Codable {
     /// Inventory IDs can change when a generator reorders or adds targets.
     /// Compare totals by category without claiming a match between individual rows.
     func compare(to other: Self) -> String {
+        if setupFailure != nil || other.setupFailure != nil {
+            func outcome(_ report: Self) -> String {
+                report.setupFailure == nil ? "planned \(report.planned)" : report.review
+            }
+            return "Preflight setup  \(outcome(self)) -> \(outcome(other))"
+        }
         var lines = [
             "Preflight counts by target and SDK pair",
             "Planned  \(planned) -> \(other.planned)",

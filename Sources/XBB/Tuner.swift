@@ -124,10 +124,7 @@ enum Tuner {
         let last = store.appendingPathComponent("latest.json")
         if options.command == .export, let destination = options.transfer {
             let report = try TuningReport.read(last)
-            guard !files.fileExists(atPath: destination.path) else { throw BuildError("Choose a new export directory") }
-            try files.createDirectory(at: destination, withIntermediateDirectories: false)
-            try report.save(destination.appendingPathComponent("report.json"))
-            try Data(report.review.utf8).write(to: destination.appendingPathComponent("review.md"), options: .atomic)
+            try exportReview(report, review: report.review, to: destination)
             print("Exported \(destination.path)")
             return
         }
