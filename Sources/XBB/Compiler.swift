@@ -91,7 +91,7 @@ struct Compiler {
         settings["SWIFT_OPTIMIZATION_LEVEL"] ?? (options.configuration == "Debug" ? "-Onone" : "-O")
     }
 
-    private func swiftFlags() throws -> [String] {
+    private func swiftFlags(maps: ModuleMaps) throws -> [String] {
         let version = settings["SWIFT_VERSION"] ?? "5"
         let language = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
         var args = ["-swift-version", language, optimization, "-enable-bare-slash-regex"]
@@ -126,7 +126,7 @@ struct Compiler {
         }
         for flag in try clangIncludes() { args += ["-Xcc", flag] }
         args += try searchPaths("SWIFT_INCLUDE_PATHS", "-I")
-        args += try otherSwiftFlags() + pluginFlags()
+        args += try maps.arguments(otherSwiftFlags(), swift: true) + pluginFlags()
         return args
     }
 
@@ -183,11 +183,11 @@ struct Compiler {
         let allFrameworks = importedFrameworks + binaries.filter(\.framework).map(\.library)
         let search = try unmanagedFrameworkPaths()
         let frameworkPaths = try Self.frameworkSearchPaths(allFrameworks, in: work) + search
-        func importDigest() throws -> String? {
-            try swift.isEmpty
-                ? "" : clangImportDigest(frameworks: frameworkPaths, swiftFlags: otherSwiftFlags())
+        func importPlan() throws -> (key: String?, maps: ModuleMaps) {
+            try clangImports(
+                frameworks: frameworkPaths, swiftFlags: swift.isEmpty ? nil : otherSwiftFlags(), clang: other)
         }
-        let bridgeKey = try importDigest()
+        let (bridgeKey, maps) = try importPlan()
         let cacheable =
             linker.selfContained && bridgeKey != nil && search.isEmpty
             && !external.contains { !(settings[$0] ?? "").isEmpty }
@@ -281,7 +281,7 @@ struct Compiler {
         ])
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         func compilationFlags() throws -> [String] {
-            var args = try driverFlags + swiftFlags()
+            var args = try driverFlags + swiftFlags(maps: maps)
             if bridgeKey != "" || !importedFrameworks.isEmpty || !target.headers.isEmpty {
                 args += ["-Xcc", "-fmodules-validate-input-files-content"]
             }
@@ -315,7 +315,7 @@ struct Compiler {
                 name: name, sources: swift, flags: compilationFlags() + frameworkPaths,
                 key: cacheable ? key : nil)
         }
-        let clangObjects = try await compileClang(other, frameworks: clangSearch, interface: interface)
+        let clangObjects = try await compileClang(other, frameworks: clangSearch, interface: interface, maps: maps)
         var linkKey: String?
         if separateLink && target.isApp
             && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty || !binaries.isEmpty)
@@ -482,7 +482,7 @@ struct Compiler {
         }
         let signature = try fingerprint(paths)
         guard try (swift + other).map({ try fingerprint([$0]) }) == inputs,
-            try importDigest() == bridgeKey, try fingerprint(pluginInputs) == pluginKey
+            try importPlan().key == bridgeKey, try fingerprint(pluginInputs) == pluginKey
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }

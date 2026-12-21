@@ -29,31 +29,56 @@ extension Compiler {
         return result
     }
 
-    func clangImportDigest(frameworks: [String], swiftFlags: [String]) throws -> String? {
-        var flags = swiftFlags.makeIterator()
+    func clangImports(frameworks: [String], swiftFlags: [String]?, clang: [URL]) throws -> (
+        key: String?, maps: ModuleMaps
+    ) {
+        let cFlags =
+            try clang.isEmpty
+            ? []
+            : list("OTHER_CFLAGS") + list("OTHER_CPLUSPLUSFLAGS")
+                + clang.flatMap { target.clangFlags[$0.path] ?? [] }
+        let maps = Set(((swiftFlags ?? []) + cFlags).filter { $0.hasPrefix(ModuleMaps.prefix) }).sorted()
+        let receipt = work.appending(path: "module-inputs.json")
+        // Probe the last complete dependency set under its current content key.
+        // A missing input or a first scan must not consult a stale user PCM.
+        var previous: String?
+        if !maps.isEmpty, let data = try? Data(contentsOf: receipt),
+            let files = try? JSONDecoder().decode([String].self, from: data), !files.isEmpty,
+            files.allSatisfy({ file in
+                (try? URL(fileURLWithPath: file).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            })
+        {
+            previous = try? fingerprint(files.map { URL(fileURLWithPath: $0) })
+        }
+        func overlay(_ key: String?) throws -> ModuleMaps {
+            guard !maps.isEmpty else { return ModuleMaps() }
+            return try ModuleMaps(maps, key: key ?? UUID().uuidString, root: runner.directory, work: work)
+        }
+        let scan = try overlay(previous)
+        let missing: (String?, ModuleMaps) = (nil, scan)
+        var flags = (swiftFlags ?? []).makeIterator()
         var defines = [String]()
         var imports = [String]()
-        var maps = [String]()
         while let flag = flags.next() {
             guard flag == "-Xcc" else {
                 defines.append(flag)
                 continue
             }
-            guard let map = flags.next(), map.hasPrefix("-fmodule-map-file=") else { return nil }
-            let path = String(map.dropFirst("-fmodule-map-file=".count))
-            let url = URL(fileURLWithPath: path, relativeTo: runner.directory)
+            guard let map = flags.next(), map.hasPrefix(ModuleMaps.prefix) else { return missing }
+        }
+        for map in maps {
+            let url = ModuleMaps.file(map, relativeTo: runner.directory)
             guard let body = try? String(contentsOf: url, encoding: .utf8),
                 let first = body.firstMatch(of: /\bmodule\s+([a-zA-Z_][a-zA-Z_0-9]*)\s*[\{\[]/)
-            else { return nil }
-            maps.append(map)
+            else { return missing }
             imports.append("@import \(first.1);")
         }
-        guard Self.onlySwiftDefines(defines) else { return nil }
-        let path = settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? ""
-        guard !path.isEmpty || !maps.isEmpty else { return "" }
+        guard Self.onlySwiftDefines(defines) else { return missing }
+        let path = swiftFlags == nil ? "" : settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? ""
+        guard !path.isEmpty || !maps.isEmpty else { return ("", scan) }
         let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
         if maps.isEmpty, let text = try? String(contentsOf: header, encoding: .utf8), Self.selfContainedBridge(text) {
-            return try digest(text)
+            return try (digest(text), scan)
         }
         // Ask Clang for the full set of includes, including conditional headers and
         // Tuist module maps supplied to Swift through -Xcc outside PBXHeadersBuildPhase.
@@ -61,22 +86,29 @@ extension Compiler {
             "-target", triple, "-isysroot", tools.root, "-MM", "-MT", "xbb", "-x", "objective-c",
             "-fmodules", "-fmodules-validate-input-files-content",
         ]
-        args += try clangIncludes() + frameworks + maps
+        args += try clangIncludes() + frameworks + scan.arguments(maps)
+        let file = work.appending(path: "imports.m")
         if imports.isEmpty {
             args.append(header.path)
         } else {
-            let file = work.appending(path: "imports.m")
             let data = Data(imports.joined(separator: "\n").utf8)
             if (try? Data(contentsOf: file)) != data { try data.write(to: file, options: .atomic) }
             if !path.isEmpty { args += ["-include", header.path] }
             args.append(file.path)
         }
         let output = try? runner.execute(tools.bin.appending(path: "clang").path, args, capture: true)
-        guard let output, let paths = try? Self.dependencies(output, relativeTo: runner.directory) else { return nil }
-        return try? fingerprint(paths)
+        guard let output, let raw = try? Self.dependencies(output, relativeTo: runner.directory) else { return missing }
+        // The synthetic @import file is target-local. Only the map and its actual
+        // inputs should affect the PCM identity shared by its consumers.
+        let paths = scan.inputs(raw).filter { imports.isEmpty || $0.path != file.path }
+        guard let key = try? fingerprint(paths) else { return missing }
+        guard !maps.isEmpty, previous != key else { return (key, scan) }
+        try JSONEncoder().encode(paths.map(\.path)).write(to: receipt, options: .atomic)
+        return try (key, overlay(key))
     }
 
-    func compileClang(_ sources: [URL], frameworks: [String], interface: String) async throws -> [URL] {
+    func compileClang(_ sources: [URL], frameworks: [String], interface: String, maps: ModuleMaps) async throws -> [URL]
+    {
         guard !sources.isEmpty else { return [] }
         let directory = work.appending(path: "clang")
         try mkdir(directory)
@@ -112,11 +144,12 @@ extension Compiler {
             let extra =
                 try list(cxx && settings["OTHER_CPLUSPLUSFLAGS"] != nil ? "OTHER_CPLUSPLUSFLAGS" : "OTHER_CFLAGS")
                 + (target.clangFlags[source.path] ?? [])
-            args += base + extra
+            args += base + maps.arguments(extra)
             let track =
                 ext != "s"
                 && extra.allSatisfy {
                     $0.hasPrefix("-D") || $0.hasPrefix("-W") || $0 == "-fno-objc-arc" || $0 == "-fobjc-arc"
+                        || $0.hasPrefix(ModuleMaps.prefix)
                 }
             if track { args += ["-MMD", "-MF", depfile.path, "-MT", "xbb"] }
             let key = try digest([tools.identity, driver.path, digest(args), imports])
@@ -126,7 +159,7 @@ extension Compiler {
                 guard paths.contains(where: { $0.path == source.path }) else {
                     throw BuildError("Missing Clang source dependency")
                 }
-                return try digest([key, fingerprint(paths)])
+                return try digest([key, fingerprint(maps.inputs(paths))])
             }
             if track, let record = Record.read(stamp), let current = try? signature(),
                 record.matches(current, [object, depfile])

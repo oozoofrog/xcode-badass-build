@@ -50,6 +50,8 @@ python3 -B Scripts/verify-workspace.py --tuist "$(command -v tuist)" \
 
 Xcode와 XBB 모두 헤더 수정과 원복 때 해당 파일을 포함하는 소스 8개만 다시 컴파일했다. XBB는 각 오브젝트의 Clang 의존성 파일을 읽고 여러 타깃이 같은 작업 큐를 사용한다. 매 단계에서 서명, 128개 함수와 버전 심벌, 바뀐 문자열을 확인했다. 예열 때는 별도의 Swift 클라이언트가 모듈을 가져오는지도 검사했다.
 
+혼합 언어 예제는 같은 크기의 헤더를 수정하고 수정 시각까지 복원한다. Clang이 이전 모듈을 다시 읽지 않도록 XBB는 배포할 헤더 사본의 수정 시각을 구분한다. Tuist가 `-fmodule-map-file=`로 직접 지정하는 모듈 맵은 [Clang 가상 파일 시스템](../Sources/XBB/ModuleMaps.swift)에서 입력 내용에 따라 경로를 구분한다. 상대 경로는 원래 모듈 맵 폴더 기준으로 해석한다. [회귀 테스트](../Tests/XBBTests/ClangTests.swift)에서는 Swift와 Objective-C 프로그램을 실행해 중첩 헤더를 바꾼 결과까지 확인한다.
+
 ```bash
 python3 -B Scripts/verify-clang.py --tuist "$(command -v tuist)" \
   --xbb .build/release/xbb --output "$HOME/Builds/clang-$(date +%s)" --runs 6

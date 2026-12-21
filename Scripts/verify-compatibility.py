@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -323,12 +324,17 @@ def main():
                            ("Support.h", "public-header"), ("BridgeValue.h", "bridged-value")]:
         path = root / source
         original = path.read_text()
+        stamp = path.stat().st_mtime_ns
         path.write_text(original.replace("-original", "-modified"))
+        if source.endswith(".h"):
+            os.utime(path, ns=(stamp, stamp))
         log = run(root, "edit-" + source, *command)
         if source == "Internal.h" and "[relink] MixedKit" not in log:
             raise RuntimeError("Expected a link-only update of the mixed framework")
         verify(root, marker)
         path.write_text(original)
+        if source.endswith(".h"):
+            os.utime(path, ns=(stamp, stamp))
         run(root, "restore-" + source, *command)
         verify(root)
     check_intents(root, command)

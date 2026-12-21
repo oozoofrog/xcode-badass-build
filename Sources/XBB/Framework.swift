@@ -103,7 +103,7 @@ extension Compiler {
     }
 
     /// Swift framework clients look up the unversioned target triple inside the module directory.
-    func installFrameworkModule(_ module: URL?, in bundle: URL, standalone: Bool) throws {
+    func installFrameworkModule(_ module: URL?, in bundle: URL, replacing previous: URL, standalone: Bool) throws {
         if let headers = try moduleHeaders() {
             for entry in try FileManager.default.contentsOfDirectory(at: headers, includingPropertiesForKeys: nil) {
                 try FileManager.default.copyItem(at: entry, to: bundle.appending(path: entry.lastPathComponent))
@@ -115,7 +115,9 @@ extension Compiler {
         if let header = try swiftHeader(in: module.deletingLastPathComponent()) {
             let destination = bundle.appending(path: "Headers")
             try mkdir(destination)
-            try FileManager.default.copyItem(at: header, to: destination.appending(path: header.lastPathComponent))
+            let installed = destination.appending(path: header.lastPathComponent)
+            try FileManager.default.copyItem(at: header, to: installed)
+            try Header.distinguish(installed, from: previous.appending(path: "Headers/\(header.lastPathComponent)"))
             let map = bundle.appending(path: "Modules/module.modulemap")
             if settings["DEFINES_MODULE"] != "NO", !FileManager.default.fileExists(atPath: map.path) {
                 guard product.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else {

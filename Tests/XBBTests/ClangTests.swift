@@ -4,6 +4,55 @@ import XCTest
 @testable import XBB
 
 final class ClangTests: XCTestCase {
+    @MainActor func testExplicitMapsTrackNestedHeadersAcrossSameSizeEditsWithPreservedTimes() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "XBB module maps \(UUID())")
+        defer { try? files.removeItem(at: root) }
+        let kit = root.appending(path: "External API", directoryHint: .isDirectory)
+        try mkdir(kit)
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        func write(_ path: String, _ text: String) throws {
+            let url = kit.appending(path: path)
+            try Data(text.utf8).write(to: url)
+            try files.setAttributes([.modificationDate: time], ofItemAtPath: url.path)
+        }
+        try write("User.modulemap", "module ExternalValue { header \"Value.h\" export * }\n")
+        let map = "-fmodule-map-file=\"\(kit.path)/User.modulemap\""
+        let runner = Runner(directory: root, verbose: false)
+        let driver = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
+        let tools = try Toolchain(
+            .macosx, bin: URL(fileURLWithPath: driver).deletingLastPathComponent(), runner: runner)
+        let options = try Options(["build", "--project", root.appending(path: "Client.xcodeproj").path])
+        for (ext, code) in [
+            ("swift", "import ExternalValue\nprint(externalValue())\n"),
+            ("m", "@import ExternalValue;\n#include <stdio.h>\nint main(void) { printf(\"%d\", externalValue()); }\n"),
+        ] {
+            let work = root.appending(path: ext)
+            try mkdir(work)
+            let source = root.appending(path: "main." + ext)
+            try Data(code.utf8).write(to: source)
+            let settings = ["OTHER_SWIFT_FLAGS": "-Xcc " + map, "OTHER_CFLAGS": map, "CLANG_ENABLE_MODULES": "YES"]
+            let target = BuildTarget(
+                name: "Client", settings: settings, sources: [source], resources: [],
+                frameworks: [], dependencies: [], packages: [], isApp: true)
+            let compiler = Compiler(
+                target: target, settings: settings, options: options, tools: tools,
+                runner: runner, work: work, triple: SDK.macosx.triple("14.0"), libraries: [])
+            for (leaf, value) in [("A", 1), ("A", 2), ("B", 3), ("B", 4), ("A", 1)] {
+                try write("Value.h", "#include \"\(leaf).h\"\nstatic inline int externalValue(void) {return VALUE;}\n")
+                try write("\(leaf).h", "#define VALUE \(value)\n")
+                let product = try await compiler.compile(generated: [])
+                XCTAssertEqual(try runner.execute(product.binary.path, [], capture: true), String(value))
+                let stamp = try files.attributesOfItem(atPath: kit.appending(path: "Value.h").path)[.modificationDate]
+                XCTAssertEqual(stamp as? Date, time)
+                let again = try await compiler.compile(generated: [])
+                XCTAssertEqual(again.signature, product.signature)
+            }
+        }
+        XCTAssertEqual(
+            try files.contentsOfDirectory(atPath: kit.path).sorted(), ["A.h", "B.h", "User.modulemap", "Value.h"])
+    }
+
     @MainActor func testParallelClangHonorsJobLimitAndRebuildsHeaderConsumers() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "C workers \(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -16,6 +16,25 @@ struct Header: Sendable {
         self.source = source
         self.visibility = visibility
     }
+
+    /// Clang can accept a cached PCM when both the size and whole-second mtime
+    /// match, even with content validation enabled. Advance only XBB's private
+    /// or staged copies. A client may have skipped one or more intermediate edits.
+    static func distinguish(_ file: URL, from previous: URL) throws {
+        let manager = FileManager.default
+        guard let old = try? manager.attributesOfItem(atPath: previous.path),
+            old[.type] as? FileAttributeType == .typeRegular,
+            let prior = old[.modificationDate] as? Date
+        else { return }
+        let current = try manager.attributesOfItem(atPath: file.path)
+        guard current[.type] as? FileAttributeType == .typeRegular,
+            let date = current[.modificationDate] as? Date,
+            floor(date.timeIntervalSince1970) <= floor(prior.timeIntervalSince1970)
+        else { return }
+        let same = try Data(contentsOf: file) == Data(contentsOf: previous)
+        let next = same ? prior : Date(timeIntervalSince1970: floor(prior.timeIntervalSince1970) + 1)
+        if date != next { try manager.setAttributes([.modificationDate: next], ofItemAtPath: file.path) }
+    }
 }
 
 extension Compiler {
@@ -79,13 +98,13 @@ extension Compiler {
             fingerprint(target.headers.map(\.source) + maps.compactMap { $0 }),
             digest(target.headers.map { $0.visibility.rawValue }), digest(settings),
         ])
-        guard let root = try moduleHeaders() else { return key }
+        guard let installed = try moduleHeaders() else { return key }
         let receipt = work.appending(path: "headers.json")
-        if Record.read(receipt)?.matches(key, [root]) == true { return key }
-        try resetDirectory(root.deletingLastPathComponent())
+        if Record.read(receipt)?.matches(key, [installed]) == true { return key }
+        let root = work.appending(path: "staged-headers")
+        try resetDirectory(root)
         let headers = target.isFramework ? root.appending(path: "Headers") : root
         let modules = target.isFramework ? root.appending(path: "Modules") : root
-        try mkdir(root)
         var names = Set<String>()
         var visible = [String]()
         for file in exported {
@@ -96,6 +115,8 @@ extension Compiler {
             let folder = file.visibility == .exposed ? headers : root.appending(path: "PrivateHeaders")
             try mkdir(folder)
             try files.copyItem(at: file.source, to: folder.appending(path: name))
+            let prior = folder == root ? installed : installed.appending(path: folder.lastPathComponent)
+            try Header.distinguish(folder.appending(path: name), from: prior.appending(path: name))
             if file.visibility == .exposed { visible.append(name) }
         }
         if settings["DEFINES_MODULE"] != "NO" {
@@ -119,7 +140,14 @@ extension Compiler {
                 try Data(body.utf8).write(to: modules.appending(path: "module.modulemap"))
             }
         }
-        try Record(input: key, output: fingerprint([root])).write(to: receipt)
+        let previousMaps = target.isFramework ? installed.appending(path: "Modules") : installed
+        for name in ["module.modulemap", "module.private.modulemap"]
+        where files.fileExists(atPath: modules.appending(path: name).path) {
+            try Header.distinguish(modules.appending(path: name), from: previousMaps.appending(path: name))
+        }
+        try resetDirectory(installed.deletingLastPathComponent())
+        try files.moveItem(at: root, to: installed)
+        try Record(input: key, output: fingerprint([installed])).write(to: receipt)
         return key
     }
 

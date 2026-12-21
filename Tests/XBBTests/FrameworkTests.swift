@@ -4,6 +4,36 @@ import XCTest
 @testable import XBB
 
 final class FrameworkTests: XCTestCase {
+    func testModuleHeadersWithEqualTimestampsCannotReuseAStaleClangModule() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "XBB pcm \(UUID())")
+        defer { try? files.removeItem(at: root) }
+        try mkdir(root)
+        let header = root.appending(path: "Time.h")
+        let staged = root.appending(path: "Time.next")
+        let client = root.appending(path: "client.m")
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        let runner = Runner(directory: root, verbose: false)
+        try Data("module Stamp { header \"Time.h\" }".utf8).write(to: root.appending(path: "module.modulemap"))
+        for (i, value) in [1, 2, 2, 3, 1].enumerated() {
+            try Data("#define VALUE \(value)\n".utf8).write(to: staged)
+            try files.setAttributes([.modificationDate: time], ofItemAtPath: staged.path)
+            try Header.distinguish(staged, from: header)
+            if i > 0 { try files.removeItem(at: header) }
+            try files.moveItem(at: staged, to: header)
+            let stamp = try files.attributesOfItem(atPath: header.path)[.modificationDate] as? Date
+            XCTAssertEqual(stamp, time.addingTimeInterval([0, 1, 1, 2, 3][i]))
+            if i == 3 { continue }  // The client skips an intermediate revision.
+            try Data("@import Stamp;\n_Static_assert(VALUE == \(value), \"stale module\");\n".utf8).write(to: client)
+            try runner.run(
+                "/usr/bin/xcrun",
+                [
+                    "clang", "-fsyntax-only", "-fmodules", "-fmodules-validate-input-files-content",
+                    "-fmodules-cache-path=" + root.appending(path: "cache").path, "-I", root.path, client.path,
+                ])
+        }
+    }
+
     func testAppleVersionSymbolsValidateInputAndSeparateNumericAndDisplayVersions() throws {
         var settings = [
             "VERSIONING_SYSTEM": "apple-generic", "CURRENT_PROJECT_VERSION": "03.040.005",
@@ -93,6 +123,8 @@ final class FrameworkTests: XCTestCase {
                 XCTAssertNotNil(
                     try Data(contentsOf: binary).range(of: Data("@(#)PROGRAM:SampleKit  PROJECT:Kit-2.15.7\n".utf8)))
                 let objc = root.appending(path: "client.m")
+                let header = kit.appending(path: "Headers/SampleKit-Swift.h")
+                XCTAssertTrue(try String(contentsOf: header, encoding: .utf8).contains(method))
                 try Data("@import SampleKit;\nint test(SampleBox *box) { return (int)[box \(method)]; }\n".utf8)
                     .write(to: objc)
                 try runner.run(

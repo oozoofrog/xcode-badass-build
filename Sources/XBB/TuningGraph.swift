@@ -216,6 +216,14 @@ struct TuningGraph {
             }
             inputs.formUnion(target.headers.map(\.source))
             inputs.formUnion(target.binaryLinks.map(\.container))
+            for key in ["OTHER_SWIFT_FLAGS", "OTHER_CFLAGS", "OTHER_CPLUSPLUSFLAGS"] {
+                for flag in try words(target.settings[key] ?? "") where flag.hasPrefix(ModuleMaps.prefix) {
+                    inputs.insert(ModuleMaps.file(flag, relativeTo: base))
+                }
+            }
+            for flag in target.clangFlags.values.joined() where flag.hasPrefix(ModuleMaps.prefix) {
+                inputs.insert(ModuleMaps.file(flag, relativeTo: base))
+            }
             for key in [
                 "INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS", "SWIFT_OBJC_BRIDGING_HEADER",
                 "MODULEMAP_FILE", "MODULEMAP_PRIVATE_FILE", "GCC_PREFIX_HEADER",
