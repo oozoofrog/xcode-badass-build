@@ -83,7 +83,7 @@ enum Tuner {
             prepared = try TuningGraph(options, scratch: scratch)
         }
         guard let target = prepared?.targets.last?.name ?? options.target else {
-            throw BuildError("Missing application")
+            throw BuildError("Missing root target")
         }
         let store = try storage(options, target: target)
         let last = store.appendingPathComponent("latest.json")

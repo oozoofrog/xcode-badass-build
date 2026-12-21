@@ -132,7 +132,7 @@ struct BundleBuilder {
             try Data(fields.joined().utf8).write(to: url)
         }
         try beforeSigning()
-        if executable != nil { try sign() }
+        try sign()
     }
 
     private var catalogs: [URL] {

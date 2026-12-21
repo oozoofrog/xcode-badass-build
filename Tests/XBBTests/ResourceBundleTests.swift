@@ -26,7 +26,9 @@ final class ResourceBundleTests: XCTestCase {
         let resource = bundle.appending(path: "Message.txt")
         let info = bundle.appending(path: "Info.plist")
         XCTAssertEqual(bundle.lastPathComponent, "Pack.bundle")
-        XCTAssertEqual(try Set(files.contentsOfDirectory(atPath: bundle.path)), ["Info.plist", "Message.txt"])
+        XCTAssertEqual(
+            try Set(files.contentsOfDirectory(atPath: bundle.path)), ["Info.plist", "Message.txt", "_CodeSignature"])
+        try Runner(directory: root, verbose: false).run("/usr/bin/codesign", ["--verify", "--strict", bundle.path])
         let inode = try XCTUnwrap(files.attributesOfItem(atPath: info.path)[.systemFileNumber] as? NSNumber)
         _ = try await build(options)
         XCTAssertEqual(try files.attributesOfItem(atPath: info.path)[.systemFileNumber] as? NSNumber, inode)

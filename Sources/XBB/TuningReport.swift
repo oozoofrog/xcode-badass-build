@@ -196,7 +196,7 @@ struct TuningReport: Codable {
     var review: String {
         var lines = [
             "# XBB tuning review", "",
-            "Only the root app probe is edited. A win here is not evidence about edits to a different target.",
+            "Only the selected target is edited. Measure edits to other targets separately.",
             "Use xbbID and inputID to distinguish a tool change from a change in the declared sources and resources. The profile signature is machine-local.",
             "Compiled asset catalogs, NLU data and SSU YAML are checked for presence and nonzero size only. This generic check does not compare deployment flags or embedded entitlements.",
             "This run compares XBB schedules against XBB's default on one project. Round 0 is warmup.",
