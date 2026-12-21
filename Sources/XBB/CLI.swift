@@ -37,6 +37,10 @@ struct Options {
                   [--build-dir DIR] [--state-dir DIR] [--verbose]
         xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
+        xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
+                    [--summary-only]
+        xbb build   --workspace App.xcworkspace --target Name --sdk iphonesimulator
+        xbb tune    --workspace App.xcworkspace --target StandaloneFramework --sdk iphonesimulator
         xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
                     --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
         xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,T0:batch-6] [--probe Relative/File.swift]
@@ -51,6 +55,7 @@ struct Options {
     enum Command: String { case build, rebuild, inspect, tune, profile, export, review }
     let command: Command
     let inventory: Bool
+    let summaryOnly: Bool
     var project: URL
     let target: String?
     let configuration: String
@@ -80,24 +85,26 @@ struct Options {
             "--project", "--target", "--configuration", "--sdk", "--build-dir", "--state-dir", "--verbose",
         ]
         switch action {
-        case .build: allowed.formUnion(["--mode", "--jobs", "--no-profile"])
+        case .build: allowed.formUnion(["--mode", "--jobs", "--no-profile", "--workspace"])
         case .rebuild: allowed = ["--project", "--target", "--sdk", "--build-dir", "--xcode-log", "--verbose"]
         case .inspect:
-            if args.contains("--inventory") {
+            if args.contains("--workspace") {
+                allowed = ["--workspace", "--inventory", "--summary-only", "--target", "--sdk", "--configuration"]
+            } else if args.contains("--inventory") {
                 allowed = ["--inventory", "--project", "--target"]
             } else {
                 allowed.formUnion(["--candidates", "--probe"])
             }
-        case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe"])
-        case .export: allowed.insert("--to")
+        case .tune: allowed.formUnion(["--rounds", "--candidates", "--probe", "--workspace"])
+        case .export: allowed.formUnion(["--to", "--workspace"])
+        case .profile: allowed.insert("--workspace")
         case .review: allowed = ["--report", "--compare"]
-        default: break
         }
         while let key = it.next() {
             guard allowed.contains(key), flags[key] == nil else {
                 throw BuildError("Unknown or repeated option \(key)\n\(Self.usage)")
             }
-            if key == "--verbose" || key == "--no-profile" || key == "--inventory" {
+            if key == "--verbose" || key == "--no-profile" || key == "--inventory" || key == "--summary-only" {
                 flags[key] = "true"
                 continue
             }
@@ -109,7 +116,10 @@ struct Options {
         guard let runs = Int(flags["--rounds"] ?? "5"), (1...30).contains(runs) else {
             throw BuildError("Expected 1...30 rounds")
         }
-        inventory = flags["--inventory"] != nil
+        let workspace = flags["--workspace"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+        if workspace != nil && flags["--project"] != nil { throw BuildError("Choose --workspace or --project") }
+        inventory = flags["--inventory"] != nil || (action == .inspect && workspace != nil)
+        summaryOnly = flags["--summary-only"] != nil
         rounds = runs
         probe = flags["--probe"]
         candidates = try flags["--candidates"].map { text in
@@ -135,7 +145,7 @@ struct Options {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/XBB")
         useProfile =
             action == .build && flags["--no-profile"] == nil && flags["--mode"] == nil && flags["--jobs"] == nil
-        guard let platform = SDK(rawValue: flags["--sdk"] ?? "macosx"),
+        guard let platform = SDK(rawValue: flags["--sdk"] ?? (workspace == nil ? "macosx" : "iphonesimulator")),
             let method = Mode(rawValue: flags["--mode"] ?? "auto"),
             let count = Int(flags["--jobs"] ?? String(ProcessInfo.processInfo.activeProcessorCount)),
             (1...1024).contains(count)
@@ -148,6 +158,17 @@ struct Options {
         configuration = try component(flags["--configuration"] ?? "Debug")
         if action == .review {
             project = URL(fileURLWithPath: "/unused.xcodeproj")
+        } else if let workspace {
+            guard workspace.pathExtension == "xcworkspace" else {
+                throw BuildError("Expected an .xcworkspace directory")
+            }
+            if inventory || action == .build {
+                if action == .build && target == nil { throw BuildError("Select a workspace target with --target") }
+                project = workspace
+            } else {
+                guard let target else { throw BuildError("Select a standalone target with --target") }
+                project = try WorkspaceGraph(workspace).project(for: target)
+            }
         } else if let path = flags["--project"] {
             project = URL(fileURLWithPath: path).standardizedFileURL
         } else {
@@ -157,7 +178,11 @@ struct Options {
             guard candidates.count == 1 else { throw BuildError("Select one .xcodeproj with --project") }
             project = candidates[0]
         }
-        guard project.pathExtension == "xcodeproj" else { throw BuildError("Expected an .xcodeproj directory") }
+        guard
+            project.pathExtension == (workspace != nil && (inventory || action == .build) ? "xcworkspace" : "xcodeproj")
+        else {
+            throw BuildError("Expected an .xcodeproj directory")
+        }
         output =
             flags["--build-dir"].map { URL(fileURLWithPath: $0).standardizedFileURL }
             ?? project.deletingLastPathComponent().appendingPathComponent(".xbb/\(configuration)-\(platform.rawValue)")
@@ -182,10 +207,19 @@ enum CLI {
             let start = ContinuousClock.now
             let options = try Options(args)
             if options.inventory {
-                let targets = try Project.inventory(options.project, target: options.target)
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                print(String(decoding: try encoder.encode(targets), as: UTF8.self))
+                let data: Data
+                if options.project.pathExtension == "xcworkspace" {
+                    let graph = try WorkspaceGraph(options.project)
+                    data = try encoder.encode(
+                        graph.report(
+                            target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue,
+                            summaryOnly: options.summaryOnly))
+                } else {
+                    data = try encoder.encode(Project.inventory(options.project, target: options.target))
+                }
+                print(String(decoding: data, as: UTF8.self))
                 return
             }
             if let log = options.xcodeLog {

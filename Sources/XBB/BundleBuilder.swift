@@ -26,13 +26,19 @@ struct BundleBuilder {
     private static let deviceNames = [1: "iphone", 2: "ipad", 3: "tv", 4: "watch", 7: "vision"]
 
     private var isMac: Bool { sdk == "macosx" }
-    private var isExtension: Bool { (value("WRAPPER_EXTENSION") ?? app.pathExtension) == "appex" }
-    private var isFramework: Bool { (value("WRAPPER_EXTENSION") ?? app.pathExtension) == "framework" }
+    private var packageType: String {
+        switch value("WRAPPER_EXTENSION") ?? app.pathExtension {
+        case "appex": "XPC!"
+        case "framework": "FMWK"
+        case "bundle": "BNDL"
+        default: "APPL"
+        }
+    }
     private var contents: URL { isMac ? app.appendingPathComponent("Contents") : app }
     private var resourceRoot: URL { isMac ? contents.appendingPathComponent("Resources") : contents }
     private var partialPlist: URL { work.appendingPathComponent("AssetCatalogInfo.plist") }
     private var sourceRoot: URL { URL(fileURLWithPath: settings["SRCROOT"] ?? ".", isDirectory: true) }
-    private var sourcePlist: URL? { projectFile("INFOPLIST_FILE") }
+    var sourcePlist: URL? { projectFile("INFOPLIST_FILE") }
     private var executableName: String { value("EXECUTABLE_NAME") ?? product }
 
     private func deviceFamilies(_ platform: Platform) throws -> [Int] {
@@ -101,19 +107,23 @@ struct BundleBuilder {
         if !catalogs.isEmpty { try compileAssetCatalogs() }
     }
 
-    func finish(executable: URL, beforeSigning: () throws -> Void = {}) throws {
+    func finish(executable: URL?, beforeSigning: () throws -> Void = {}) throws {
         guard let platform = Self.platforms[sdk] else { throw BundleBuildError.unsupportedSDK(sdk) }
-        guard executableName != ".", executableName != "..", !executableName.contains("/") else {
-            throw BundleBuildError.invalidExecutableName(executableName)
+        guard (executable == nil) == (packageType == "BNDL") else {
+            throw BuildError("Unexpected executable configuration for \(app.lastPathComponent)")
         }
-        let executableDirectory = isMac ? contents.appendingPathComponent("MacOS") : contents
-        let destination = executableDirectory.appendingPathComponent(executableName)
         let plist = try makeInfoPlist(platform: platform)
-        try copyResource(executable, to: destination)
+        if let executable {
+            guard executableName != ".", executableName != "..", !executableName.contains("/") else {
+                throw BundleBuildError.invalidExecutableName(executableName)
+            }
+            let directory = isMac ? contents.appendingPathComponent("MacOS") : contents
+            try copyResource(executable, to: directory.appendingPathComponent(executableName))
+        }
         let plistURL = contents.appendingPathComponent("Info.plist")
         try requireFreeDestination(plistURL)
         try writePlist(plist, to: plistURL)
-        if enabled("GENERATE_PKGINFO_FILE", default: !isExtension && !isFramework) {
+        if enabled("GENERATE_PKGINFO_FILE", default: packageType == "APPL") {
             let url = contents.appendingPathComponent("PkgInfo")
             let type = plist["CFBundlePackageType"] as? String ?? "????"
             let signature = plist["CFBundleSignature"] as? String ?? "????"
@@ -122,7 +132,7 @@ struct BundleBuilder {
             try Data(fields.joined().utf8).write(to: url)
         }
         try beforeSigning()
-        try sign()
+        if executable != nil { try sign() }
     }
 
     private var catalogs: [URL] {
@@ -154,7 +164,7 @@ struct BundleBuilder {
                 arguments += ["--alternate-app-icon", String(name)]
             }
         }
-        if isExtension {
+        if packageType == "XPC!" {
             arguments += ["--enable-on-demand-resources", "NO", "--standalone-icon-behavior", "all"]
         }
         return arguments
@@ -332,10 +342,9 @@ struct BundleBuilder {
     private func makeInfoPlist(platform: Platform) throws -> [String: Any] {
         var plist: [String: Any] = [
             "CFBundleDevelopmentRegion": value("DEVELOPMENT_LANGUAGE") ?? "en",
-            "CFBundleExecutable": executableName,
             "CFBundleInfoDictionaryVersion": "6.0",
             "CFBundleName": product,
-            "CFBundlePackageType": isFramework ? "FMWK" : (isExtension ? "XPC!" : "APPL"),
+            "CFBundlePackageType": packageType,
             "CFBundleShortVersionString": value("MARKETING_VERSION") ?? "1.0",
             "CFBundleVersion": value("CURRENT_PROJECT_VERSION") ?? "1",
         ]
@@ -383,20 +392,26 @@ struct BundleBuilder {
         guard let identifier = plist["CFBundleIdentifier"] as? String, !identifier.isEmpty else {
             throw BundleBuildError.missingBundleIdentifier
         }
-        if isFramework, plist["CFBundlePackageType"] as? String != "FMWK" {
-            throw BuildError("Expected CFBundlePackageType FMWK for \(product).framework")
+        if ["FMWK", "BNDL"].contains(packageType), plist["CFBundlePackageType"] as? String != packageType {
+            throw BuildError("Expected CFBundlePackageType \(packageType) for \(app.lastPathComponent)")
         }
-        plist["CFBundleExecutable"] = executableName
+        if packageType == "BNDL" {
+            guard plist["CFBundleExecutable"] == nil else {
+                throw BuildError("Unexpected CFBundleExecutable in resource bundle \(product)")
+            }
+        } else {
+            plist["CFBundleExecutable"] = executableName
+        }
         plist["CFBundleSupportedPlatforms"] = [platform.supportedPlatform]
         if isMac {
             plist["LSMinimumSystemVersion"] = minimumOS
         } else {
             plist["MinimumOSVersion"] = minimumOS
             plist["UIDeviceFamily"] = try deviceFamilies(platform)
-            if sdk == "iphonesimulator", !isExtension, !isFramework, plist["LSRequiresIPhoneOS"] == nil {
+            if sdk == "iphonesimulator", packageType == "APPL", plist["LSRequiresIPhoneOS"] == nil {
                 plist["LSRequiresIPhoneOS"] = true
             }
-            if sdk == "watchsimulator", !isExtension {
+            if sdk == "watchsimulator", packageType == "APPL" {
                 if plist["WKApplication"] == nil { plist["WKApplication"] = true }
                 if plist["MinimumOSVersion~ipad"] == nil { plist["MinimumOSVersion~ipad"] = "9.0" }
             }

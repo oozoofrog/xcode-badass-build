@@ -1,0 +1,161 @@
+import Foundation
+import XCTest
+
+@testable import XBB
+
+final class WorkspaceGraphTests: XCTestCase {
+    func testRemoteTargetAndProductProxiesUseThePortalAndScopedIDs() throws {
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "link", dependencies: "dep",
+            objects: """
+                dep = { isa = PBXTargetDependency; targetProxy = targetProxy; };
+                targetProxy = { isa = PBXContainerItemProxy; containerPortal = assets; proxyType = 1;
+                    remoteGlobalIDString = target; remoteInfo = Wrong; };
+                assets = { isa = PBXFileReference; path = Assets.xcodeproj; sourceTree = SOURCE_ROOT; };
+                link = { isa = PBXFrameworksBuildPhase; files = (file); };
+                file = { isa = PBXBuildFile; fileRef = proxy; };
+                proxy = { isa = PBXReferenceProxy; remoteRef = productProxy; path = Core.framework; };
+                productProxy = { isa = PBXContainerItemProxy; containerPortal = core; proxyType = 2;
+                    remoteGlobalIDString = product; remoteInfo = Wrong; };
+                core = { isa = PBXFileReference; path = Core.xcodeproj; sourceTree = SOURCE_ROOT; };
+                """)
+        let graph = try workspace([
+            "Client": app, "Assets": project("Assets", "Assets.bundle", type: "bundle"),
+            "Core": project("Core", "Core.framework"), "Shadow": project("Wrong", "Core.framework"),
+        ])
+        XCTAssertEqual(try graph.project(for: "Core").lastPathComponent, "Core.xcodeproj")
+        let report = try inspect(graph)
+        let rows = try XCTUnwrap(report.targets)
+        let client = try XCTUnwrap(rows.first { $0.target == "Client" })
+        XCTAssertEqual(report.summary.workspaceProjects, 4)
+        XCTAssertEqual(report.summary.reachableProjects, 3)
+        XCTAssertEqual(client.edges.map(\.kind), ["explicit", "link"])
+        let names = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.target) })
+        XCTAssertEqual(client.edges.compactMap(\.destination).compactMap { names[$0] }, ["Assets", "Core"])
+    }
+
+    func testImplicitProductsTraverseTransitiveCyclesOnceAndRetainSeparateEmbedEdges() throws {
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "link, copy, resources",
+            objects: link("Feature.framework") + """
+                copy = { isa = PBXCopyFilesBuildPhase; files = (embed); };
+                embed = { isa = PBXBuildFile; fileRef = ref; };
+                resources = { isa = PBXResourcesBuildPhase; files = (asset); };
+                asset = { isa = PBXBuildFile; fileRef = bundle; };
+                bundle = { isa = PBXFileReference; path = Assets.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+                """)
+        let graph = try workspace([
+            "Client": app, "Assets": project("Assets", "Assets.bundle", type: "bundle"),
+            "Feature": project("Feature", "Feature.framework", phases: "link", objects: link("Base.framework")),
+            "Base": project("Base", "Base.framework", phases: "link", objects: link("Feature.framework")),
+        ])
+        let report = try inspect(graph)
+        XCTAssertEqual(report.summary.targets, 4)
+        XCTAssertEqual(report.summary.products["framework"], 2)
+        XCTAssertEqual(report.summary.features["crossProject.link"]?.occurrences, 3)
+        XCTAssertEqual(report.summary.features["crossProject.resource"]?.targets, 1)
+        XCTAssertEqual(report.summary.features["crossProject.copy"]?.targets, 1)
+        let client = try XCTUnwrap(report.targets?.first { $0.target == "Client" })
+        XCTAssertEqual(client.edges.map(\.kind), ["link", "copy", "resource"])
+        let feature = try XCTUnwrap(report.targets?.first { $0.target == "Feature" })
+        XCTAssertEqual(client.edges.prefix(2).compactMap(\.destination), [feature.id, feature.id])
+    }
+
+    func testAmbiguousOrMissingReferencesNeverSelectAnArbitraryOwner() throws {
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "link",
+            objects: """
+                link = { isa = PBXFrameworksBuildPhase; files = (first, second, third, broken); };
+                first = { isa = PBXBuildFile; fileRef = duplicate; };
+                second = { isa = PBXBuildFile; fileRef = missing; };
+                third = { isa = PBXBuildFile; fileRef = missing; };
+                broken = { isa = PBXBuildFile; };
+                duplicate = { isa = PBXFileReference; path = Core.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                missing = { isa = PBXFileReference; path = Missing.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                """)
+        let core = project("Core", "Core.framework")
+        let graph = try workspace(["A": core, "B": core, "Client": app])
+        XCTAssertThrowsError(try graph.project(for: "Core"))
+        XCTAssertThrowsError(try graph.project(for: "Missing"))
+        XCTAssertThrowsError(try inspect(graph, target: "Core"))
+        XCTAssertEqual(try inspect(graph, target: nil).summary.targets, 3)
+        let report = try inspect(graph)
+        XCTAssertEqual(report.summary.targets, 1)
+        let edges = try XCTUnwrap(report.targets?.first?.edges)
+        XCTAssertEqual(edges.compactMap(\.issue), ["ambiguous", "unresolved", "unresolved"])
+        XCTAssertTrue(edges.compactMap(\.destination).isEmpty)
+        XCTAssertEqual(report.summary.features["missingFileRef"]?.occurrences, 1)
+        XCTAssertEqual(report.summary.features["ambiguousDependency"]?.occurrences, 1)
+        XCTAssertEqual(report.summary.features["unresolvedDependency"]?.targets, 1)
+        XCTAssertEqual(report.summary.features["unresolvedDependency"]?.occurrences, 2)
+    }
+
+    func testSummaryContainsNoProjectTargetScriptOrCustomProductNames() throws {
+        let target = project(
+            "PrivateTarget", "PrivateProduct.bundle", type: "PrivateType", phases: "script",
+            objects: """
+                script = { isa = PBXShellScriptBuildPhase; name = PrivateScript; shellScript = "echo PrivateBody"; };
+                """)
+        let graph = try workspace(["PrivateProject": target])
+        let full = try inspect(graph, target: nil)
+        XCTAssertEqual(full.targets?.first?.scripts, ["PrivateScript"])
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(full), as: UTF8.self).contains("PrivateBody"))
+        let summary = try inspect(graph, target: nil, summaryOnly: true)
+        XCTAssertNil(summary.targets)
+        XCTAssertEqual(summary.summary.features["script"]?.targets, 1)
+        XCTAssertEqual(summary.summary.products["other"], 1)
+        let json = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
+        XCTAssertFalse(json.contains("Private"))
+        XCTAssertFalse(json.contains(".xcodeproj"))
+    }
+
+    private func inspect(_ graph: WorkspaceGraph, target: String? = "Client", summaryOnly: Bool = false) throws
+        -> WorkspaceGraph.Report
+    {
+        try graph.report(target: target, configuration: "Debug", sdk: "iphonesimulator", summaryOnly: summaryOnly)
+    }
+
+    private func link(_ product: String) -> String {
+        """
+        link = { isa = PBXFrameworksBuildPhase; files = (file); };
+        file = { isa = PBXBuildFile; fileRef = ref; };
+        ref = { isa = PBXFileReference; path = \(product); sourceTree = BUILT_PRODUCTS_DIR; };
+        """
+    }
+
+    // Every project deliberately reuses the same target and product IDs.
+    private func project(
+        _ name: String, _ product: String, type: String = "framework", phases: String = "",
+        dependencies: String = "", objects: String = ""
+    ) -> String {
+        """
+        { rootObject = project; objects = {
+            project = { isa = PBXProject; mainGroup = root; targets = (target); buildConfigurationList = list; };
+            root = { isa = PBXGroup; };
+            list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+            debug = { isa = XCBuildConfiguration; name = Debug; };
+            target = { isa = PBXNativeTarget; name = \(name); productType = "com.apple.product-type.\(type)";
+                buildConfigurationList = list; buildPhases = (\(phases)); dependencies = (\(dependencies));
+                productReference = product; };
+            product = { isa = PBXFileReference; path = \(product); sourceTree = BUILT_PRODUCTS_DIR; };
+            \(objects)
+        }; }
+        """
+    }
+
+    private func workspace(_ projects: [String: String]) throws -> WorkspaceGraph {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "Example.xcworkspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        var xml = "<Workspace>"
+        for (name, contents) in projects.sorted(by: { $0.key < $1.key }) {
+            let file = root.appending(path: "\(name).xcodeproj")
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+            try Data(contents.utf8).write(to: file.appending(path: "project.pbxproj"))
+            xml += #"<FileRef location="group:\#(name).xcodeproj"/>"#
+        }
+        try Data((xml + "</Workspace>").utf8).write(to: workspace.appending(path: "contents.xcworkspacedata"))
+        return try WorkspaceGraph(workspace)
+    }
+}

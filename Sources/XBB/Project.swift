@@ -7,10 +7,13 @@ struct BuildTarget: Sendable {
     let resources: [URL]
     let frameworks: [String]
     var sdkLibraries: [String] = []
+    var linkedFrameworks: [URL] = []
+    var embeddedFrameworks: [URL] = []
     let dependencies: [String]
     let packages: [LocalProduct]
     let isApp: Bool
 
+    var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
     var intentDefinitions: [URL] { sources.filter { $0.pathExtension == "intentdefinition" } }
 }
@@ -172,7 +175,8 @@ struct Project {
         configuration: String,
         sdk: String,
         sdkRoot: String?,
-        sdkVersion: String?
+        sdkVersion: String?,
+        workspaceProducts: [String: URL] = [:]
     ) throws -> [BuildTarget] {
         let applications = targets.filter { $0.isApplication }
         let candidates = name.map { wanted in targets.filter { $0.name == wanted } } ?? applications
@@ -181,7 +185,11 @@ struct Project {
             let requested = name.map { "\"\($0)\"" } ?? "the application"
             throw ProjectError.target("Could not select \(requested). Application targets: \(available)")
         }
-        guard target.isApplication || ((target.isAppExtension || target.isFramework) && sdk == "iphonesimulator") else {
+        guard
+            target.isApplication
+                || ((target.isAppExtension || target.isFramework || target.isResourceBundle)
+                    && sdk == "iphonesimulator")
+        else {
             throw ProjectError.unsupported("Target \(target.name) has product type \(target.productType)")
         }
         let projectConfig = try config(for: project, named: configuration)
@@ -224,12 +232,13 @@ struct Project {
                 projectConfig, targetConfig, target: current, configuration: configuration,
                 sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
             )
-            let inputs = try buildInputs(current, settings: settings, productOwners: productOwners)
+            let resolved = id == target.id ? workspaceProducts : [:]
+            let inputs = try buildInputs(current, settings: settings, productOwners: productOwners, resolved: resolved)
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
             for id in try current.ids("dependencies") {
                 let dependency = try object(id, kind: "PBXTargetDependency")
-                guard try dependency.applies(to: sdk) else { continue }
+                guard resolved[id] == nil, try dependency.applies(to: sdk) else { continue }
                 if let product = try dependency.string("productRef") {
                     products.append(product)
                 } else {
@@ -239,6 +248,12 @@ struct Project {
             let dependencies = unique(explicit + inputs.linkedTargets, by: { $0 })
             let packages = try unique(
                 unique(products, by: { $0 }).map { try localProduct($0, settings: settings) }, by: { $0 })
+            if current.isResourceBundle {
+                guard inputs.sources.isEmpty, dependencies.isEmpty, packages.isEmpty, inputs.frameworks.isEmpty,
+                    inputs.sdkLibraries.isEmpty, inputs.linkedFrameworks.isEmpty,
+                    (settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty
+                else { throw ProjectError.unsupported("Only resource-only bundles can be built") }
+            }
             if current.isFramework {
                 try Self.validateFramework(
                     settings: settings, sources: inputs.sources, dependencies: dependencies, packages: packages)
@@ -252,6 +267,8 @@ struct Project {
                     resources: unique(inputs.resources, by: \.path),
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
+                    linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
+                    embeddedFrameworks: unique(inputs.embeddedFrameworks, by: \.path),
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
                     isApp: id == target.id
@@ -423,7 +440,9 @@ struct Project {
         return target
     }
 
-    private func buildInputs(_ target: PBXObject, settings: [String: String], productOwners: [String: String]) throws
+    private func buildInputs(
+        _ target: PBXObject, settings: [String: String], productOwners: [String: String], resolved: [String: URL]
+    ) throws
         -> BuildInputs
     {
         var result = BuildInputs()
@@ -438,6 +457,36 @@ struct Project {
             // Synchronized groups can reference a phase even if its files array is empty.
             phaseKinds[phaseID] = phase.isa
             if phase.isEmptyCopyPhase { continue }
+            if phase.isa == "PBXCopyFilesBuildPhase", !resolved.isEmpty {
+                let files = try phase.ids("files")
+                let paths = files.compactMap { resolved[$0] }
+                guard paths.count == files.count, try (phase.string("dstPath") ?? "").isEmpty else {
+                    throw ProjectError.unsupported("Unresolved or custom copy phase in \(target.name)")
+                }
+                // The generator emits an install-only Dependencies phase to order resource bundles.
+                if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
+                    try phase.string("buildActionMask") == "8", try phase.string("dstSubfolderSpec") == "16",
+                    paths.allSatisfy({ $0.pathExtension == "bundle" })
+                {
+                    continue
+                }
+                guard target.isApplication, try phase.string("dstSubfolderSpec") == "10",
+                    try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
+                    try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0",
+                    paths.allSatisfy({ $0.pathExtension == "framework" })
+                else { throw ProjectError.unsupported("Unsupported workspace embed phase in \(target.name)") }
+                for id in files {
+                    let file = try object(id)
+                    let attrs = try file.dictionary("settings")
+                    guard attrs.keys.allSatisfy({ $0 == "ATTRIBUTES" }),
+                        let flags = attrs["ATTRIBUTES"] as? [String],
+                        Set(flags).isSubset(of: ["CodeSignOnCopy", "RemoveHeadersOnCopy"]),
+                        flags.contains("CodeSignOnCopy")
+                    else { throw ProjectError.unsupported("Unsupported embed attributes in \(target.name)") }
+                }
+                result.embeddedFrameworks += paths
+                continue
+            }
             if let deploymentOnly = try phase.string("runOnlyForDeploymentPostprocessing"), deploymentOnly != "0" {
                 throw ProjectError.unsupported("Deployment-only build phase \(phase.isa) in \(target.name)")
             }
@@ -457,6 +506,17 @@ struct Project {
             for buildFileID in files {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
                 guard try buildFile.applies(to: settings["PLATFORM_NAME"] ?? "") else { continue }
+                if let url = resolved[buildFileID] {
+                    guard !buildFile.hasContent("settings"), !filter.excludes(url.lastPathComponent) else {
+                        throw ProjectError.unsupported("Filtered or customized workspace product in \(target.name)")
+                    }
+                    switch (phase.isa, url.pathExtension) {
+                    case ("PBXFrameworksBuildPhase", "framework"): result.linkedFrameworks.append(url)
+                    case ("PBXResourcesBuildPhase", "bundle"): result.resources.append(url)
+                    default: throw ProjectError.unsupported("Unexpected workspace product \(url.lastPathComponent)")
+                    }
+                    continue
+                }
                 let reference = try buildFile.string("fileRef").map { try object($0) }
                 var input: URL?
                 if let ref = reference, ref.isa == "PBXFileReference", phase.isa != "PBXFrameworksBuildPhase" {
@@ -846,6 +906,8 @@ private struct BuildInputs {
     var resources: [URL] = []
     var frameworks: [String] = []
     var sdkLibraries: [String] = []
+    var linkedFrameworks: [URL] = []
+    var embeddedFrameworks: [URL] = []
     var linkedTargets: [String] = []
     var linkedProducts: [String] = []
 }
@@ -863,8 +925,10 @@ struct PBXObject {
     var isApplication: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.application" }
     var isAppExtension: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.app-extension" }
     var isFramework: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.framework" }
-    var isBundle: Bool { isApplication || isAppExtension || isFramework }
+    var isResourceBundle: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.bundle" }
+    var isBundle: Bool { isApplication || isAppExtension || isFramework || isResourceBundle }
     var wrapperExtension: String {
+        if isResourceBundle { return "bundle" }
         if isFramework { return "framework" }
         return isAppExtension ? "appex" : (isApplication ? "app" : "")
     }
@@ -975,6 +1039,10 @@ struct BuildSettings {
         ]
         for (key, value) in defaults {
             assign(.scalar(value), to: key)
+        }
+        if target.isResourceBundle {
+            assign(.scalar("BNDL"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")
+            assign(.scalar(""), to: "EXECUTABLE_NAME")
         }
         if target.isFramework {
             assign(.scalar("FMWK"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")

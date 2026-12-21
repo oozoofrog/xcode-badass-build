@@ -1,6 +1,9 @@
 import Foundation
 
 func build(_ request: Options) async throws -> URL {
+    if request.project.pathExtension == "xcworkspace" {
+        return try await WorkspaceGraph(request.project).buildWorkspace(request)
+    }
     try mkdir(request.output)
     let directory = request.output.resolvingSymlinksInPath()
     return try await withWorkspace(directory) { state in
@@ -158,14 +161,19 @@ extension Compiler {
         return PreparedBundle(resources: prepared, code: code, resourceKey: key)
     }
 
-    fileprivate func assemble(product: String, output: URL, state: URL) async throws {
+    func assemble(product: String, output: URL, state: URL) async throws {
+        if target.isResourceBundle {
+            try assembleResourceBundle(output: output, state: state)
+            return
+        }
         let built = try await prepareBundle()
         let metadata = ["INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"].compactMap { key -> URL? in
             guard let value = settings[key], !value.isEmpty else { return nil }
             return URL(fileURLWithPath: value, relativeTo: runner.directory).standardizedFileURL
         }
         let package = try digest([
-            built.code.signature, built.resourceKey, built.resources.output, fingerprint(metadata),
+            built.code.signature, built.resourceKey, built.resources.output,
+            fingerprint(metadata + target.embeddedFrameworks),
         ])
         let receipt = work.appendingPathComponent("product.json")
         if Record.read(receipt)?.matches(package, [output]) == true {
@@ -178,6 +186,12 @@ extension Compiler {
         let staged = stage.appendingPathComponent(output.lastPathComponent)
         try FileManager.default.copyItem(at: template, to: staged)
         try bundle(at: staged).finish(executable: built.code.binary) {
+            for framework in target.embeddedFrameworks {
+                let directory = staged.appending(path: "Frameworks")
+                try mkdir(directory)
+                try FileManager.default.copyItem(
+                    at: framework, to: directory.appending(path: framework.lastPathComponent))
+            }
             if target.isFramework {
                 try installFrameworkModule(built.code.module, in: staged)
             }

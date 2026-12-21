@@ -1,0 +1,33 @@
+import Foundation
+
+extension Compiler {
+    func assembleResourceBundle(output: URL, state: URL) throws {
+        guard tools.sdk == .iphonesimulator, target.sources.isEmpty, target.frameworks.isEmpty,
+            target.sdkLibraries.isEmpty, libraries.isEmpty, (settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty
+        else {
+            throw BuildError("Expected an iOS simulator resource bundle without code, links or entitlements")
+        }
+        let builder = bundle(at: template)
+        let inputs = target.resources + [builder.sourcePlist].compactMap { $0 }
+        let stamp = try fingerprint(inputs)
+        let key = try digest([tools.identity, digest(settings), stamp])
+        let receipt = work.appendingPathComponent("product.json")
+        if !target.resources.contains(where: Metal.isSource), Record.read(receipt)?.matches(key, [output]) == true {
+            print("[up to date] \(product)")
+            return
+        }
+
+        let stage = template.deletingLastPathComponent()
+        try resetDirectory(stage)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        try builder.prepareResources()
+        try builder.finish(executable: nil)
+        guard try fingerprint(inputs) == stamp else {
+            throw BuildError("Resources changed while building \(product)")
+        }
+        let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
+        try publish(template, as: output, owner: owner)
+        try Record(input: key, output: fingerprint([output])).write(to: receipt)
+        print("[packaged] \(product)")
+    }
+}

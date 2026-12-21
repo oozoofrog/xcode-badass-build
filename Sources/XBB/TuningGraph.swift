@@ -61,9 +61,12 @@ struct TuningGraph {
             let files = target.sources.filter { $0.pathExtension == "swift" }
             let bytes = try files.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
             let kind =
-                target.isFramework
-                ? "framework"
-                : (target.settings["WRAPPER_EXTENSION"] == "appex" ? "extension" : (target.isApp ? "app" : "library"))
+                target.isResourceBundle
+                ? "bundle"
+                : target.isFramework
+                    ? "framework"
+                    : (target.settings["WRAPPER_EXTENSION"] == "appex"
+                        ? "extension" : (target.isApp ? "app" : "library"))
             let deps = try target.dependencies.map { name in
                 guard let id = ids[name] else { throw BuildError("Missing target dependency") }
                 return id

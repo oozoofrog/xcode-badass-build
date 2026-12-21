@@ -62,6 +62,7 @@ struct Compiler {
     let work: URL
     let triple: String
     let libraries: [Artifact]
+    var importedFrameworks: [URL] = []
 
     private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
 
@@ -176,7 +177,7 @@ struct Compiler {
         let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
         var flags = try list("OTHER_LDFLAGS")
         // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
-        if target.isFramework, flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
+        if !swift.isEmpty, flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
             flags = []
         }
         let linker = Self.linkerFlags(flags, swift: usesSwiftDriver)
@@ -223,11 +224,14 @@ struct Compiler {
                 binary: binary, module: module, signature: signature, moduleKey: moduleKey,
                 frameworks: target.frameworks, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx)
         }
-        let frameworkPaths = try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
+        let frameworkPaths =
+            try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
+            + importedFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] }
         var link = frameworkPaths
         if target.isApp {
             link += libraries.reversed().map { $0.binary.path }
-            let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks))
+            let local = target.linkedFrameworks.map { $0.deletingPathExtension().lastPathComponent }
+            let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks) + local)
             for framework in frameworks.sorted() { link += ["-framework", framework] }
             var sdkLibraries = Set(target.sdkLibraries + libraries.flatMap(\.sdkLibraries))
             if usesCxx { sdkLibraries.insert("c++") }
@@ -245,7 +249,8 @@ struct Compiler {
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
             String(batchCount ?? 0),
-            target.sdkLinkDigest(), digest(separateLink ? imports : libraries.map(\.signature)),
+            target.sdkLinkDigest(), fingerprint(importedFrameworks),
+            digest(separateLink ? imports : libraries.map(\.signature)),
             separateLink ? "" : digest(link),
             String(whole), String(target.isApp),
         ])
