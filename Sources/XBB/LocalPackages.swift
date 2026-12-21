@@ -43,7 +43,7 @@ struct LocalPackages {
             graph.append(
                 BuildTarget(
                     name: target.name, settings: target.settings, sources: target.sources,
-                    resources: target.resources, frameworks: target.frameworks,
+                    resources: target.resources, frameworks: target.frameworks, sdkLibraries: target.sdkLibraries,
                     dependencies: deps, packages: [], isApp: target.isApp))
         }
         return graph

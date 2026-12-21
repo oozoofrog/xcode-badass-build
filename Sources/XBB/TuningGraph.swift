@@ -75,7 +75,7 @@ struct TuningGraph {
             // Source contents are deliberately excluded so normal code edits keep the profile.
             keys += try [
                 platforms[sdk]!.identity, target.name, kind, String(bytes <= 128 * 1024), digest(target.settings),
-                digest(target.frameworks),
+                target.sdkLinkDigest(),
                 digest(target.sources.map(\.path)), digest(target.resources.map(\.path)), digest(deps),
             ]
         }
@@ -122,7 +122,7 @@ struct TuningGraph {
             }
             guard try inputs.map(relative) == copied.map(copy.relative),
                 normalized(original.settings, root) == normalized(isolated.settings, copy.root),
-                original.frameworks == isolated.frameworks
+                original.frameworks == isolated.frameworks, original.sdkLibraries == isolated.sdkLibraries
             else { throw TrialFailure.changedInputs }
         }
     }

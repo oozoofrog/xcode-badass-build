@@ -6,6 +6,7 @@ struct Artifact {
     let signature: String
     let moduleKey: String?
     let frameworks: [String]
+    var sdkLibraries: [String] = []
     let usesCxx: Bool
 }
 
@@ -220,7 +221,7 @@ struct Compiler {
             if separateLink, !target.isApp, let module { moduleKey = try fingerprint([module]) }
             return Artifact(
                 binary: binary, module: module, signature: signature, moduleKey: moduleKey,
-                frameworks: target.frameworks, usesCxx: usesCxx)
+                frameworks: target.frameworks, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx)
         }
         let frameworkPaths = try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
         var link = frameworkPaths
@@ -228,7 +229,9 @@ struct Compiler {
             link += libraries.reversed().map { $0.binary.path }
             let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks))
             for framework in frameworks.sorted() { link += ["-framework", framework] }
-            if usesCxx { link.append("-lc++") }
+            var sdkLibraries = Set(target.sdkLibraries + libraries.flatMap(\.sdkLibraries))
+            if usesCxx { sdkLibraries.insert("c++") }
+            link += sdkLibraries.sorted().map { "-l" + $0 }
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
             link += linker.arguments
             if target.isFramework { link += frameworkLinkFlags }
@@ -242,7 +245,7 @@ struct Compiler {
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
             String(batchCount ?? 0),
-            digest(target.frameworks), digest(separateLink ? imports : libraries.map(\.signature)),
+            target.sdkLinkDigest(), digest(separateLink ? imports : libraries.map(\.signature)),
             separateLink ? "" : digest(link),
             String(whole), String(target.isApp),
         ])

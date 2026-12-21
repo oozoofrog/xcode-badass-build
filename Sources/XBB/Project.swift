@@ -6,6 +6,7 @@ struct BuildTarget: Sendable {
     let sources: [URL]
     let resources: [URL]
     let frameworks: [String]
+    var sdkLibraries: [String] = []
     let dependencies: [String]
     let packages: [LocalProduct]
     let isApp: Bool
@@ -38,12 +39,12 @@ enum ProjectError: LocalizedError, CustomStringConvertible {
 }
 
 struct Project {
-    private let file: URL
-    private let root: URL
-    private let project: PBXObject
+    let file: URL
+    let root: URL
+    let project: PBXObject
     private let objects: [String: PBXObject]
     private let parents: [String: [String]]
-    private let targets: [PBXObject]
+    let targets: [PBXObject]
 
     static func load(
         _ url: URL,
@@ -58,7 +59,7 @@ struct Project {
         )
     }
 
-    private init(_ url: URL) throws {
+    init(_ url: URL) throws {
         guard url.isFileURL, url.pathExtension == "xcodeproj" else {
             throw ProjectError.invalid("Expected a file URL for an .xcodeproj directory, got \(url)")
         }
@@ -166,7 +167,7 @@ struct Project {
         return rows.sorted { $0.name < $1.name }
     }
 
-    private func buildTargets(
+    func buildTargets(
         named name: String?,
         configuration: String,
         sdk: String,
@@ -228,7 +229,7 @@ struct Project {
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
             for id in try current.ids("dependencies") {
                 let dependency = try object(id, kind: "PBXTargetDependency")
-                try dependency.rejectPlatformFilters()
+                guard try dependency.applies(to: sdk) else { continue }
                 if let product = try dependency.string("productRef") {
                     products.append(product)
                 } else {
@@ -250,6 +251,7 @@ struct Project {
                     sources: unique(inputs.sources, by: \.path),
                     resources: unique(inputs.resources, by: \.path),
                     frameworks: unique(inputs.frameworks, by: { $0 }),
+                    sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
                     isApp: id == target.id
@@ -261,7 +263,7 @@ struct Project {
         return result
     }
 
-    private func config(for owner: PBXObject, named name: String) throws -> PBXObject {
+    func config(for owner: PBXObject, named name: String) throws -> PBXObject {
         let list = try object(owner.requiredString("buildConfigurationList"), kind: "XCConfigurationList")
         let matches = try list.ids("buildConfigurations")
             .map { try object($0, kind: "XCBuildConfiguration") }
@@ -274,7 +276,7 @@ struct Project {
         return config
     }
 
-    private func buildSettings(
+    func buildSettings(
         _ projectConfig: PBXObject,
         _ targetConfig: PBXObject,
         target: PBXObject,
@@ -454,7 +456,7 @@ struct Project {
             }
             for buildFileID in files {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
-                try buildFile.rejectPlatformFilters()
+                guard try buildFile.applies(to: settings["PLATFORM_NAME"] ?? "") else { continue }
                 let reference = try buildFile.string("fileRef").map { try object($0) }
                 var input: URL?
                 if let ref = reference, ref.isa == "PBXFileReference", phase.isa != "PBXFrameworksBuildPhase" {
@@ -527,14 +529,13 @@ struct Project {
                         }
                         result.linkedTargets.append(owner)
                     } else {
-                        let path = try ref.requiredString("path")
-                        guard ref.isa == "PBXFileReference",
-                            try ref.string("sourceTree") == "SDKROOT",
-                            path.hasSuffix(".framework")
-                        else {
+                        switch try SDKLink.resolve(ref, sdk: settings["PLATFORM_NAME"] ?? "") {
+                        case .framework(let name): result.frameworks.append(name)
+                        case .library(let name): result.sdkLibraries.append(name)
+                        case nil:
+                            let path = try ref.string("path") ?? ref.name
                             throw ProjectError.unsupported("Linked artifact \(path) in \(target.name)")
                         }
-                        result.frameworks.append(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
                     }
                 }
             }
@@ -730,7 +731,7 @@ struct Project {
         return result
     }
 
-    private func fileURL(_ file: PBXObject, settings: [String: String], active: Set<String> = []) throws -> URL {
+    func fileURL(_ file: PBXObject, settings: [String: String], active: Set<String> = []) throws -> URL {
         guard !active.contains(file.id) else {
             throw ProjectError.invalid("Group hierarchy cycle at \(file.id)")
         }
@@ -774,7 +775,7 @@ struct Project {
         return root.appending(path: path).standardizedFileURL
     }
 
-    private func object(_ id: String, kind: String? = nil) throws -> PBXObject {
+    func object(_ id: String, kind: String? = nil) throws -> PBXObject {
         guard let object = objects[id], let isa = object.fields["isa"] as? String else {
             throw ProjectError.invalid("Missing or malformed object \(id)")
         }
@@ -844,6 +845,7 @@ private struct BuildInputs {
     var sources: [URL] = []
     var resources: [URL] = []
     var frameworks: [String] = []
+    var sdkLibraries: [String] = []
     var linkedTargets: [String] = []
     var linkedProducts: [String] = []
 }
@@ -904,6 +906,22 @@ struct PBXObject {
         if let value = field as? [Any] { return !value.isEmpty }
         if let value = field as? [String: Any] { return !value.isEmpty }
         return true
+    }
+
+    // PBX platform filters use platform families, not SDK names or deployment versions.
+    func applies(to sdk: String) throws -> Bool {
+        guard hasContent("platformFilter") || hasContent("platformFilters") else { return true }
+        let single = try string("platformFilter")
+        let list = try ids("platformFilters")
+        let filters = single.map { [$0] } ?? list
+        let families = [
+            "macosx": "macos", "iphonesimulator": "ios", "watchsimulator": "watchos",
+            "appletvsimulator": "tvos", "xrsimulator": "xros",
+        ]
+        guard single == nil || list.isEmpty, let family = families[sdk],
+            filters.allSatisfy({ families.values.contains($0) || $0 == "maccatalyst" })
+        else { throw ProjectError.unsupported("Platform filter on \(isa) \(id)") }
+        return filters.contains(family)
     }
 
     func rejectPlatformFilters() throws {

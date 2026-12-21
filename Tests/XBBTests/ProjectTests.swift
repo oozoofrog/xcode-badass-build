@@ -174,7 +174,7 @@ final class ProjectTests: XCTestCase {
         }
     }
 
-    func testReportsUnsupportedScriptAndFilteredBuildFile() throws {
+    func testReportsUnsupportedScriptAndSelectsPlatformFiles() throws {
         try fixture(appPhases: "sources, resources, frameworks, script") { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
@@ -184,14 +184,14 @@ final class ProjectTests: XCTestCase {
                 XCTAssertTrue(detail.contains("PBXShellScriptBuildPhase (SwiftLint)"))
             }
         }
-        try fixture(mainBuildFields: "platformFilters = (ios);") { project, _ in
-            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
-                error in
-                guard case ProjectError.unsupported(let detail) = error else {
-                    return XCTFail("Unexpected error \(error)")
-                }
-                XCTAssertTrue(detail.lowercased().contains("platform"))
-            }
+        try fixture(mainBuildFields: "platformFilters = (ios, tvos);") { project, _ in
+            let mac = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")
+            let ios = try Project.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator")
+            XCTAssertEqual(mac.last?.sources.count, 0)
+            XCTAssertEqual(ios.last?.sources.map(\.lastPathComponent), ["Main.swift"])
+        }
+        try fixture(mainBuildFields: "platformFilter = unknown;") { project, _ in
+            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx"))
         }
     }
 

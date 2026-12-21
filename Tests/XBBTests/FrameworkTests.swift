@@ -39,6 +39,10 @@ final class FrameworkTests: XCTestCase {
                 XCTAssertEqual(info?["CFBundlePackageType"] as? String, "FMWK")
                 XCTAssertNil(info?["LSRequiresIPhoneOS"])
                 if reason == "unchanged" { continue }
+                let imports = try runner.execute(
+                    "/usr/bin/xcrun", ["otool", "-L", kit.appending(path: "SampleKit").path], capture: true)
+                XCTAssertTrue(imports.contains("/Security.framework/Security"), imports)
+                XCTAssertTrue(imports.contains("/usr/lib/libz."), imports)
                 // The client receives only the final product search path, never the compiler's intermediate module.
                 try Data("import SampleKit\nprint(\(method)())".utf8).write(to: consumer)
                 try runner.run(
@@ -85,8 +89,14 @@ final class FrameworkTests: XCTestCase {
                 OTHER_LDFLAGS = ("$(inherited)", "-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)");
             }; };
             kit = {isa = PBXNativeTarget; name = SampleKit; productType = "com.apple.product-type.framework";
-                   buildConfigurationList = list; buildPhases = (sources); };
+                   buildConfigurationList = list; buildPhases = (sources, links); };
             sources = {isa = PBXSourcesBuildPhase; files = (x); };
+            links = {isa = PBXFrameworksBuildPhase; files = (securityBuild, zlibBuild); };
+            securityBuild = {isa = PBXBuildFile; fileRef = security; };
+            security = {isa = PBXFileReference; sourceTree = DEVELOPER_DIR;
+                        path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/Security.framework; };
+            zlibBuild = {isa = PBXBuildFile; fileRef = zlib; };
+            zlib = {isa = PBXFileReference; sourceTree = SDKROOT; path = usr/lib/libz.tbd; };
             x = {isa = PBXBuildFile; fileRef = source; };
             source = {isa = PBXFileReference; path = API.swift; };
         }; }
