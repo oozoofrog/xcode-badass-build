@@ -46,11 +46,14 @@ def commands(xbb, project, area, cache):
 
 def timed(command, cwd, log):
     print(f"  {log.name}", flush=True)
-    with log.open("wb") as sink:
+    # Keep driver remarks from splitting long Swift command lines mid-write.
+    with log.open("wb") as sink, tempfile.TemporaryFile(dir=log.parent) as errors:
         started_at = time.time()
         start = time.perf_counter_ns()
-        result = subprocess.run(command, cwd=cwd, stdout=sink, stderr=subprocess.STDOUT)
+        result = subprocess.run(command, cwd=cwd, stdout=sink, stderr=errors)
         seconds = (time.perf_counter_ns() - start) / 1e9
+        errors.seek(0)
+        sink.write(b"\n" + errors.read())
     record = {"started_at_unix": started_at, "seconds": seconds, "log": log.name, "exit_code": result.returncode}
     print(f"    {seconds:.3f} s, exit {result.returncode}", flush=True)
     return record
@@ -60,6 +63,9 @@ def check_build(record, log):
     data = log.read_text(errors="replace")
     record["warnings"] = len(re.findall(r"\bwarning:\s", data, re.I))
     record["errors"] = len(re.findall(r"\berror:\s", data, re.I))
+    seeds = re.findall(r" -driver-batch-seed (\d+)\b", data)
+    if seeds:
+        record["batch_seeds"] = sorted(map(int, seeds))
     summaries = re.findall(r"Found (\d+) violations?, (\d+) serious in (\d+) files?", data)
     record["lint_files"] = [int(n) for _, _, n in summaries]
     record["lint_violations"] = [int(n) for n, _, _ in summaries]

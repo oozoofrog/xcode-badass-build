@@ -60,7 +60,13 @@ struct Runner: Sendable {
         process.currentDirectoryURL = directory
         let pipe = capture ? Pipe() : nil
         if let pipe { process.standardOutput = pipe }
-        if verbose { print("+ " + ([command] + arguments).joined(separator: " ")) }
+        if verbose {
+            // A child such as actool shares stdout. Write a long command as one
+            // record instead of leaving a partial line in the stdio buffer.
+            let line = "+ " + ([command] + arguments).joined(separator: " ") + "\n"
+            fflush(nil)
+            try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
+        }
         let start = ContinuousClock.now
         let done = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in done.signal() }
