@@ -173,12 +173,15 @@ extension Compiler {
         return PreparedBundle(resources: prepared, code: code, resourceKey: key)
     }
 
-    func assemble(product: String, output: URL, state: URL, signProduct: Bool = true) async throws {
+    @discardableResult
+    func assemble(product: String, output: URL, state: URL, frameworkClients: Int? = nil) async throws
+        -> FrameworkSignature?
+    {
         try validateBinaryLinks()
         try runScripts()
         if target.isResourceBundle {
             try assembleResourceBundle(output: output, state: state)
-            return
+            return nil
         }
         let built = try await prepareBundle()
         let metadata = ["INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"].compactMap { key -> URL? in
@@ -186,15 +189,19 @@ extension Compiler {
             return URL(fileURLWithPath: value, relativeTo: runner.directory).standardizedFileURL
         }
         let embeds = try embedInputs()
+        let signProduct = frameworkClients == nil
+        let shared = (frameworkClients ?? 0) > 1
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
-            fingerprint(metadata + target.embeddedProducts), digest(embeds), String(signProduct),
+            fingerprint(metadata + target.embeddedProducts), digest(embeds), String(signProduct), String(shared),
         ])
         let receipt = work.appendingPathComponent("product.json")
         let previous = Record.read(receipt)
-        if !hasPostScripts, previous?.matches(package, [output]) == true {
+        if !hasPostScripts, let previous, previous.matches(package, [output]),
+            signProduct || previous.framework?.product == previous.output
+        {
             print("[up to date] \(product)")
-            return
+            return previous.framework
         }
         let stage = work.appendingPathComponent("stage")
         try resetDirectory(stage)
@@ -219,7 +226,12 @@ extension Compiler {
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(staged, as: output, owner: owner)
-        try Record(input: package, output: fingerprint([output]), embeds: copies).write(to: receipt)
+        var record = try Record(input: package, output: fingerprint([output]), embeds: copies)
+        if !signProduct {
+            record.framework = try frameworkSignature(at: output, signature: record.output, shared: shared)
+        }
+        try record.write(to: receipt)
         print("[packaged] \(product)")
+        return record.framework
     }
 }

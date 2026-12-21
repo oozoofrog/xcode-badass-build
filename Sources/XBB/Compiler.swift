@@ -65,6 +65,7 @@ struct Compiler {
     let triple: String
     var libraries: [Artifact]
     var importedFrameworks: [URL] = []
+    var frameworkSignatures = [URL: FrameworkSignature]()
     var inheritedBinaries: [BinarySlice] = []
     var plugins = [String: URL]()
     var pluginSupport: URL?
@@ -242,7 +243,13 @@ struct Compiler {
         }
         // Swift consumers import the serialized module, including inlinable bodies.
         // A change confined to the dynamic image only invalidates the link.
-        let frameworkInputs = allFrameworks.flatMap { url -> [URL] in
+        let builtFrameworks = try importedFrameworks.map { url in
+            guard let value = frameworkSignatures[url] else {
+                throw BuildError("Missing workspace framework \(url.path)")
+            }
+            return value
+        }
+        let frameworkInputs = binaries.filter(\.framework).map(\.library).flatMap { url -> [URL] in
             guard separateLink else { return [url] }
             return ["Modules", "Headers", "PrivateHeaders"].map { url.appending(path: $0) }
                 .filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -251,6 +258,7 @@ struct Compiler {
             binaries.compactMap(\.headers) + (separateLink ? [] : binaries.filter { !$0.framework }.map(\.binary))
         let interface = try digest([
             headerKey, fingerprint(frameworkInputs + libraries.compactMap(\.headers) + otherInputs),
+            digest(builtFrameworks.map(\.module)), separateLink ? "" : digest(builtFrameworks.map(\.link)),
         ])
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         func compilationFlags() throws -> [String] {
@@ -293,9 +301,9 @@ struct Compiler {
         if separateLink && target.isApp
             && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty || !binaries.isEmpty)
         {
-            let images = importedFrameworks.map { $0.appending(path: $0.deletingPathExtension().lastPathComponent) }
             linkKey = try digest([
-                digest(link), fingerprint(libraries.map(\.binary) + images + clangObjects + binaries.map(\.binary)),
+                digest(link), digest(builtFrameworks.map(\.link)),
+                fingerprint(libraries.map(\.binary) + clangObjects + binaries.map(\.binary)),
             ])
         }
         let pluginInputs = plugins.values.sorted { $0.path < $1.path } + [pluginSupport].compactMap { $0 }

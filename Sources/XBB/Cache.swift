@@ -58,6 +58,7 @@ struct Record: Codable {
     var sourceKeys: [String] = []
     var linkKey: String?
     var embeds: [String: EmbedReceipt]?
+    var framework: FrameworkSignature?
 
     static func read(_ url: URL) -> Self? {
         try? JSONDecoder().decode(Self.self, from: Data(contentsOf: url))

@@ -17,7 +17,8 @@ extension Compiler {
                 throw BuildError("Duplicate embedded product \(name) in \(target.name)")
             }
             keys[name] = try digest([
-                tools.identity, fingerprint([item.source]), String(item.removeHeaders),
+                tools.identity, frameworkSignatures[item.source]?.product ?? fingerprint([item.source]),
+                String(item.removeHeaders),
                 String(settings["CODE_SIGNING_ALLOWED"] != "NO"),
             ])
         }

@@ -36,48 +36,62 @@ extension WorkspaceGraph {
         let output: URL
     }
 
+    private struct Completed {
+        let id: Int
+        var archive: Artifact?
+        var framework: FrameworkSignature?
+    }
+
     // Each edge releases its consumer once. No rescanning pending jobs as wide layers complete.
     private func run(_ jobs: [Job], state: URL, limit: Int) async throws {
         var waiting = jobs.map { $0.dependencies.count }
         var consumers = Array(repeating: [Int](), count: jobs.count)
+        var links = [URL: Int]()
         for job in jobs {
             for dep in job.dependencies { consumers[dep].append(job.id) }
+            for url in job.compiler.target.linkedFrameworks { links[url, default: 0] += 1 }
         }
         var ready = jobs.indices.filter { waiting[$0] == 0 }
         var cursor = 0
         var running = 0
         var archives = [Int: Artifact]()
-        try await withThrowingTaskGroup(of: (Int, Artifact?).self) { group in
+        var signatures = [URL: FrameworkSignature]()
+        try await withThrowingTaskGroup(of: Completed.self) { group in
             while cursor < ready.count || running > 0 {
                 while running < limit, cursor < ready.count {
                     let job = jobs[ready[cursor]]
                     cursor += 1
                     var task = job.compiler
+                    for url in task.importedFrameworks + task.target.embeddedFrameworks.map(\.source) {
+                        task.frameworkSignatures[url] = signatures[url]
+                    }
                     task.libraries = try job.archives.map { id in
                         guard let artifact = archives[id] else { throw BuildError("Missing static library") }
                         return artifact
                     }
+                    let clients = task.target.isFramework && job.id != jobs.count - 1 ? (links[job.output] ?? 0) : nil
                     group.addTask { [task] in
                         try Task.checkCancellation()
                         try mkdir(task.work)
-                        if !task.target.isApp { return (job.id, try task.buildArchive()) }
+                        if !task.target.isApp { return try Completed(id: job.id, archive: task.buildArchive()) }
                         try mkdir(job.output.deletingLastPathComponent())
                         if task.target.isHostTool {
                             try task.buildHost(output: job.output, state: state)
-                            return (job.id, nil)
+                            return Completed(id: job.id)
                         }
                         // Frameworks kept inside .xbb-state are link inputs. The embed
                         // step strips headers and signs the final copy in its host.
-                        let sign = !task.target.isFramework || job.id == jobs.count - 1
-                        try await task.assemble(
-                            product: task.product, output: job.output, state: state, signProduct: sign)
-                        return (job.id, nil)
+                        let signature = try await task.assemble(
+                            product: task.product, output: job.output, state: state, frameworkClients: clients)
+                        return Completed(id: job.id, framework: signature)
                     }
                     running += 1
                 }
-                guard let (id, archive) = try await group.next() else { break }
+                guard let completed = try await group.next() else { break }
                 running -= 1
-                if let archive { archives[id] = archive }
+                let id = completed.id
+                if let archive = completed.archive { archives[id] = archive }
+                if let framework = completed.framework { signatures[jobs[id].output] = framework }
                 for next in consumers[id] {
                     waiting[next] -= 1
                     if waiting[next] == 0 { ready.append(next) }

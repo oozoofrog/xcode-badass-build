@@ -1,5 +1,14 @@
 import Foundation
 
+/// Workspaces validate a product once before releasing any of its consumers.
+/// Imports see the headers and serialized modules, the linker sees the dylib
+/// interface, and embedding still depends on every byte of the product.
+struct FrameworkSignature: Codable, Sendable {
+    let module: String
+    let link: String
+    let product: String
+}
+
 extension Project {
     static func validateFramework(
         settings: [String: String], sources: [URL], dependencies: [String], packages: [LocalProduct]
@@ -27,6 +36,27 @@ extension Project {
 }
 
 extension Compiler {
+    func frameworkSignature(at url: URL, signature: String, shared: Bool) throws -> FrameworkSignature {
+        let inputs = ["Modules", "Headers", "PrivateHeaders"].map { url.appending(path: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        let image = url.appending(path: product)
+        let tapi = tools.bin.appending(path: "tapi")
+        let link: String
+        // Pay for a text stub only on a shared edge. Older toolchains and
+        // unfamiliar formats conservatively invalidate on any image change.
+        if shared, FileManager.default.isExecutableFile(atPath: tapi.path),
+            let stub = try? runner.execute(tapi.path, ["stubify", image.path, "-o", "-"], capture: true),
+            let document = try? JSONSerialization.jsonObject(with: Data(stub.utf8)) as? [String: Any],
+            document["tapi_tbd_version"] as? Int == 5, let library = document["main_library"] as? [String: Any],
+            library["install_names"] != nil, library["target_info"] != nil
+        {
+            link = try digest([image.path, stub])
+        } else {
+            link = try fingerprint([image])
+        }
+        return try FrameworkSignature(module: fingerprint(inputs), link: link, product: signature)
+    }
+
     /// Keep a private search directory per consumer. Hundreds of separate -F
     /// directories otherwise cost one failed lookup per preceding framework.
     static func frameworkSearchPaths(_ imports: [URL], in work: URL) throws -> [String] {

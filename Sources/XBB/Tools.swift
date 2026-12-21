@@ -100,8 +100,9 @@ struct Toolchain {
             throw BuildError("Missing SDK version in \(settings.path)")
         }
         version = number
-        let tools = ["swift-frontend", "clang", "ld"].map {
-            bin.appendingPathComponent($0).resolvingSymlinksInPath()
+        let tools = ["swift-frontend", "clang", "ld", "tapi"].compactMap { name -> URL? in
+            let url = bin.appendingPathComponent(name).resolvingSymlinksInPath()
+            return name == "tapi" && !FileManager.default.isExecutableFile(atPath: url.path) ? nil : url
         }
         let stamps = try tools.map { url in
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
