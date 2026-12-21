@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Generate and exercise a public, deterministic wide PBX graph. No application code is required."""
+
+import argparse
+import collections
+import hashlib
+import json
+from pathlib import Path
+import platform
+import plistlib
+import resource
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+CONFIG = "Sandbox(Team)"
+APP = "Client"
+FRAMEWORKS = [f"Kit{i:03}" for i in range(271)]
+BUNDLES = [f"Pack{i:02}" for i in range(38)]
+EXTENSIONS = [f"Widget{i}" for i in range(6)]
+LIBRARIES = [f"Local{i}" for i in range(3)]
+HOSTS = ["HostOne", "HostTwo"]
+WATCH = "Companion"
+PROJECTS = 138
+KIND = {APP: "application", WATCH: "application"}
+KIND.update(dict.fromkeys(FRAMEWORKS, "framework"))
+KIND.update(dict.fromkeys(BUNDLES, "bundle"))
+KIND.update(dict.fromkeys(EXTENSIONS, "app-extension"))
+KIND.update(dict.fromkeys(LIBRARIES, "library.static"))
+KIND.update(dict.fromkeys(HOSTS, "tool.host-build"))
+PRODUCT = {
+    "application": (".app", "wrapper.application"),
+    "app-extension": (".appex", "wrapper.app-extension"),
+    "framework": (".framework", "wrapper.framework"),
+    "bundle": (".bundle", "wrapper.cfbundle"),
+    "library.static": (".a", "archive.ar"),
+    "tool.host-build": ("", "compiled.mach-o.executable"),
+}
+OWNER = dict.fromkeys(KIND, 0)
+OWNER.update({name: 1 + i % (PROJECTS - 1) for i, name in enumerate(FRAMEWORKS)})
+OWNER.update({name: 100 + i for i, name in enumerate(BUNDLES)})
+# Keep the edited product reference in the app project so Xcode tracks it
+# as a signing input. Each of its 90 linking clients is still cross-project.
+OWNER["Kit114"] = 0
+CLANG = set(FRAMEWORKS[-59:])
+LINKS = collections.defaultdict(list)
+RESOURCES = {APP: BUNDLES}
+for index, target in enumerate(EXTENSIONS + [FRAMEWORKS[0]]):
+    RESOURCES[target] = [BUNDLES[(index + i) % len(BUNDLES)] for i in range(26)]
+
+
+def edges():
+    LINKS.clear()
+    LINKS[APP] = FRAMEWORKS[:114] + LIBRARIES
+    # A common base and two shared providers have high fan-in. All 157 leaves are reachable.
+    for index, target in enumerate(FRAMEWORKS[:114]):
+        for count, child in zip((90, 53, 23), FRAMEWORKS[114:117]):
+            if index < count:
+                LINKS[target].append(child)
+    for i in range(230):
+        child = FRAMEWORKS[117 + i % 154]
+        parent = FRAMEWORKS[i % 114]
+        if OWNER[child] == OWNER[parent] or child in LINKS[parent]:
+            raise RuntimeError("Unexpected local or duplicate framework dependency")
+        LINKS[parent].append(child)
+
+
+def product(name):
+    return ("lib" if name in LIBRARIES else "") + name + PRODUCT[KIND[name]][0]
+
+
+def identifier(*parts):
+    return hashlib.sha256("/".join(map(str, parts)).encode()).hexdigest()[:24].upper()
+
+
+def source(name):
+    if name in BUNDLES:
+        return "txt", name + "-payload\n"
+    if name in CLANG:
+        return "c", f'#include "{name}.h"\nconst char *value{name}(void) {{ return "{name}-original-message"; }}\n'
+    if name in HOSTS:
+        return "swift", f'@main struct Tool {{ static func main() {{ print("{name}-host") }} }}\n'
+    if name == WATCH:
+        return "swift", '''import SwiftUI
+@main struct Companion: App {
+    var body: some Scene { WindowGroup { Text("Wrist companion") } }
+}
+'''
+    if name in EXTENSIONS:
+        return "swift", f'''import UserNotifications
+final class Service: UNNotificationServiceExtension {{ let name = "{name}-notification-service" }}
+'''
+    imports = "".join(f"import {child}\n" for child in LINKS[name])
+    calls = [f"String(cString: value{child}())" if child in CLANG else f"{child}.message()" for child in LINKS[name]]
+    values = ", ".join([f'"{name}-original-message"'] + calls)
+    if name == APP:
+        return "swift", imports + f'''import UIKit
+@main final class Delegate: UIResponder, UIApplicationDelegate {{
+    let log = [{values}]
+}}
+'''
+    return "swift", imports + f'public func message() -> String {{ [{values}].joined() }}\n'
+
+
+def settings(name):
+    host, watch = name in HOSTS, name == WATCH
+    identifier = f"org.example.{name}" if name not in EXTENSIONS + [WATCH] else f"org.example.Client.{name}"
+    settings = dict(PRODUCT_NAME=name, PRODUCT_BUNDLE_IDENTIFIER=identifier,
+                    SDKROOT="macosx" if host else "watchos" if watch else "iphoneos",
+                    IPHONEOS_DEPLOYMENT_TARGET="17.0", WATCHOS_DEPLOYMENT_TARGET="10.0",
+                    MACOSX_DEPLOYMENT_TARGET="14.0", GENERATE_INFOPLIST_FILE="YES",
+                    SWIFT_VERSION="5.0", SWIFT_OPTIMIZATION_LEVEL="-Onone", SWIFT_COMPILATION_MODE="singlefile",
+                    SWIFT_INSTALL_OBJC_HEADER="NO", CLANG_ENABLE_MODULES="YES", ONLY_ACTIVE_ARCH="YES",
+                    GCC_OPTIMIZATION_LEVEL="0", DEBUG_INFORMATION_FORMAT="dwarf", ENABLE_TESTABILITY="YES",
+                    ENABLE_USER_SCRIPT_SANDBOXING="NO", ENABLE_DEBUG_DYLIB="NO",
+                    CURRENT_PROJECT_VERSION="1", MARKETING_VERSION="1.0")
+    if not host:
+        settings["TARGETED_DEVICE_FAMILY"] = "4" if watch else "1,2"
+    if name in FRAMEWORKS:
+        settings.update(DEFINES_MODULE="YES", MACH_O_TYPE="mh_dylib", DYLIB_INSTALL_NAME_BASE="@rpath",
+                        LD_RUNPATH_SEARCH_PATHS=["@executable_path/Frameworks", "@loader_path/Frameworks"])
+    if name in FRAMEWORKS[:128]:
+        settings["EXCLUDED_SOURCE_FILE_NAMES"] = "*.ignore.swift"
+    if name in EXTENSIONS + [WATCH]:
+        settings["INFOPLIST_FILE"] = f"Sources/{name}/Info.plist"
+    if name == APP:
+        settings["LD_RUNPATH_SEARCH_PATHS"] = ["@executable_path/Frameworks"]
+        # A copied framework can change without a relink of the app itself.
+        settings["ENABLE_ADDITIONAL_CODESIGN_INPUT_TRACKING"] = "YES"
+    if name in EXTENSIONS:
+        settings["APPLICATION_EXTENSION_API_ONLY"] = "YES"
+    return settings
+
+
+class Project:
+    def __init__(self, root, index, lint):
+        self.root = root
+        self.index = index
+        self.lint = lint
+        self.objects = {}
+        self.products = []
+        self.children = []
+        self.targets = []
+        self.remotes = {}
+
+    def add(self, key, isa, **attrs):
+        uid = identifier(self.index, key)
+        value = dict(isa=isa, **attrs)
+        if uid in self.objects and self.objects[uid] != value:
+            raise RuntimeError(f"Multiple definitions of {key}")
+        self.objects[uid] = value
+        return uid
+
+    def configurations(self, name, values):
+        config = self.add("config/" + name, "XCBuildConfiguration", name=CONFIG, buildSettings=values)
+        return self.add("configs/" + name, "XCConfigurationList", buildConfigurations=[config],
+                        defaultConfigurationIsVisible="0", defaultConfigurationName=CONFIG)
+
+    def reference(self, name):
+        uid = self.add("product/" + name, "PBXFileReference", path=product(name), sourceTree="BUILT_PRODUCTS_DIR",
+                       explicitFileType=PRODUCT[KIND[name]][1], includeInIndex="0")
+        if uid not in self.products:
+            self.products.append(uid)
+        return uid
+
+    def dependency(self, name, child):
+        other = OWNER[child]
+        key = "dependency/" + name + "/" + child
+        remote = identifier(other, "target/" + child)
+        if other == self.index:
+            return self.add(key, "PBXTargetDependency", target=remote)
+        if other not in self.remotes:
+            file = self.add(f"project/{other}", "PBXFileReference", path=f"P{other:03}.xcodeproj",
+                            sourceTree="SOURCE_ROOT", lastKnownFileType="wrapper.pb-project")
+            group = self.add(f"remotes/{other}", "PBXGroup", name="Products", children=[], sourceTree="<group>")
+            self.children.append(file)
+            self.remotes[other] = {"ProjectRef": file, "ProductGroup": group}
+        proxy = self.add("proxy/" + key, "PBXContainerItemProxy", proxyType="1", remoteInfo=child,
+                         containerPortal=self.remotes[other]["ProjectRef"], remoteGlobalIDString=remote)
+        return self.add(key, "PBXTargetDependency", name=child, targetProxy=proxy)
+
+    def target(self, name):
+        folder = self.root / "Sources" / name
+        folder.mkdir(parents=True)
+        ext, content = source(name)
+        filename = f"{name}.{ext}"
+        (folder / filename).write_text(content)
+        if name in EXTENSIONS + [WATCH]:
+            info = {"WKCompanionAppBundleIdentifier": "org.example.Client"} if name == WATCH else {
+                "NSExtension": {"NSExtensionPointIdentifier": "com.apple.usernotifications.service",
+                                "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).Service"}}
+            (folder / "Info.plist").write_bytes(plistlib.dumps(info))
+
+        def file(filename):
+            kind = {"swift": "sourcecode.swift", "c": "sourcecode.c.c", "h": "sourcecode.c.h", "txt": "text"}
+            ref = self.add(f"file/{name}/{filename}", "PBXFileReference", sourceTree="SOURCE_ROOT",
+                           path=f"Sources/{name}/{filename}", lastKnownFileType=kind[filename.split(".")[-1]])
+            self.children.append(ref)
+            return ref
+
+        phases = []
+
+        def phase(key, isa, files=(), attributes=(), **attrs):
+            ids = []
+            for index, ref in enumerate(files):
+                extra = {"settings": {"ATTRIBUTES": list(attributes)}} if attributes else {}
+                if key == "link" and name in FRAMEWORKS[:5] and index < (1 if name == "Kit004" else 2):
+                    extra["platformFilter"] = "ios"
+                ids.append(self.add(f"build/{key}/{name}/{ref}", "PBXBuildFile", fileRef=ref, **extra))
+            fields = dict(buildActionMask="2147483647", runOnlyForDeploymentPostprocessing="0", files=ids)
+            fields.update(attrs)
+            phases.append(self.add(f"phase/{key}/{name}", "PBX" + isa + "BuildPhase", **fields))
+
+        def script(title, command, key):
+            phase(key, "ShellScript", name=title, shellPath="/bin/sh",
+                  inputPaths=[f"$(SRCROOT)/Sources/{name}/{filename}"],
+                  outputPaths=[f"$(DERIVED_FILE_DIR)/{key}.stamp"],
+                  shellScript='set -e\n' + command + '\ntouch "$SCRIPT_OUTPUT_FILE_0"')
+
+        if self.lint and name in FRAMEWORKS[:112]:
+            script("SwiftLint", shlex.quote(self.lint) + ' lint --quiet --no-cache "$SCRIPT_INPUT_FILE_0"', "lint")
+        if self.lint and name in FRAMEWORKS[:19] + EXTENSIONS:
+            script("Check source", 'test -s "$SCRIPT_INPUT_FILE_0"', "check")
+        if name in CLANG:
+            header = name + ".h"
+            (folder / header).write_text(f"const char *value{name}(void);\n")
+            phase("headers", "Headers", [file(header)], ["Public"])
+        if name not in BUNDLES:
+            sources = [file(filename)]
+            if name in FRAMEWORKS[:128]:
+                (folder / "Broken.ignore.swift").write_text('#error("excluded source was compiled")\n')
+                sources.append(file("Broken.ignore.swift"))
+            phase("compile", "Sources", sources)
+        phase("link", "Frameworks", [self.reference(child) for child in LINKS[name]])
+        resources = [self.reference(child) for child in RESOURCES.get(name, [])]
+        if name in BUNDLES:
+            resources.append(file(filename))
+        phase("resources", "Resources", resources)
+        if name in FRAMEWORKS[:184]:
+            for i in range(2 if name in FRAMEWORKS[:3] else 1):
+                phase(f"install{i}", "CopyFiles", [self.reference(BUNDLES[i])], name=f"Install dependencies {i}",
+                      dstPath="", dstSubfolderSpec="16", buildActionMask="8", runOnlyForDeploymentPostprocessing="1")
+        else:
+            phase("embed", "CopyFiles", [self.reference(child) for child in FRAMEWORKS] if name == APP else [],
+                  ["CodeSignOnCopy", "RemoveHeadersOnCopy"], name="Embed Frameworks", dstPath="", dstSubfolderSpec="10")
+        dependencies = list(RESOURCES.get(name, []))
+        if name == APP:
+            phase("extensions", "CopyFiles", [self.reference(child) for child in EXTENSIONS],
+                  ["RemoveHeadersOnCopy"], name="Embed Foundation Extensions", dstPath="", dstSubfolderSpec="13")
+            phase("watch", "CopyFiles", [self.reference(WATCH)], ["RemoveHeadersOnCopy"],
+                  name="Embed Watch Content", dstPath="$(CONTENTS_FOLDER_PATH)/Watch", dstSubfolderSpec="16")
+            dependencies += EXTENSIONS + [WATCH] + LIBRARIES + HOSTS
+        deps = [self.dependency(name, child) for child in dependencies]
+        self.targets.append(self.add(
+            "target/" + name, "PBXNativeTarget", name=name, productName=name,
+            buildConfigurationList=self.configurations(name, settings(name)), buildRules=[], buildPhases=phases,
+            dependencies=deps, productReference=self.reference(name), productType="com.apple.product-type." + KIND[name]))
+
+    def write(self):
+        for name in KIND:
+            if OWNER[name] == self.index:
+                self.target(name)
+        products = self.add("products", "PBXGroup", name="Products", children=self.products, sourceTree="<group>")
+        group = self.add("main", "PBXGroup", children=self.children + [products], sourceTree="<group>")
+        root = self.add("project", "PBXProject", mainGroup=group, targets=self.targets, productRefGroup=products,
+                        buildConfigurationList=self.configurations("", {}), projectDirPath="", projectRoot="",
+                        projectReferences=list(self.remotes.values()), compatibilityVersion="Xcode 14.0",
+                        attributes={"BuildIndependentTargetsInParallel": "YES"}, developmentRegion="en",
+                        knownRegions=["en", "Base"], hasScannedForEncodings="0")
+        directory = self.root / f"P{self.index:03}.xcodeproj"
+        directory.mkdir()
+        (directory / "project.pbxproj").write_bytes(plistlib.dumps(dict(
+            archiveVersion="1", classes={}, objectVersion="56", rootObject=root, objects=self.objects)))
+
+
+def fixture(root, lint=None):
+    edges()
+    workspace = root / "Generated.xcworkspace"
+    schemes = workspace / "xcshareddata/xcschemes"
+    schemes.mkdir(parents=True)
+    refs = "".join(f'<FileRef location="group:P{i:03}.xcodeproj"/>' for i in range(PROJECTS))
+    (workspace / "contents.xcworkspacedata").write_text(f'<Workspace version="1.0">{refs}</Workspace>')
+    for i in range(PROJECTS):
+        Project(root, i, lint).write()
+    (schemes / "Client.xcscheme").write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version="1.7">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES"
+                        buildForArchiving="YES" buildForAnalyzing="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{identifier(0, 'target/Client')}"
+                            BuildableName="Client.app" BlueprintName="Client" ReferencedContainer="container:P000.xcodeproj"/>
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+</Scheme>
+''')
+    return workspace
+
+
+def inspect(xbb, workspace, lint):
+    data = subprocess.check_output([xbb, "inspect", "--workspace", workspace, "--configuration", CONFIG,
+                                    "--target", APP, "--summary-only"])
+    summary = json.loads(data)["summary"]
+    if (summary["targets"] != 322 or summary["workspaceProjects"] != PROJECTS
+            or summary["reachableProjects"] != PROJECTS or summary["products"] != collections.Counter(KIND.values())):
+        raise RuntimeError(f"Unexpected graph: {summary}")
+    expected = {"crossProject.link": (115, 510), "crossProject.explicit": (8, 220),
+                "crossProject.resource": (8, 220), "header": (59, 59), "EXCLUDED_SOURCE_FILE_NAMES": (128, 128),
+                "platformFilter": (5, 9), "customActionMask": (184, 187), "deploymentOnly": (184, 187)}
+    if lint:
+        expected.update(script=(118, 137), swiftLintPhase=(112, 112))
+    for key, (targets, occurrences) in expected.items():
+        if summary["features"].get(key) != dict(targets=targets, occurrences=occurrences):
+            raise RuntimeError(f"Unexpected {key} in {summary}")
+    for key in ("settingsError", "ambiguousDependency", "unresolvedDependency", "unsupportedProduct", "unsupportedLink"):
+        if key in summary["features"]:
+            raise RuntimeError(f"Unexpected {key} in {summary}")
+    return summary
+
+
+def verify(app, edited):
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    expected = set()
+    for name in FRAMEWORKS:
+        expected.add(app / "Frameworks" / product(name))
+    for name in EXTENSIONS:
+        expected.add(app / "PlugIns" / product(name))
+    expected.add(app / "Watch" / product(WATCH))
+    for name, bundles in RESOURCES.items():
+        parent = app if name == APP else app / ("PlugIns" if name in EXTENSIONS else "Frameworks") / product(name)
+        for bundle in bundles:
+            folder = parent / product(bundle)
+            expected.add(folder)
+            if (folder / f"{bundle}.txt").read_text() != bundle + "-payload\n":
+                raise RuntimeError(f"Stale bundle {folder}")
+    actual = {p for p in app.rglob("*") if p.suffix in (".app", ".appex", ".framework", ".bundle")}
+    if expected != actual:
+        raise RuntimeError(f"Wrong products: {expected ^ actual}")
+    for name in [APP, "Kit000", "Kit114", "Kit270"]:
+        binary = app / APP if name == APP else app / "Frameworks" / product(name) / name
+        data = binary.read_bytes()
+        for version in ("modified", "original"):
+            if (f"{name}-{version}-message".encode() in data) != ((name == edited) == (version == "modified")):
+                raise RuntimeError(f"Unexpected {version} code in {name}")
+        if name == APP and any(f"{lib}-original-message".encode() not in data for lib in LIBRARIES):
+            raise RuntimeError("Missing static library")
+        if name == "Kit000" and b"@rpath/Kit114.framework/Kit114" not in data:
+            raise RuntimeError("Missing cross-project dependency")
+
+
+STEPS = ("clean", "first-noop", "noop", "edit", "restore", "shared-edit", "shared-restore")
+
+
+def check_invalidation(root, command, app):
+    # Outside the timed cycles, changing a dylib version must invalidate all
+    # 90 links. Removing the imported API must fail without publishing a bad app.
+    project = root / f"P{OWNER['Kit114']:03}.xcodeproj/project.pbxproj"
+    source = root / "Sources/Kit114/Kit114.swift"
+    original, code = project.read_bytes(), source.read_bytes()
+    document = plistlib.loads(original)
+    settings = document["objects"][identifier(OWNER["Kit114"], "config/Kit114")]["buildSettings"]
+    settings["DYLIB_CURRENT_VERSION"] = "4.7.1"
+
+    def build(step, fails=False):
+        path = root / f"xbb-{step}.log"
+        with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as errors:
+            result = subprocess.run(command, cwd=root, stdout=log, stderr=errors)
+        if bool(result.returncode) != fails:
+            raise RuntimeError(f"Unexpected {step} result. See {path}")
+        verify(app, None)
+        return path.read_text(errors="replace") + path.with_suffix(".stderr").read_text(errors="replace")
+
+    try:
+        for name, contents in (("version", plistlib.dumps(document)), ("reset", original)):
+            project.write_bytes(contents)
+            log = build(name)
+            if log.count("[relink] Kit") != 90:
+                raise RuntimeError(f"Missing dependent links after {name}")
+            for client in ("Kit000", "Kit089"):
+                binary = app / "Frameworks" / product(client) / client
+                linked = subprocess.check_output(["otool", "-L", binary], text=True)
+                line = next(line for line in linked.splitlines() if "@rpath/Kit114.framework/Kit114 " in line)
+                if ("current version 4.7.1" in line) != (name == "version"):
+                    raise RuntimeError(f"Stale {client} link after {name}")
+        source.write_bytes(code.replace(b"func message(", b"func removed("))
+        failure = build("api-removed", fails=True)
+        if "message" not in failure:
+            raise RuntimeError("Missing compiler diagnostic for the removed API")
+        source.write_bytes(code)
+        build("api-restored")
+    finally:
+        project.write_bytes(original)
+        source.write_bytes(code)
+
+
+def cycle(root, workspace, xbb, engine, index, lint):
+    output = root / f"{engine}-{index}"
+    if engine == "xbb":
+        app = output / product(APP)
+        cmd = [xbb, "build", "--workspace", workspace, "--target", APP, "--configuration", CONFIG,
+               "--build-dir", output, "--no-profile"]
+        if lint:
+            cmd.append("--allow-scripts")
+    else:
+        app = output / "Build/Products" / (CONFIG + "-iphonesimulator") / product(APP)
+        cmd = ["xcodebuild", "-workspace", workspace, "-scheme", APP, "-configuration", CONFIG,
+               "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", output,
+               f"MODULE_CACHE_DIR={root}/sdk/ModuleCache.noindex", f"SDK_STAT_CACHE_DIR={root}/sdk",
+               "COMPILER_INDEX_STORE_ENABLE=NO", f"ARCHS={platform.machine()}", "ONLY_ACTIVE_ARCH=YES", "build"]
+    samples = {}
+    probes = {name: root / f"Sources/{name}/{name}.swift" for name in (APP, "Kit114")}
+    originals = {name: file.read_bytes() for name, file in probes.items()}
+    try:
+        for step in STEPS:
+            edited = {"edit": APP, "shared-edit": "Kit114"}.get(step)
+            for name, file in probes.items():
+                data = originals[name]
+                if name == edited:
+                    data = data.replace(b"-original-message", b"-modified-message")
+                if file.read_bytes() != data:
+                    file.write_bytes(data)
+            path = root / f"{engine}-{index}-{step}.log"
+            # Child diagnostics can split buffered parent stdout mid-line.
+            with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as errors:
+                start = time.perf_counter()
+                result = subprocess.run(cmd, cwd=root, stdout=log, stderr=errors)
+                seconds = round(time.perf_counter() - start, 4)
+            if result.returncode:
+                raise RuntimeError(f"{engine} failed. See {path}")
+            text = path.read_text(errors="replace")
+            if engine == "xbb":
+                events = dict(swift=text.count("[swift "), clang=text.count("[clang]"),
+                              relink=text.count("[relink]"), code_hits=text.count("[reuse code]"),
+                              scripts=text.count("[script]"))
+                if step in ("first-noop", "noop") and (events["code_hits"] != 284 or events["scripts"]):
+                    raise RuntimeError(f"Unexpected work. See {path}")
+                if step == "clean" and lint and (events["scripts"] != 137 or len(list(output.rglob("*.stamp"))) != 137):
+                    raise RuntimeError(f"Missing script execution. See {path}")
+                if step in ("edit", "restore") and "[embed] Client reused 271/271" not in text:
+                    raise RuntimeError(f"Expected unchanged framework signatures. See {path}")
+            else:
+                events = dict(swift=text.count("\nSwiftDriver "), clang=text.count("\nCompileC "),
+                              link=text.count("\nLd "), signs=text.count("\nCodeSign "),
+                              scripts=text.count("\nPhaseScriptExecution "))
+                if step == "clean" and ("Target dependency graph (322 targets)" not in text
+                                       or (lint and events["scripts"] != 137)):
+                    raise RuntimeError(f"Unexpected Xcode graph. See {path}")
+            verify(app, edited)
+            samples[step] = dict(seconds=seconds, **events)
+            print(index, engine, step, seconds, file=sys.stderr, flush=True)
+        if engine == "xbb" and index == 0:
+            check_invalidation(root, cmd, app)
+    finally:
+        for name, file in probes.items():
+            if file.read_bytes() != originals[name]:
+                file.write_bytes(originals[name])
+    return samples
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xbb", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True, help="New directory for projects, logs and products")
+    parser.add_argument("--runs", type=int, default=3, help="Measured rounds after one warmup")
+    parser.add_argument("--engine", choices=("both", "xbb", "xcodebuild"), default="both")
+    parser.add_argument("--with-lint", action="store_true", help="Add 112 SwiftLint and 25 input-check phases")
+    parser.add_argument("--generate-only", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.runs <= 30:
+        parser.error("--runs must be in 1...30")
+    lint = shutil.which("swiftlint") if args.with_lint else None
+    if args.with_lint and not lint:
+        parser.error("--with-lint requires swiftlint on PATH")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft < 8192:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (8192 if hard == resource.RLIM_INFINITY else min(8192, hard), hard))
+    root, xbb = args.output.resolve(), args.xbb.resolve()
+    root.mkdir(parents=True)
+    workspace = fixture(root, lint)
+    summary = inspect(xbb, workspace, lint)
+    if args.generate_only:
+        print(json.dumps(summary, indent=2))
+        return
+
+    def output(*cmd):
+        return subprocess.check_output(cmd, text=True).strip()
+
+    report = dict(configuration=CONFIG, summary=summary, macos=platform.mac_ver()[0],
+                  chip=output("sysctl", "-n", "machdep.cpu.brand_string"), arch=platform.machine(),
+                  xcode=output("xcodebuild", "-version"), swift=output("xcrun", "swiftc", "--version").splitlines()[0],
+                  swiftlint=output(lint, "version") if lint else None, runs=args.runs,
+                  xbb_sha256=hashlib.sha256(xbb.read_bytes()).hexdigest(), rounds=[])
+    engines = ["xcodebuild", "xbb"] if args.engine == "both" else [args.engine]
+    for i in range(args.runs + 1):
+        order = engines[::-1] if i % 2 else engines
+        samples = {name: cycle(root, workspace, xbb, name, i, lint) for name in order}
+        report["rounds"].append(dict(warmup=i == 0, order=order, samples=samples))
+        (root / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    report["median_seconds"] = {
+        engine: {step: statistics.median(r["samples"][engine][step]["seconds"] for r in report["rounds"][1:])
+                 for step in STEPS} for engine in engines}
+    result = json.dumps(report, indent=2)
+    (root / "results.json").write_text(result + "\n")
+    print(result)
+
+
+if __name__ == "__main__":
+    main()
