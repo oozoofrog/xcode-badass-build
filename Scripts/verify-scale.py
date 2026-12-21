@@ -596,24 +596,38 @@ def check_invalidation(root, command, app):
         raise RuntimeError("Damaged signatures were not selectively regenerated")
 
 
-def xbb_events(path):
+def xbb_events(path, step, identity, seconds):
     # Child processes write to the same log as XBB. Count target decisions
     # from the trace even if a tool interrupts or imitates a progress message.
     report = json.loads(path.read_bytes())
     decisions = report["compilation"]
     targets = {t["id"] for t in report["targets"] if t["kind"] != "bundle"}
-    if (report["format"] != "xbb.build.1" or not report["success"] or len(report["targets"]) != len(KIND)
+    if (report["format"] != "xbb.build.1" or not report["success"] or report["xbbID"] != identity
+            or not 0 < report["wallMs"] <= seconds * 1000 + 1 or any(t["status"] for t in report["tools"])
+            or [t["id"] for t in report["targets"]] != list(range(len(KIND)))
+            or sorted(row["target"] for row in report["intervals"]) != list(range(len(KIND)))
             or len(decisions) != len(KIND) - len(BUNDLES) or len(targets) != len(decisions)
             or {d["target"] for d in decisions} != targets):
-        raise RuntimeError(f"Incomplete XBB trace. See {path}")
+        raise ValueError(f"Incomplete or mismatched XBB trace. See {path}")
     reasons = collections.Counter(d["reason"] for d in decisions)
     compiled = [d for d in decisions if d["reason"] not in {"unchanged", "relink"}]
+    if step == "clean":
+        expected = {"fresh": len(targets)}
+    elif "noop" in step:
+        expected = {"unchanged": len(targets)}
+    else:
+        expected = {"unchanged": len(targets) - 1, "source-edit": 1}
+        kind = "framework" if step.startswith("shared-") else "app"
+        if len(compiled) != 1 or report["targets"][compiled[0]["target"]]["kind"] != kind:
+            raise ValueError(f"Expected one changed {kind} in {path}")
+    if reasons != expected:
+        raise ValueError(f"Unexpected compile decisions in {path}")
     clang = sum(d["mode"] == "clang" for d in compiled)
     return dict(swift=len(compiled) - clang, clang=clang, relink=reasons["relink"], code_hits=reasons["unchanged"],
                 scripts=sum(t["tool"] == "script" for t in report["tools"]))
 
 
-def cycle(root, workspace, xbb, engine, index, lint):
+def cycle(root, workspace, xbb, engine, index, lint, identity):
     output = root / f"{engine}-{index}"
     if engine == "xbb":
         app = output / product(APP)
@@ -651,10 +665,10 @@ def cycle(root, workspace, xbb, engine, index, lint):
                 raise RuntimeError(f"{engine} failed. See {path}")
             text = path.read_text(errors="replace")
             if engine == "xbb":
-                events = xbb_events(trace)
-                if step in ("first-noop", "noop") and (events["code_hits"] != 284 or events["scripts"]):
-                    raise RuntimeError(f"Unexpected work. See {path}")
-                if step == "clean" and lint and (events["scripts"] != 137 or len(list(output.rglob("*.stamp"))) != 137):
+                events = xbb_events(trace, step, identity, seconds)
+                if events["scripts"] != (137 if lint and step == "clean" else 0):
+                    raise RuntimeError(f"Unexpected script count. See {trace}")
+                if step == "clean" and lint and len(list(output.rglob("*.stamp"))) != 137:
                     raise RuntimeError(f"Missing script execution. See {path}")
                 if step in ("edit", "restore") and "[embed] Client reused 271/271" not in text:
                     raise RuntimeError(f"Expected unchanged framework signatures. See {path}")
@@ -715,7 +729,7 @@ def main():
     engines = ["xcodebuild", "xbb"] if args.engine == "both" else [args.engine]
     for i in range(args.runs + 1):
         order = engines[::-1] if i % 2 else engines
-        samples = {name: cycle(root, workspace, xbb, name, i, lint) for name in order}
+        samples = {name: cycle(root, workspace, xbb, name, i, lint, report["xbb_sha256"]) for name in order}
         report["rounds"].append(dict(warmup=i == 0, order=order, samples=samples))
         (root / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     report["median_seconds"] = {

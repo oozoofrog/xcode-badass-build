@@ -60,7 +60,7 @@ swift build -c release
 root=$(mktemp -d)
 python3 -B Scripts/verify-scale.py --xbb .build/release/xbb \
   --output "$root/example" --with-lint --runs 6
-python3 -B Scripts/check-performance.py --scale "$root/example/results.json"
+python3 -B Scripts/check-performance.py --scale "$root/example/results.json" --traces
 .build/release/xbb review --report "$root/example/preflight.json"
 ```
 
@@ -69,6 +69,19 @@ python3 -B Scripts/check-performance.py --scale "$root/example/results.json"
 `check-performance.py --scale`은 예열 이후 최소 다섯 쌍의 기록이 필요하다. 실행 순서와 시간, 양쪽의 스크립트 실행 수와 컴파일 수, Xcode의 링크 수와 XBB의 재사용·재링크 수를 검사하고 중앙값을 다시 계산한다. 클린 빌드와 두 가지 변경 및 원복이 모두 3배 이상 빠르면 0, 목표 미달이면 1, 측정 기록이 불완전하면 2를 반환한다. 무변경 빌드의 배수는 합격 여부에 영향을 주지 않는다.
 
 이 예제의 클린 빌드에서는 두 도구 모두 Swift 타깃 225개와 Clang 타깃 59개를 컴파일한다. Xcode의 링크 작업은 정적 라이브러리 세 개를 제외한 281건이다. 수정과 원복에서는 매번 Swift 타깃 한 개만 컴파일한다. 무변경 빌드에서 컴파일과 링크가 발생하면 비교 조건이 달라졌으므로 측정 기록을 거부한다.
+
+`--traces`를 추가하면 `results.json`과 같은 폴더에 있는 `xbb-회차-단계.json`을 모두 읽는다. 실행 파일 식별값, 322개 타깃의 실행 기록, 도구 종료 상태, 변경된 제품의 종류, 재사용·컴파일·스크립트 실행 수를 확인한다. 전체 명령의 시간보다 긴 빌드 내부 시간도 거부한다. 여섯 쌍과 예열 한 쌍을 측정하면 XBB 보고서가 49개다.
+
+외부 검토에는 `results.json`과 회차 번호가 붙은 빌드 보고서만 별도 폴더로 복사한다. 원본 로그와 프로젝트가 없어도 집계와 개별 보고서를 비교할 수 있다.
+
+```bash
+evidence=$(mktemp -d)
+cp "$root/example/results.json" "$root/example"/xbb-[0-9]*-*.json "$evidence/"
+python3 -B Scripts/check-performance.py --scale "$evidence/results.json" --traces
+.build/release/xbb review --report "$evidence/xbb-1-shared-edit.json"
+```
+
+저장소의 `Benchmarks/Scale.json`처럼 집계 파일만 있으면 `--traces`를 생략한다. 이 경우 각 빌드에서 나온 원래 보고서와의 일치 여부는 확인할 수 없다.
 
 ## 매크로와 바이너리를 함께 검증하기
 

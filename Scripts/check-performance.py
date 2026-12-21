@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import runpy
 import statistics
 import sys
 
@@ -58,8 +59,10 @@ def runners_heart(directory):
         yield kind, len(rows), samples(rows, kind)
 
 
-def scale(file):
+def scale(file, traces=False):
     data = json.loads(file.read_text())
+    if traces:
+        xbb_events = runpy.run_path(str(Path(__file__).with_name("verify-scale.py")))["xbb_events"]
     graph, rounds = data["summary"], data["rounds"]
     require(graph["reachableProjects"] == 138 and graph["targets"] == 322, "unexpected workspace size")
     require(graph["features"]["crossProject.link"]["occurrences"] == 510, "different link graph")
@@ -87,6 +90,10 @@ def scale(file):
                 if engine == "xbb":
                     require(sample["code_hits"] == 284 - swift - clang and sample["relink"] == 0,
                             f"unexpected XBB reuse or relink in round {i}, {step}")
+                    if traces:
+                        trace = file.parent / f"xbb-{i}-{step}.json"
+                        counts = xbb_events(trace, step, data["xbb_sha256"], duration)
+                        require(all(sample[key] == n for key, n in counts.items()), f"counts disagree with {trace}")
                 else:
                     # Xcode uses Libtool for the three static libraries.
                     require(sample["link"] == (281 if step == "clean" else swift),
@@ -104,11 +111,14 @@ def main():
     inputs.add_argument("--directory", type=Path,
                         default=Path(__file__).resolve().parents[1] / "Benchmarks/RunnersHeart-Balanced")
     inputs.add_argument("--scale", type=Path, help="Check a paired verify-scale.py --with-lint results.json")
+    parser.add_argument("--traces", action="store_true", help="Check every XBB build report next to --scale")
     parser.add_argument("--require-speedup", type=float, default=3.0)
     args = parser.parse_args()
     if not math.isfinite(args.require_speedup) or args.require_speedup <= 0:
         parser.error("expected positive speedup")
-    results = list(scale(args.scale) if args.scale else runners_heart(args.directory))
+    if args.traces and not args.scale:
+        parser.error("--traces requires --scale")
+    results = list(scale(args.scale, args.traces) if args.scale else runners_heart(args.directory))
     passed = True
     for kind, count, (baseline, xbb) in results:
         ratio = baseline / xbb
