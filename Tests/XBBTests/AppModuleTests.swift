@@ -4,6 +4,43 @@ import XCTest
 @testable import XBB
 
 final class AppModuleTests: XCTestCase {
+    @MainActor func testBalancedBuildPreservesSeedAndOnlyRewritesTheEditedObject() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "Batch test \(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try mkdir(root)
+        let trace = BuildTrace(["Example"])
+        let runner = Runner(directory: root, verbose: false, trace: trace, owner: "Example")
+        let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
+        let tools = try Toolchain(.macosx, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
+        let sources = (0..<30).map { root.appending(path: "File\($0).swift") }
+        for (i, file) in sources.enumerated() {
+            let padding = String(repeating: " ", count: i < 10 ? 1000 : 0)
+            try Data("func value\(i)() -> Int { \(i) }\(padding)\n".utf8).write(to: file)
+        }
+        try Data("@main struct Main { static func main() { print(value21()) } }".utf8).write(to: sources[29])
+        let target = BuildTarget(
+            name: "Example", settings: ["SWIFT_COMPILATION_MODE": "singlefile"], sources: sources,
+            resources: [], frameworks: [], dependencies: [], packages: [], isApp: true)
+        let options = try Options([
+            "build", "--project", root.appending(path: "App.xcodeproj").path,
+            "--mode", "balanced", "--jobs", "3",
+        ])
+        let compiler = Compiler(
+            target: target, settings: target.settings, options: options, tools: tools, runner: runner,
+            work: root, triple: SDK.macosx.triple("14.0"), libraries: [])
+        let initial = try await compiler.compile(generated: [])
+        XCTAssertEqual(try runner.execute(initial.binary.path, [], capture: true), "21")
+        let seed = try XCTUnwrap(trace.snapshot().1.first?.batchSeed)
+        let edit = "func value21() -> Int { 888 }\n//" + String(repeating: "x", count: 30_000)
+        try Data(edit.utf8).write(to: sources[21])
+        let edited = try await compiler.compile(generated: [])
+        XCTAssertEqual(try runner.execute(edited.binary.path, [], capture: true), "888")
+        let events = trace.snapshot().1
+        XCTAssertEqual(events.map(\.reason), ["fresh", "source-edit"])
+        XCTAssertEqual(events.last?.batchSeed, seed)
+        XCTAssertEqual(events.last?.rewrittenObjects, [21])
+    }
+
     @MainActor func testBodyEditsMatchTheSwiftDriverAndDeclarationChangesReemit() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "Module test \(UUID())")

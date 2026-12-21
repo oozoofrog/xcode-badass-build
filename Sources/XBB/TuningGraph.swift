@@ -225,7 +225,8 @@ struct TuningGraph {
             return [.whole, .targetBatch(target: root.id, count: min(4, jobs))]
         }
         if count > 64 {
-            return [.batch(max(1, min(4, jobs / 3))), .batch(min(128, max(2, jobs * 2 / 3)))]
+            let high = min(128, max(2, jobs * 2 / 3))
+            return [.batch(max(1, min(4, jobs / 3))), .balanced(high)]
         }
         let small = count <= 32 && (summary.last?.swiftBytes ?? 0) < 128 * 1024
         return small ? [.incremental, .batch(1)] : [.whole, .incremental]

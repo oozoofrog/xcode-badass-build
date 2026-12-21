@@ -4,6 +4,7 @@ import Foundation
 enum Schedule: Hashable, Codable {
     case baseline, whole, incremental
     case batch(Int)
+    case balanced(Int)
     case targetBatch(target: Int, count: Int)
     case parallelTargets(Int)
 
@@ -29,13 +30,18 @@ enum Schedule: Hashable, Codable {
             if text.hasPrefix("batch-"), let count = Int(text.dropFirst(6)), (1...128).contains(count) {
                 return .batch(count)
             }
+            if text.hasPrefix("balanced-"), let count = Int(text.dropFirst(9)), (2...128).contains(count) {
+                return .balanced(count)
+            }
             let parts = text.split(separator: ":", omittingEmptySubsequences: false)
             if parts.count == 2, parts[0].first == "T", let target = Int(parts[0].dropFirst()), target >= 0,
                 parts[1].hasPrefix("batch-"), let count = Int(parts[1].dropFirst(6)), (1...128).contains(count)
             {
                 return .targetBatch(target: target, count: count)
             }
-            throw BuildError("Expected whole, incremental, targets-N, batch-N or T<id>:batch-N (N = 1...128)")
+            throw BuildError(
+                "Expected whole, incremental, targets-N, batch-N, balanced-N or T<id>:batch-N (N = 1...128, balanced needs at least 2)"
+            )
         }
     }
     var label: String {
@@ -45,6 +51,7 @@ enum Schedule: Hashable, Codable {
         case .incremental: "incremental"
         case .parallelTargets(let count): "targets-\(count)"
         case .batch(let count): "batch-\(count)"
+        case .balanced(let count): "balanced-\(count)"
         case .targetBatch(let id, let count): "T\(id):batch-\(count)"
         }
     }
@@ -74,6 +81,7 @@ struct CompileEvent: Codable {
     let target: Int
     let mode: String
     let batches: Int?
+    var batchSeed: Int?
     let reason: String
     let inputs: Int
     let rewrittenObjects: [Int]
@@ -93,7 +101,10 @@ func validEvents(_ tools: [ToolEvent], _ compilation: [CompileEvent], targets: R
                 .contains(compile.reason),
             compile.reason != "relink" || (compile.rewrittenObjects.isEmpty && compile.mode != "clang"),
             compile.rewrittenObjects.allSatisfy({ $0 >= 0 && $0 < compile.inputs }),
-            compile.batches.map({ (1...128).contains($0) }) ?? true
+            compile.batches.map({ (1...128).contains($0) }) ?? true,
+            compile.batchSeed.map({
+                (1...128).contains($0) && (compile.batches ?? 0) > 1 && compile.mode == "incremental"
+            }) ?? true
         else { return false }
     }
     return true

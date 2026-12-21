@@ -86,7 +86,7 @@ XBB_USAGE="xbb-clean-$(date +%s)" Scripts/build-runners-heart.sh
 
 - [ModernProject.swift](Sources/XBB/ModernProject.swift)가 Xcode 27의 `project.xcproj`를 읽는다. 타깃별 파일 소속과 예외, SDK, 구성별 설정, 위젯과 Watch 앱의 포함 관계를 해석한다.
 - [ModernBuild.swift](Sources/XBB/ModernBuild.swift)가 네 타깃의 컴파일과 리소스 작업을 겹쳐 실행한다. 94개 클립은 한 번 압축해 양쪽 앱에 복사한다. 위젯 서명이 끝나면 해당 앱에 넣는다. SwiftLint와 두 앱의 빌드 출처 기록은 매번 실행한다.
-- [Compiler.swift](Sources/XBB/Compiler.swift)가 기본 설정에서 두 앱에 타깃당 최대 다섯 개의 Swift 배치를 사용한다. 각 앱은 별도의 오브젝트와 Swift 의존성 그래프를 유지한다. 작은 위젯은 모듈 전체를 한 번에 컴파일한다. `--mode incremental`과 `--mode whole`로 전략을 지정할 수 있다.
+- [Compiler.swift](Sources/XBB/Compiler.swift)가 기본 설정에서 두 앱에 타깃당 최대 다섯 개의 Swift 배치를 사용한다. [BatchLayout.swift](Sources/XBB/BatchLayout.swift)는 파일 크기 합계가 가장 큰 배치의 부하를 줄일 수 있는 배치를 찾는다. 첫 컴파일에서 고른 배치 설정은 같은 증분 그래프에서 유지한다. 작은 위젯은 모듈 전체를 한 번에 컴파일한다. `--mode incremental`, `--mode balanced`와 `--mode whole`로 전략을 지정할 수 있다.
 - [AppModuleJob.swift](Sources/XBB/AppModuleJob.swift)는 자동 모드에서 단독 Swift 앱의 파일별 모듈과 문서를 비교한다. 증분 컴파일을 쓰는 65개 파일 이상의 `-Onone` 앱이 대상이다. 선언과 문서가 같고 [소스 위치 정보](Sources/XBB/SwiftSourceInfo.swift)를 검증할 수 있을 때만 기존 디버그 모듈을 유지한다. 그 외에는 전체 모듈을 다시 만든다. `--mode incremental`로 Swift 드라이버의 기본 모듈 생성을 선택할 수 있다.
 - [IntentMetadata.swift](Sources/XBB/IntentMetadata.swift)가 시뮬레이터 권한을 실행 파일에 넣고 App Intents를 처리한다. 실행 파일 변경 후 메타데이터를 다시 추출한다. 추출 결과와 리소스, plist, 하위 번들의 동작 목록이 모두 같고 저장한 제품이 온전하면 언어 모델을 재사용한다.
 - [Cache.swift](Sources/XBB/Cache.swift)가 입력과 출력 내용, 컴파일러와 SDK 식별 정보로 재사용 여부를 판단한다. 컴파일 도중 실패했거나 출력이 손상됐으면 영향을 받는 타깃을 다시 만든다. 같은 출력 폴더는 잠금으로 보호하고 모든 작업이 성공한 뒤 앱을 교체한다.

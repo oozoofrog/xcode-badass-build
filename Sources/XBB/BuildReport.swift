@@ -123,6 +123,11 @@ struct BuildReport: Codable {
             let label = event.target.map { "T\($0) " } ?? ""
             lines.append("\(label)\(event.tool) exited with \(event.status)")
         }
+        for event in compilation {
+            if let batches = event.batches, let seed = event.batchSeed {
+                lines.append("T\(event.target)  \(batches) Swift batches, seed \(seed)")
+            }
+        }
         let reasons = Dictionary(grouping: compilation, by: \.reason)
         for reason in reasons.keys.sorted() where reason != "unchanged" {
             let events = reasons[reason] ?? []

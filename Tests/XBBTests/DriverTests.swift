@@ -1,8 +1,51 @@
+import Foundation
 import XCTest
 
 @testable import XBB
 
 final class DriverTests: XCTestCase {
+    func testPredictedBatchesMatchInstalledSwiftDriverJobs() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try mkdir(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let names = (0..<73).map { "Source\($0).swift" }
+        let runner = Runner(directory: root, verbose: false)
+        for name in names { try Data().write(to: root.appending(path: name)) }
+        for (count, seed) in [(3, nil as Int?), (5, 31), (8, 128)] {
+            var args = [
+                "swiftc", "-driver-print-jobs", "-driver-filelist-threshold", "99999",
+                "-enable-batch-mode", "-driver-batch-count", String(count), "-c",
+            ]
+            if let seed { args += ["-driver-batch-seed", String(seed)] }
+            let jobs = try runner.execute("/usr/bin/xcrun", args + names, capture: true)
+            let actual = try jobs.split(separator: "\n").compactMap { line -> Set<String>? in
+                let flags = try words(String(line))
+                let files = zip(flags, flags.dropFirst()).compactMap { $0 == "-primary-file" ? $1 : nil }
+                return files.isEmpty ? nil : Set(files)
+            }
+            let layout = BatchLayout.groups(files: names.count, count: count, seed: seed)
+            let expected = (0..<count).map { group in
+                Set(names.indices.filter { layout[$0] == group }.map { names[$0] })
+            }
+            XCTAssertEqual(actual.count, count)
+            XCTAssertEqual(Set(actual), Set(expected))
+        }
+    }
+
+    func testBalancedLayoutKeepsUniformInputsAndReducesPeak() throws {
+        XCTAssertNil(BatchLayout.seed(sizes: [1, 2], count: 3))
+        XCTAssertNil(BatchLayout.seed(sizes: [1, 2, 3], count: 1))
+        XCTAssertNil(BatchLayout.seed(sizes: Array(repeating: 1, count: 80), count: 4))
+        let sizes = (0..<100).map { $0 < 25 ? 100 : 1 }
+        let choice = try XCTUnwrap(BatchLayout.seed(sizes: sizes, count: 4))
+        XCTAssertEqual(BatchLayout.seed(sizes: sizes, count: 4), choice)
+        let groups = BatchLayout.groups(files: sizes.count, count: 4, seed: choice)
+        for i in 0..<4 {
+            let load = sizes.indices.filter { groups[$0] == i }.reduce(0) { $0 + sizes[$1] }
+            XCTAssertLessThan(load, 1000)
+        }
+    }
+
     func testSwiftRoutesClangLinkFlagsAndPreservesExplicitPairs() {
         let flags = ["-Xlinker", "-interposable", "-fprofile-instr-generate"]
         let swift = Compiler.linkerFlags(flags, swift: true)

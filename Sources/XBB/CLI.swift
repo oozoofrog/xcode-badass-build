@@ -28,14 +28,14 @@ enum SDK: String, Codable {
     }
 }
 
-enum Mode: String, Codable { case auto, whole, incremental }
+enum Mode: String, Codable { case auto, whole, incremental, balanced }
 
 struct Options {
     static let usage = """
         xbb build|inspect|tune|profile|export [--project App.xcodeproj] [--target Name]
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
                   [--build-dir DIR] [--state-dir DIR] [--verbose]
-        xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N] [--allow-scripts] [--report NEW_FILE]
+        xbb build   [--no-profile] [--mode auto|whole|incremental|balanced] [--jobs N] [--allow-scripts] [--report NEW_FILE]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
                     [--summary-only] [--preflight]
@@ -44,7 +44,7 @@ struct Options {
                     [--candidates targets-6,targets-12,whole]
         xbb rebuild --project podcasts.xcodeproj --target podcasts --sdk iphonesimulator
                     --build-dir DIR --xcode-log TRUSTED_FULL_BUILD_LOG [--verbose]
-        xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,T0:batch-6] [--probe Relative/File.swift]
+        xbb tune    [--rounds 5] [--candidates incremental,whole,batch-4,balanced-5,T0:batch-6] [--probe Relative/File.swift]
         xbb export  --to NEW_DIRECTORY
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
 

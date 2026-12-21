@@ -193,24 +193,34 @@ struct Compiler {
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         let trackModule =
-            try !whole && cacheable && optimization == "-Onone" && options.mode == .auto
+            try !whole && cacheable && optimization == "-Onone" && (options.mode == .auto || options.mode == .balanced)
             && target.reportKind == "app" && swift.count > 64 && other.isEmpty && libraries.isEmpty
             && allFrameworks.isEmpty && binaries.isEmpty && plugins.isEmpty && target.headers.isEmpty
             && Self.onlySwiftDefines(otherSwiftFlags())
         let batchCount: Int? =
             switch schedule {
             case _ where whole: nil
-            case .targetBatch(_, let count), .batch(let count): min(count, options.jobs)
+            case .targetBatch(_, let count), .batch(let count), .balanced(let count): min(count, options.jobs)
+            case _ where options.mode == .balanced: min(5, options.jobs)
             case _ where settings["XBB_INTENTS"] == "YES":
                 settings["WRAPPER_EXTENSION"] == "appex" ? 1 : min(5, options.jobs)
             default: nil
             }
+        let balance: Bool =
+            switch schedule {
+            case _ where (batchCount ?? 0) < 2: false
+            case .balanced: true
+            case .baseline, .parallelTargets: options.mode == .balanced || (trackModule && batchCount != nil)
+            default: false
+            }
+        var seed = balance ? previous?.batchSeed.flatMap { (1...128).contains($0) ? $0 : nil } : nil
         func trace(_ reason: String, _ rewritten: [Int] = []) {
             guard let trace = runner.trace, let id = runner.traceID ?? trace.id(for: target.name) else { return }
             trace.record(
                 CompileEvent(
                     target: id, mode: swift.isEmpty ? "clang" : (whole ? "whole" : "incremental"),
-                    batches: batchCount, reason: reason, inputs: swift.count, rewrittenObjects: rewritten))
+                    batches: batchCount, batchSeed: seed, reason: reason, inputs: swift.count,
+                    rewrittenObjects: rewritten))
         }
         // Static archives are consumed only by the final link. Swift imports the
         // serialized modules, including inlinable bodies, of the entire dependency closure.
@@ -321,7 +331,7 @@ struct Compiler {
             pluginKey, digest(pluginFlags()),
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
-            String(batchCount ?? 0),
+            String(batchCount ?? 0), String(balance),
             target.sdkLinkDigest(), interface, linkKey == nil ? fingerprint(clangObjects) : "",
             digest(separateLink ? imports : libraries.map(\.signature)),
             linkKey == nil ? digest(link) : "",
@@ -398,7 +408,16 @@ struct Compiler {
                 outputs[""] = ["object": dir.appendingPathComponent("module.o").path]
             } else {
                 args += ["-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing", "-j\(options.jobs)"]
-                if let batchCount { args += ["-driver-batch-count", String(batchCount)] }
+                if let batchCount {
+                    args += ["-driver-batch-count", String(batchCount)]
+                    // Keep the seed for the lifetime of this incremental graph.
+                    // A literal edit must not change the scheduling flags.
+                    if balance && !reuseGraph {
+                        let sizes = try swift.map { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 }
+                        seed = BatchLayout.seed(sizes: sizes, count: batchCount)
+                    }
+                    if let seed { args += ["-driver-batch-seed", String(seed)] }
+                }
                 if options.verbose { args.append("-driver-show-incremental") }
                 outputs[""] = ["swift-dependencies": dir.appendingPathComponent("master.swiftdeps").path]
                 for (index, file) in swift.enumerated() {
@@ -466,7 +485,8 @@ struct Compiler {
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
-        try Record(input: key, output: signature, sourceKeys: inputs, linkKey: linkKey).write(to: state)
+        try Record(input: key, output: signature, sourceKeys: inputs, batchSeed: seed, linkKey: linkKey).write(
+            to: state)
         try Data(plan.utf8).write(to: shape, options: .atomic)
         return try artifact(signature)
     }
@@ -491,7 +511,7 @@ struct Compiler {
         switch options.mode {
         case .whole: return true
         case .incremental: return false
-        case .auto:
+        case .auto, .balanced:
             // A single source has no per-file work to preserve. At -Onone emit
             // its object and module in one frontend invocation.
             if swift.count == 1 && optimization == "-Onone" { return true }

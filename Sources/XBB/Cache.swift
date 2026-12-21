@@ -56,6 +56,7 @@ struct Record: Codable {
     let output: String
     var generated: [URL] = []
     var sourceKeys: [String] = []
+    var batchSeed: Int?
     var linkKey: String?
     var trainingKey: String?
     var embeds: [String: EmbedReceipt]?

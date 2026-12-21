@@ -119,14 +119,17 @@ final class TuningTests: XCTestCase {
 
     func testManualFlagsDisableProfileAndUntrustedSchedulesAreRejected() throws {
         XCTAssertEqual(try Schedule.parse("targets-8"), .parallelTargets(8))
+        XCTAssertEqual(try Schedule.parse("balanced-5"), .balanced(5))
+        XCTAssertEqual(Schedule.balanced(8).label, "balanced-8")
         XCTAssertEqual(Schedule.parallelTargets(12).label, "targets-12")
         let flags = ["build", "--project", "X.xcodeproj"]
         XCTAssertTrue(try Options(flags).useProfile)
-        for override in [["--no-profile"], ["--mode", "auto"], ["--jobs", "4"]] {
+        for override in [["--no-profile"], ["--mode", "auto"], ["--mode", "balanced"], ["--jobs", "4"]] {
             XCTAssertFalse(try Options(flags + override).useProfile)
         }
         for candidate in [
             "baseline", "whole,whole", "batch-0", "incremental,", "batch-129", "-O", "targets-0", "targets-129",
+            "balanced-0", "balanced-1", "balanced-129",
         ] {
             XCTAssertThrowsError(try Options(["tune", "--project", "X.xcodeproj", "--candidates", candidate]))
         }
