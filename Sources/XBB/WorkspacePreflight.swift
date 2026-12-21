@@ -20,6 +20,8 @@ final class PlanContext {
         }
     }
     var stage = Stage.product
+    // Distinct failing target/SDK pairs, even when several paths lead to one failure.
+    var blockers = Set<WorkspaceGraph.Destination>()
     // An invalid macro setting must not hide independent PBX edges.
     var settingsError: Error?
 }
@@ -49,20 +51,74 @@ struct WorkspacePreflight: Codable {
         let scripts: Int
         let name: String?
         let detail: String?
+        let blockedBy: [WorkspaceGraph.Destination]?
+
+        var destination: WorkspaceGraph.Destination { .init(target: id, sdk: sdk) }
+        var issue: String { status.rawValue + (stage.map { "  " + $0.rawValue } ?? "") }
     }
     let format: Format
     let checks: [Check]
     var ready: Bool { !checks.isEmpty && checks.allSatisfy { $0.status == .planned } }
 
+    static func readIfPresent(_ file: URL) throws -> Self? {
+        let data = try Data(contentsOf: file)
+        guard let report = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        var seen = Set<WorkspaceGraph.Destination>()
+        var failures = Set<WorkspaceGraph.Destination>()
+        guard !report.checks.isEmpty else { throw BuildError("Empty preflight report") }
+        for check in report.checks {
+            guard check.id >= 0, seen.insert(check.destination).inserted, check.scripts >= 0,
+                check.status == .planned || check.scripts == 0,
+                check.stage == nil || (check.status != .planned && check.status != .blocked)
+            else { throw BuildError("Invalid preflight check") }
+            if let causes = check.blockedBy {
+                guard check.status == .blocked, !causes.isEmpty, Set(causes).count == causes.count,
+                    causes.allSatisfy(failures.contains)
+                else { throw BuildError("Invalid preflight dependencies") }
+            }
+            if check.status != .planned && check.status != .blocked { failures.insert(check.destination) }
+        }
+        return report
+    }
+
+    private var planned: String { "\(checks.filter { $0.status == .planned }.count)/\(checks.count)" }
+    private var blocked: Int { checks.filter { $0.status == .blocked }.count }
+    private var scripts: Int { checks.filter { $0.scripts > 0 }.count }
+    private var errors: [Check] { checks.filter { $0.status != .planned && $0.status != .blocked } }
+
     var review: String {
-        let groups = Dictionary(grouping: checks, by: \.status)
-        let planned = groups[.planned]?.count ?? 0
-        let scripts = checks.filter { $0.scripts > 0 }.count
-        var lines = ["Preflight planned \(planned)/\(checks.count) target and SDK pairs. No products were built."]
+        var lines = ["Preflight planned \(planned) target and SDK pairs. No products were built."]
         if scripts > 0 { lines.append("\(scripts) planned targets require trusted scripts during the build.") }
-        for check in checks where check.status != .planned {
-            let stage = check.stage.map { "  " + $0.rawValue } ?? ""
-            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  \(check.status.rawValue)\(stage)")
+        guard !ready else { return lines.joined(separator: "\n") }
+        lines.append("Direct failures \(errors.count)  blocked \(blocked)")
+        var impact = [WorkspaceGraph.Destination: Int]()
+        for check in checks {
+            for cause in check.blockedBy ?? [] { impact[cause, default: 0] += 1 }
+        }
+        for check in errors.sorted(by: { impact[$0.destination, default: 0] > impact[$1.destination, default: 0] }) {
+            let count = impact[check.destination].map { "  blocks \($0)" } ?? ""
+            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  \(check.issue)\(count)")
+        }
+        for check in checks where check.status == .blocked {
+            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  blocked")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Inventory IDs can change when a generator reorders or adds targets.
+    /// Compare totals by category without claiming a match between individual rows.
+    func compare(to other: Self) -> String {
+        var lines = [
+            "Preflight counts by target and SDK pair",
+            "Planned  \(planned) -> \(other.planned)",
+            "Blocked  \(blocked) -> \(other.blocked)",
+            "Planned with scripts  \(scripts) -> \(other.scripts)",
+            "Direct failures  \(errors.count) -> \(other.errors.count)",
+        ]
+        let before = Dictionary(grouping: errors, by: \.issue)
+        let after = Dictionary(grouping: other.errors, by: \.issue)
+        for issue in Set(before.keys).union(after.keys).sorted() {
+            lines.append("  \(issue)  \(before[issue]?.count ?? 0) -> \(after[issue]?.count ?? 0)")
         }
         return lines.joined(separator: "\n")
     }
@@ -85,14 +141,21 @@ extension WorkspaceGraph {
         _ = try plan(
             root: root, options: options, tools: tools, directory: options.output,
             state: options.output.appending(path: ".xbb-state")
-        ) { id, sdk, job, error, stage in
+        ) { destination, job, error, context in
+            let id = destination.target
             let key = nodes[id]
             let local = options.summaryOnly ? nil : try? projects[key.project].object(key.id).name
             let status = error.map(WorkspacePreflight.Status.init) ?? (job == nil ? .blocked : .planned)
             checks.append(
                 .init(
-                    id: id, sdk: sdk, status: status, stage: stage, scripts: job?.compiler.target.scripts.count ?? 0,
-                    name: local, detail: options.summaryOnly ? nil : error.map { String(describing: $0) }))
+                    id: id, sdk: destination.sdk, status: status, stage: error == nil ? nil : context.stage,
+                    scripts: job?.compiler.target.scripts.count ?? 0,
+                    name: local, detail: options.summaryOnly ? nil : error.map { String(describing: $0) },
+                    blockedBy: status != .blocked
+                        ? nil
+                        : context.blockers.sorted {
+                            $0.target == $1.target ? $0.sdk.rawValue < $1.sdk.rawValue : $0.target < $1.target
+                        }))
         }
         return WorkspacePreflight(format: .v1, checks: checks)
     }

@@ -38,11 +38,34 @@ final class WorkspaceGraphTests: XCTestCase {
         XCTAssertEqual(check.checks.map(\.status), [.unsupported, .configuration, .planned, .blocked])
         XCTAssertEqual(check.checks.map(\.stage), [.phase, .settings, nil, nil])
         XCTAssertEqual(check.checks.map(\.scripts), [0, 0, 1, 0])
+        XCTAssertEqual(
+            check.checks.last?.blockedBy, check.checks.prefix(2).map(\.destination).sorted { $0.target < $1.target })
+        XCTAssertEqual(check.review.components(separatedBy: "blocks 1").count, 3)
         let report = try JSONEncoder().encode(check)
         for word in ["Client", "One.framework", "Two", "PBXUnsupported", root.path] {
             XCTAssertFalse(String(decoding: report, as: UTF8.self).contains(word))
         }
         XCTAssertTrue(try JSONDecoder().decode(WorkspacePreflight.self, from: report).review.contains("planned 1/4"))
+        let file = root.appending(path: "plan.json")
+        try report.write(to: file)
+        let decoded = try XCTUnwrap(WorkspacePreflight.readIfPresent(file))
+        let good = WorkspacePreflight(format: .v1, checks: [check.checks[2]])
+        let comparison = decoded.compare(to: good)
+        for text in ["Planned  1/4 -> 1/1", "Blocked  1 -> 0", "Direct failures  2 -> 0", "unsupported  phase  1 -> 0"]
+        {
+            XCTAssertTrue(comparison.contains(text))
+        }
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: report) as? [String: Any])
+        var checks = try XCTUnwrap(json["checks"] as? [[String: Any]])
+        checks[3]["blockedBy"] = nil
+        json["checks"] = checks
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        XCTAssertNotNil(
+            try WorkspacePreflight.readIfPresent(file), "Reports written before blocker tracking remain readable")
+        checks[3]["blockedBy"] = [["target": checks[2]["id"]!, "sdk": "iphonesimulator"]]
+        json["checks"] = checks
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        XCTAssertThrowsError(try WorkspacePreflight.readIfPresent(file), "A planned target cannot be a failure")
         XCTAssertFalse(FileManager.default.fileExists(atPath: options.output.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "unexpected").path))
     }

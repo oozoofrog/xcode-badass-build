@@ -88,11 +88,14 @@ final class TuningTests: XCTestCase {
         try report.save(url)
         let imported = try TuningReport.read(url)
         XCTAssertEqual(imported.review, report.review)
+        XCTAssertTrue(imported.review.contains("batch-2 restore median 90 ms"))
+        XCTAssertTrue(imported.review.contains("Target counts per build by reason were source-edit 1."))
+        XCTAssertTrue(imported.review.contains("code or link work included T0."))
         XCTAssertTrue(try report.compare(to: imported).contains("+0.00%"))
         let json = try String(contentsOf: url, encoding: .utf8)
         for (key, value) in [
             ("swiftFiles\" : 4", "swiftFiles\" : -4"), ("swiftc", "untrusted /private/path"),
-            ("elapsedMs\" : 1,", "elapsedMs\" : 1e99,"), ("source-edit", "relink"),
+            ("elapsedMs\" : 1,", "elapsedMs\" : 1e99,"), ("source-edit", "relink"), ("source-edit", "unchanged"),
         ] {
             let invalid = json.replacingOccurrences(of: key, with: value)
             XCTAssertNotEqual(invalid, json)

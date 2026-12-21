@@ -403,6 +403,42 @@ def inspect(xbb, workspace, lint):
     return summary
 
 
+def check_blockers(xbb, workspace):
+    """Break two generated providers that share clients. Count each blocked pair only once."""
+    root = workspace.parent
+    original = {}
+    try:
+        for name in ("Kit114", "Kit115"):
+            index = OWNER[name]
+            path = root / f"P{index:03}.xcodeproj/project.pbxproj"
+            original[path] = path.read_bytes()
+            pbx = plistlib.loads(original[path])
+            if name == "Kit114":
+                pbx["objects"][identifier(index, "phase/compile/" + name)]["isa"] = "PBXUnsupportedBuildPhase"
+            else:
+                config = pbx["objects"][identifier(index, "config/" + name)]
+                config["buildSettings"]["SUPPORTED_PLATFORMS"] = "macosx"
+            path.write_bytes(plistlib.dumps(pbx))
+        result = subprocess.run([xbb, "inspect", "--workspace", workspace, "--configuration", CONFIG,
+                                 "--target", APP, "--preflight", "--summary-only"], stdout=subprocess.PIPE)
+    finally:
+        for path, data in original.items():
+            path.write_bytes(data)
+    if result.returncode != 1 or any(word in result.stdout for word in [b"Kit114", b"PBXUnsupported", b"/Users/"]):
+        raise RuntimeError("Expected anonymized, unsuccessful preflight")
+    bad = root / "blocked.json"
+    bad.write_bytes(result.stdout)
+    checks = json.loads(result.stdout)["checks"]
+    counts = collections.Counter(row["status"] for row in checks)
+    if counts != {"planned": 229, "blocked": 91, "unsupported": 2}:
+        raise RuntimeError(f"Unexpected blocker counts {counts}")
+    review = subprocess.check_output([xbb, "review", "--report", bad], text=True)
+    delta = subprocess.check_output([xbb, "review", "--report", bad, "--compare", root / "preflight.json"], text=True)
+    if ("phase  blocks 91" not in review or "settings  blocks 54" not in review
+            or "Planned  229/322 -> 322/322" not in delta or "Blocked  91 -> 0" not in delta):
+        raise RuntimeError("Missing transitive impact or incorrect preflight comparison")
+
+
 def verify(app, edited):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     expected = set()
@@ -645,6 +681,7 @@ def main():
     root.mkdir(parents=True)
     workspace = fixture(root, lint)
     summary = inspect(xbb, workspace, lint)
+    check_blockers(xbb, workspace)
     if args.generate_only:
         print(json.dumps(summary, indent=2))
         return

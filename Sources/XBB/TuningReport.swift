@@ -219,14 +219,29 @@ struct TuningReport: Codable {
                 )
                 continue
             }
-            for step in [TrialStep.clean, .edit] {
+            for step in TrialStep.allCases {
                 let timed = group.filter { $0.round > 0 && $0.step == step }
                 guard let longest = timed.flatMap(\.tools).max(by: { $0.elapsedMs < $1.elapsedMs }) else { continue }
                 let target = longest.target.map { "T\($0)" } ?? "project"
                 let span = timed.map(\.wallMs)
                 lines.append(
-                    "- \(candidate.label) \(step.rawValue) range \(Int(span.min() ?? 0))–\(Int(span.max() ?? 0)) ms. Longest tool invocation was \(longest.tool) on \(target) (\(Int(longest.elapsedMs)) ms)."
+                    "- \(candidate.label) \(step.rawValue) median \(Int(Self.median(span))) ms, range \(Int(span.min() ?? 0))–\(Int(span.max() ?? 0)) ms. Longest tool invocation was \(longest.tool) on \(target) (\(Int(longest.elapsedMs)) ms)."
                 )
+                if step != .clean {
+                    let events = timed.map(\.compilation)
+                    let reasons = Set(events.flatMap { $0.map(\.reason) })
+                    let counts = reasons.sorted().map { reason in
+                        let matches = events.map { $0.filter { $0.reason == reason }.count }
+                        let low = matches.min() ?? 0
+                        let high = matches.max() ?? 0
+                        return reason + " " + (low == high ? "\(low)" : "\(low)–\(high)")
+                    }
+                    let changed = Set(events.flatMap { $0.filter { $0.reason != "unchanged" }.map(\.target) })
+                    let ids = changed.sorted().prefix(8).map { "T\($0)" }.joined(separator: ", ")
+                    let suffix = changed.count > 8 ? " and \(changed.count - 8) more" : ""
+                    lines.append("  Target counts per build by reason were \(counts.joined(separator: ", ")).")
+                    if !ids.isEmpty { lines.append("  Targets with code or link work included \(ids)\(suffix).") }
+                }
                 let rows = timed.map { ToolTime.coverage($0.tools) }
                 let tools = Set(rows.flatMap(\.keys))
                 var medians: [(String, Double)] = tools.map { name in

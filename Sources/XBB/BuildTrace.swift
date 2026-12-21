@@ -101,6 +101,8 @@ func validEvents(_ tools: [ToolEvent], _ compilation: [CompileEvent], targets: R
             ["fresh", "unchanged", "relink", "external-inputs", "invalid-output", "source-edit", "plan-change"]
                 .contains(compile.reason),
             compile.reason != "relink" || (compile.rewrittenObjects.isEmpty && compile.mode != "clang"),
+            compile.reason != "unchanged" || compile.rewrittenObjects.isEmpty,
+            Set(compile.rewrittenObjects).count == compile.rewrittenObjects.count,
             compile.rewrittenObjects.allSatisfy({ $0 >= 0 && $0 < compile.inputs }),
             compile.batches.map({ (1...128).contains($0) }) ?? true,
             compile.batchSeed.map({

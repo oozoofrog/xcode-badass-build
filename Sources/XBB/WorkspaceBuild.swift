@@ -130,7 +130,7 @@ extension WorkspaceGraph {
         guard cursor == jobs.count else { throw BuildError("Unsatisfied workspace dependencies") }
     }
 
-    private struct Destination: Hashable {
+    struct Destination: Hashable, Codable {
         let target: Int
         let sdk: SDK
     }
@@ -139,17 +139,17 @@ extension WorkspaceGraph {
     /// produce distinct modules for a phone app, its watch companion and a host tool.
     func plan(
         root: Int, options: Options, tools: Toolchain, directory: URL, state: URL,
-        observe: ((Int, SDK, Job?, Error?, PlanContext.Stage?) -> Void)? = nil
+        observe: ((Destination, Job?, Error?, PlanContext) -> Void)? = nil
     ) throws -> [Job] {
         let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
         var jobs = [Job]()
         var planned = [Destination: Int]()
         var active = Set<Destination>()
-        var rejected = Set<Destination>()
+        var rejected = [Destination: Set<Destination>]()
         var names = Set<String>()
         var platforms = [tools.sdk: tools]
         let buildVersion = try tools.xcodeBuildVersion()
-        func visit(_ id: Int, for sdk: SDK) throws -> Job? {
+        func visit(_ id: Int, for sdk: SDK, parent: PlanContext? = nil) throws -> Job? {
             let key = nodes[id]
             let project = projects[key.project]
             let target = try project.object(key.id)
@@ -158,7 +158,10 @@ extension WorkspaceGraph {
                 ? .macosx : ((id != root && target.isApplication) || target.isWatchExtension ? .watchsimulator : sdk)
             let destination = Destination(target: id, sdk: sdk)
             if let index = planned[destination] { return jobs[index] }
-            if rejected.contains(destination) { return nil }
+            if let causes = rejected[destination] {
+                parent?.blockers.formUnion(causes)
+                return nil
+            }
             guard active.insert(destination).inserted else {
                 throw ProjectError.invalid("Dependency cycle at \(target.name)")
             }
@@ -166,13 +169,19 @@ extension WorkspaceGraph {
             let context = observe == nil ? nil : PlanContext()
             do {
                 let job = try prepare(id, sdk: sdk, project: project, target: target, context: context)
-                if let job { planned[destination] = job.id } else { rejected.insert(destination) }
-                observe?(id, sdk, job, nil, nil)
+                if let job {
+                    planned[destination] = job.id
+                } else if let context {
+                    rejected[destination] = context.blockers
+                    parent?.blockers.formUnion(context.blockers)
+                }
+                if let context { observe?(destination, job, nil, context) }
                 return job
             } catch {
-                guard let observe else { throw error }
-                rejected.insert(destination)
-                observe(id, sdk, nil, error, context?.stage)
+                guard let observe, let context else { throw error }
+                rejected[destination] = [destination]
+                parent?.blockers.insert(destination)
+                observe(destination, nil, error, context)
                 return nil
             }
         }
@@ -212,7 +221,7 @@ extension WorkspaceGraph {
                     missing = missing ?? error
                     continue
                 }
-                guard let child = try visit(next, for: sdk) else {
+                guard let child = try visit(next, for: sdk, parent: context) else {
                     // Preflight still checks this target's own settings and
                     // phases. No job can be emitted with an unresolved input.
                     blocked = true
