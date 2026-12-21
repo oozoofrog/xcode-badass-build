@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-private func hex(_ hash: SHA256.Digest) -> String {
+func hex(_ hash: SHA256.Digest) -> String {
     let digits = Array("0123456789abcdef".utf8)
     return String(decoding: hash.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
 }

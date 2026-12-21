@@ -277,7 +277,9 @@ struct Compiler {
             }
             return value
         }
-        let otherInputs = separateLink ? [] : binaries.map(\.library)
+        // BinaryModules already covers headers and module maps. A versioned
+        // framework's unselected versions and symlinks are not link inputs.
+        let otherInputs = separateLink ? [] : binaries.map(\.binary)
         let interface = try digest([
             headerKey, modules.key, fingerprint(libraries.compactMap(\.headers) + otherInputs),
             digest(builtFrameworks.map(\.module)), separateLink ? "" : digest(builtFrameworks.map(\.link)),

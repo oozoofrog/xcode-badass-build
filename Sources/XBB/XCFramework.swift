@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import MachO
+import Security
 
 /// One selected binary from a vendor XCFramework. An arm64 device library is not a simulator library.
 struct BinarySlice: Hashable, Sendable {
@@ -65,12 +67,16 @@ struct BinarySlice: Hashable, Sendable {
         let library = try member(entry.libraryPath, in: directory)
         let image: URL
         switch library.pathExtension {
-        case "framework": image = try member(library.deletingPathExtension().lastPathComponent, in: library)
+        case "framework":
+            // A versioned framework's top-level executable is a symlink to the declared binary.
+            image = try member(library.deletingPathExtension().lastPathComponent, in: library).resolvingSymlinksInPath()
         case "a", "dylib": image = library
         default: throw ProjectError.unsupported("XCFramework library \(entry.libraryPath)")
         }
-        if let path = entry.binaryPath, try member(path, in: directory).path != image.path {
-            throw ProjectError.unsupported("Custom binary path in \(name)")
+        if let path = entry.binaryPath {
+            let declared = try member(path, in: directory)
+            let binary = library.pathExtension == "framework" ? declared.resolvingSymlinksInPath() : declared
+            guard binary.path == image.path else { throw ProjectError.unsupported("Custom binary path in \(name)") }
         }
         self.container = root
         self.library = library
@@ -124,11 +130,20 @@ struct BinaryModules {
     init(_ slices: [BinarySlice]) throws {
         let frameworks = slices.filter(\.framework)
         let headers = slices.compactMap(\.headers)
-        let directories =
-            frameworks.flatMap { slice in
-                ["Modules", "Headers", "PrivateHeaders"].map { slice.library.appending(path: $0) }
-                    .filter { FileManager.default.fileExists(atPath: $0.path) }
-            } + headers
+        var directories = [URL]()
+        for slice in frameworks {
+            let framework = slice.library.resolvingSymlinksInPath()
+            for name in ["Modules", "Headers", "PrivateHeaders"] {
+                let directory = framework.appending(path: name)
+                guard FileManager.default.fileExists(atPath: directory.path) else { continue }
+                let resolved = directory.resolvingSymlinksInPath()
+                guard resolved.path.hasPrefix(framework.path + "/") else {
+                    throw ProjectError.invalid("Unsafe \(name) in \(slice.container.lastPathComponent)")
+                }
+                directories.append(resolved)
+            }
+        }
+        directories += headers
         key = directories.isEmpty ? "" : try fingerprint(directories)
         let roots = frameworks.map { $0.library.appending(path: "Modules") } + headers
         maps = Set(
@@ -141,15 +156,73 @@ struct BinaryModules {
     }
 }
 
+/// Xcode records the signer of the whole XCFramework, separately from any signatures on its slices.
+private enum XCFrameworkSignature {
+    case appleDeveloperProgram(String)
+    case selfSigned(String)
+
+    init(_ value: String, for name: String) throws {
+        // The optional display name after the identifier is not part of the signing identity.
+        let parts = value.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        let malformed = ProjectError.invalid("Malformed expectedSignature for \(name)")
+        guard parts.count >= 2 else { throw malformed }
+        switch parts[0] {
+        case "AppleDeveloperProgram" where parts[1].wholeMatch(of: /[A-Z0-9]{10}/) != nil:
+            self = .appleDeveloperProgram(String(parts[1]))
+        case "SelfSigned" where parts[1].wholeMatch(of: /[A-Fa-f0-9]{64}/) != nil:
+            self = .selfSigned(parts[1].lowercased())
+        default:
+            throw malformed
+        }
+    }
+
+    func verify(_ container: URL) throws {
+        let name = container.lastPathComponent
+        let mismatch = ProjectError.invalid("\(name) is not signed with the expected identity")
+        var requirement: SecRequirement?
+        if case .appleDeveloperProgram(let team) = self {
+            let rule = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+            guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+                requirement != nil
+            else { throw ProjectError.invalid("Cannot create signing requirement for \(name)") }
+        }
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(container.resolvingSymlinksInPath() as CFURL, [], &code) == errSecSuccess,
+            let code
+        else { throw ProjectError.invalid("Cannot read signature of \(name)") }
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSRestrictSymlinks)
+        let status = SecStaticCodeCheckValidity(code, flags, requirement)
+        if status == errSecCSReqFailed || status == errSecCSUnsigned { throw mismatch }
+        guard status == errSecSuccess else {
+            let reason = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
+            throw ProjectError.invalid("Cannot verify signature of \(name): \(reason)")
+        }
+        var info: CFDictionary?
+        let signing = SecCSFlags(rawValue: kSecCSSigningInformation)
+        guard SecCodeCopySigningInformation(code, signing, &info) == errSecSuccess,
+            let info = info as NSDictionary?, let leaf = (info[kSecCodeInfoCertificates] as? [SecCertificate])?.first
+        else { throw mismatch }
+        switch self {
+        case .appleDeveloperProgram(let team):
+            guard info[kSecCodeInfoTeamIdentifier] as? String == team else { throw mismatch }
+        case .selfSigned(let fingerprint):
+            guard info[kSecCodeInfoTeamIdentifier] == nil else { throw mismatch }
+            let hash = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
+            guard hex(hash) == fingerprint else { throw mismatch }
+        }
+    }
+}
+
 extension Project {
     func binarySlice(_ ref: PBXObject, settings: [String: String]) throws -> BinarySlice? {
         guard ref.isa == "PBXFileReference", try ref.string("path")?.hasSuffix(".xcframework") == true,
             let sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
         else { return nil }
-        guard !ref.hasContent("expectedSignature") else {
-            throw ProjectError.unsupported("XCFramework requires signature verification")
+        let container = try fileURL(ref, settings: settings)
+        if let expected = try ref.string("expectedSignature") {
+            try XCFrameworkSignature(expected, for: container.lastPathComponent).verify(container)
         }
-        return try BinarySlice(fileURL(ref, settings: settings), sdk: sdk)
+        return try BinarySlice(container, sdk: sdk)
     }
 }
 
