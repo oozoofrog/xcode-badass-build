@@ -244,19 +244,27 @@ struct Compiler {
                     batches: batchCount, batchSeed: seed, reason: reason, inputs: swift.count,
                     rewrittenObjects: rewritten))
         }
-        // Static archives are consumed only by the final link. Swift imports the
-        // serialized modules, including inlinable bodies, of the entire dependency closure.
+        // Swift compiles against modules and headers. Archive contents are
+        // consumed by the final link, including through transitive imports.
         let imports = moduleLibraries.compactMap(\.moduleKey)
         // cacheable requires a verified dependency scan for any bridging header.
         let separateLink = !swift.isEmpty && cacheable && imports.count == moduleLibraries.count
         func artifact(_ signature: String) throws -> Artifact {
+            let headers = try moduleHeaders()
             var moduleKey: String?
-            if separateLink, !target.isApp, let module { moduleKey = try fingerprint([module]) }
+            if !target.isApp && cacheable {
+                if let module, separateLink {
+                    moduleKey = try fingerprint([module])
+                } else if module == nil, headers != nil {
+                    // A Clang-only library publishes its interface through the staged headers and module maps.
+                    moduleKey = headerKey
+                }
+            }
             let output = try headerKey.isEmpty ? signature : digest([signature, headerKey])
             return Artifact(
                 binary: binary, module: module, signature: output, moduleKey: moduleKey,
                 frameworks: target.frameworkNames, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
-                headers: try moduleHeaders(), binaryLinks: binaryLinks)
+                headers: headers, binaryLinks: binaryLinks)
         }
         var link = frameworkPaths
         if !archive {

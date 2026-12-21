@@ -181,21 +181,29 @@ final class ClangTests: XCTestCase {
             }; }
             """)
         try write("Custom.modulemap", "module Kit { header \"Data.h\" export * }\n")
-        try write("Kit/Hidden.h", "#define INTERNAL 1\n")
-        try write("Kit/Data.h", "int result(void);\n")
-        try write("Kit/Data.c", "#include \"Hidden.h\"\nint result(void) { return VALUE + INTERNAL; }")
         try write("Kit/Device.c", "#error should be excluded for macOS")
-        try write("main.swift", "import Kit\nprint(result())")
+        try write("main.swift", "import Kit\nprint(result() + adjustment())")
         var options = try Options(["build", "--project", project.path, "--no-profile"])
         let runner = Runner(directory: root, verbose: false)
-        for (value, reason) in [(1, "fresh"), (1, "unchanged"), (3, "plan-change")] {
+        for (value, offset, adjustment, reason, consumer) in [
+            (1, 0, 0, "fresh", "fresh"), (1, 0, 0, "unchanged", "unchanged"),
+            (3, 0, 0, "plan-change", "plan-change"), (3, 1, 0, "plan-change", "relink"),
+            (3, 1, 2, "plan-change", "plan-change"), (3, 0, 2, "plan-change", "relink"),
+        ] {
             try write("Kit/Hidden.h", "#define INTERNAL \(value)\n")
+            try write("Kit/Data.h", "int result(void);\nstatic inline int adjustment(void) { return \(adjustment); }\n")
+            try write("Kit/Data.c", "#include \"Hidden.h\"\nint result(void) { return VALUE + INTERNAL + \(offset); }")
+            for name in ["Data.h", "Data.c"] {
+                try files.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                    ofItemAtPath: root.appending(path: "Kit/" + name).path)
+            }
             let trace = BuildTrace(["Kit", "Example"])
             options.trace = trace
             let app = try await build(options)
             let result = try runner.execute(app.appending(path: "Contents/MacOS/Example").path, [], capture: true)
-            XCTAssertEqual(result, String(42 + value))
-            XCTAssertEqual(trace.snapshot().1.first?.reason, reason)
+            XCTAssertEqual(result, String(42 + value + offset + adjustment))
+            XCTAssertEqual(trace.snapshot().1.map(\.reason), [reason, consumer])
         }
     }
 }
