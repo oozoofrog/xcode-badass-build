@@ -44,15 +44,17 @@ struct PluginFlags {
 extension Compiler {
     var syntaxHost: URL { tools.bin.deletingLastPathComponent().appending(path: "lib/swift/host") }
 
-    // A dylib implementation can change an expansion even if the host executable is identical.
-    var hostLibraries: [URL] {
-        runtimeFrameworks.map { $0.appending(path: Self.hostLibraryName($0.deletingPathExtension().lastPathComponent)) }
-            + binaryImports.filter(\.dynamic).map(\.binary)
+    private func importsHostModule(_ name: String) -> Bool {
+        moduleLibraries.contains { $0.module?.lastPathComponent == name + ".swiftmodule" }
+            || importedFrameworks.contains { $0.lastPathComponent == name + ".framework" }
+            || binaryImports.contains { $0.library.lastPathComponent == name + ".framework" }
     }
 
+    // Loading two SwiftSyntax implementations gives the macro protocols different identities.
+    var usesToolchainSyntax: Bool { target.isHostTool && !importsHostModule("SwiftSyntax") }
+
     var hostRunpaths: [String] {
-        let products = runtimeFrameworks.union(binaryImports.filter(\.dynamic).map(\.library))
-        return Set(products.map { $0.deletingLastPathComponent().path }).sorted()
+        Set(runtimeLibraries.keys.map { $0.deletingLastPathComponent().path }).sorted()
     }
 
     func otherSwiftFlags() throws -> [String] {
@@ -98,8 +100,7 @@ extension Compiler {
     /// Prefer a project-supplied SwiftCompilerPlugin. Apple's host SwiftSyntax
     /// libraries can otherwise provide the expansion engine without fetching SwiftPM packages.
     private func preparePluginSupport() throws -> URL? {
-        guard !libraries.contains(where: { $0.module?.lastPathComponent == "SwiftCompilerPlugin.swiftmodule" }),
-            !importedFrameworks.contains(where: { $0.lastPathComponent == "SwiftCompilerPlugin.framework" }),
+        guard usesToolchainSyntax, !importsHostModule("SwiftCompilerPlugin"),
             !(try list("SWIFT_INCLUDE_PATHS")).contains(where: {
                 FileManager.default.fileExists(
                     atPath: URL(fileURLWithPath: $0, relativeTo: runner.directory)

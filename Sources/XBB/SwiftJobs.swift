@@ -66,7 +66,7 @@ final class DriverTemplates: @unchecked Sendable {
         init?(_ args: [String], compiler: Compiler, sources: [URL], binary: URL, module: URL) {
             let target = compiler.target
             guard target.isFramework, sources.count == 1, target.sources == sources,
-                target.headers.isEmpty, compiler.plugins.isEmpty, compiler.libraries.isEmpty,
+                target.headers.isEmpty, compiler.plugins.isEmpty, compiler.moduleLibraries.isEmpty,
                 compiler.binaryImports.isEmpty, (compiler.settings["OTHER_SWIFT_FLAGS"] ?? "").isEmpty,
                 !args.contains("-import-objc-header"),
                 !args.contains("-import-underlying-module"), args.contains("-Onone"),

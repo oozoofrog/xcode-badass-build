@@ -9,7 +9,8 @@ struct EmbeddedFramework: Hashable, Sendable {
 /// are independent of the file references used to link or copy their products.
 struct WorkspaceInputs {
     var products = [String: URL]()
-    var staticFrameworks = Set<URL>()
+    var staticProducts = Set<URL>()
+    var unresolvedInstallFiles = Set<String>()
     var excluded = Set<String>()
     var settings: [String: String]?
     var filter: SourceFileFilter?
@@ -296,18 +297,12 @@ struct Project {
 
             let targetConfig = try config(for: current, named: configuration)
             let planned = id == target.id ? workspace : nil
-            var settings =
+            let settings =
                 try planned?.settings
                 ?? buildSettings(
                     projectConfig, targetConfig, target: current, configuration: configuration,
-                    sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
+                    sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion, scriptRoot: scriptRoot
                 )
-            if let scriptRoot,
-                try current.ids("buildPhases").contains(where: { try object($0).isa == "PBXShellScriptBuildPhase" })
-            {
-                let path = scriptRoot.appending(path: try digest([file.path, current.id, configuration, sdk]))
-                ScriptPhase.configure(&settings, root: path)
-            }
             let inputs = try buildInputs(
                 current, settings: settings, productOwners: productOwners,
                 workspace: planned ?? WorkspaceInputs(), allowScripts: scriptRoot != nil, context: context)
@@ -386,7 +381,8 @@ struct Project {
         configuration: String,
         sdk: String,
         sdkRoot: String?,
-        sdkVersion: String?
+        sdkVersion: String?,
+        scriptRoot: URL? = nil
     ) throws -> [String: String] {
         var resolver = BuildSettings(root: root, file: file, target: target, configuration: configuration, sdk: sdk)
         resolver.assign(.scalar(try project.string("developmentRegion") ?? "en"), to: "DEVELOPMENT_LANGUAGE")
@@ -411,7 +407,13 @@ struct Project {
             resolver.assign(.scalar(sdkVersion), to: "SDK_VERSION")
             resolver.assign(.scalar(sdk + sdkVersion), to: "SDK_NAME")
         }
-        let settings = try resolver.resolve()
+        var settings = try resolver.resolve()
+        if let scriptRoot,
+            try target.ids("buildPhases").contains(where: { try object($0).isa == "PBXShellScriptBuildPhase" })
+        {
+            let path = scriptRoot.appending(path: try digest([file.path, target.id, configuration, sdk]))
+            ScriptPhase.configure(&settings, root: path)
+        }
         if target.isBundle, settings["WRAPPER_EXTENSION"] != target.wrapperExtension {
             throw ProjectError.unsupported("Custom WRAPPER_EXTENSION in \(target.name)")
         }
@@ -545,6 +547,12 @@ struct Project {
         var result = BuildInputs()
         let resolved = workspace.products
         let filter = try workspace.filter ?? SourceFileFilter(settings: settings, target: target.name)
+        func excludedReference(_ ref: PBXObject) throws -> Bool {
+            guard let path = try ref.string("path") else { return false }
+            let tree = try ref.string("sourceTree") ?? ""
+            let base = settings[tree].map { $0 + "/" } ?? ""
+            return filter.excludes(base + BuildSettings.substitute(path, values: settings))
+        }
         var phaseKinds: [String: String] = [:]
         let acceptsIntents =
             (target.isApplication || target.isAppExtension || target.isFramework)
@@ -571,9 +579,14 @@ struct Project {
                 continue
             }
             if phase.isa == "PBXCopyFilesBuildPhase" {
-                let files = try phase.ids("files").filter {
-                    try !workspace.excluded.contains($0)
-                        && object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
+                let files = try phase.ids("files").filter { id in
+                    guard !workspace.excluded.contains(id) else { return false }
+                    let file = try object(id, kind: "PBXBuildFile")
+                    guard try file.applies(to: settings["PLATFORM_NAME"] ?? "") else { return false }
+                    if resolved[id] == nil, let ref = try file.string("fileRef") {
+                        return try !excludedReference(object(ref))
+                    }
+                    return true
                 }
                 if files.isEmpty { continue }
                 if try phase.string("dstSubfolderSpec") == "7" {
@@ -609,14 +622,15 @@ struct Project {
                 if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
                     try phase.string("buildActionMask") == "8", path.isEmpty,
                     (folder == "16"
-                        && paths.allSatisfy({
-                            $0.pathExtension == "bundle" || workspace.staticFrameworks.contains($0)
-                        }))
+                        && zip(files, paths).allSatisfy { id, url in
+                            url.pathExtension == "bundle" || workspace.staticProducts.contains(url)
+                                || installOnly.contains(id) || workspace.unresolvedInstallFiles.contains(id)
+                        })
                         || installOnly.count == files.count
                 {
                     continue
                 }
-                guard installOnly.isEmpty, workspace.staticFrameworks.isDisjoint(with: paths),
+                guard installOnly.isEmpty, workspace.staticProducts.isDisjoint(with: paths),
                     target.isApplication || target.isAppExtension,
                     try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
                     try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0"
@@ -752,11 +766,7 @@ struct Project {
                         throw ProjectError.unsupported("Resource reference \(ref.isa) in \(target.name)")
                     }
                 default:
-                    if let path = try ref.string("path") {
-                        let tree = try ref.string("sourceTree") ?? ""
-                        let base = settings[tree].map { $0 + "/" } ?? ""
-                        if filter.excludes(base + BuildSettings.substitute(path, values: settings)) { continue }
-                    }
+                    if try excludedReference(ref) { continue }
                     if let owner = productOwners[ref.id] {
                         let library = try object(owner)
                         guard library.isStaticLibrary else {

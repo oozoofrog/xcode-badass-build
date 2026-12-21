@@ -43,7 +43,8 @@ extension WorkspaceGraph {
         let id: Int
         let node: Int
         let dependencies: Set<Int>
-        let archives: [Int]
+        let archives: Set<Int>
+        let libraryImports: Set<Int>
         let compiler: Compiler
         let output: URL
     }
@@ -88,10 +89,13 @@ extension WorkspaceGraph {
                     for url in task.importedFrameworks + task.target.embeddedFrameworks.map(\.source) {
                         task.frameworkSignatures[url] = signatures[url]
                     }
-                    task.libraries = try job.archives.compactMap { id in
-                        if jobs[id].compiler.target.isStaticFramework { return nil }
+                    for id in job.libraryImports.sorted() {
                         guard let artifact = archives[id] else { throw BuildError("Missing static library") }
-                        return artifact
+                        if job.archives.contains(id) {
+                            task.libraries.append(artifact)
+                        } else {
+                            task.importOnlyLibraries.append(artifact)
+                        }
                     }
                     let clients = task.target.isFramework && job.id != jobs.count - 1 ? (links[job.output] ?? 0) : nil
                     group.addTask { [task] in
@@ -143,10 +147,12 @@ extension WorkspaceGraph {
         observe: ((Destination, Job?, Error?, PlanContext) -> Void)? = nil
     ) throws -> [Job] {
         let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
+        let scriptRoot = options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil
         var jobs = [Job]()
         var planned = [Destination: Int]()
         var active = Set<Destination>()
         var rejected = [Destination: Set<Destination>]()
+        var staticFrameworks = [Destination: Bool]()
         var names = Set<String>()
         var platforms = [tools.sdk: tools]
         let buildVersion = try tools.xcodeBuildVersion()
@@ -202,8 +208,11 @@ extension WorkspaceGraph {
                     project.config(for: project.project, named: options.configuration),
                     project.config(for: target, named: options.configuration),
                     target: target, configuration: options.configuration, sdk: sdk.rawValue,
-                    sdkRoot: platform.root, sdkVersion: platform.version)
+                    sdkRoot: platform.root, sdkVersion: platform.version, scriptRoot: scriptRoot)
                 inputs.settings = settings
+                if context != nil, target.isFramework {
+                    staticFrameworks[Destination(target: id, sdk: sdk)] = settings["MACH_O_TYPE"] == "staticlib"
+                }
                 inputs.filter = try SourceFileFilter(settings: settings, target: target.name)
             } catch {
                 guard let context else { throw error }
@@ -215,8 +224,9 @@ extension WorkspaceGraph {
                 settings: inputs.settings)
             var dependencies = Set<Int>()
             var archives = Set<Int>()
+            var libraryImports = Set<Int>()
             var imports = Set<URL>()
-            var runtime = Set<URL>()
+            var runtime = [URL: URL]()
             var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
             var plugins = [String: URL]()
@@ -244,7 +254,15 @@ extension WorkspaceGraph {
                     // phases. No job can be emitted with an unresolved input.
                     blocked = true
                     if edge.kind != "plugin" {
-                        inputs.products[edge.objectID] = directory.appendingPathComponent(edge.reference)
+                        let placeholder = directory.appendingPathComponent(edge.reference)
+                        inputs.products[edge.objectID] = placeholder
+                        // Don't diagnose an otherwise valid install phase twice when a producer failed.
+                        let linkage = staticFrameworks[Destination(target: next, sdk: sdk)]
+                        if placeholder.pathExtension == "a" || linkage == true {
+                            inputs.staticProducts.insert(placeholder)
+                        } else if placeholder.pathExtension == "framework", linkage == nil {
+                            inputs.unresolvedInstallFiles.insert(edge.objectID)
+                        }
                     }
                     continue
                 }
@@ -261,37 +279,43 @@ extension WorkspaceGraph {
                     if edge.kind == "plugin" || host.productType.hasSuffix(".host-build") {
                         try register(
                             child.compiler.settings["PRODUCT_MODULE_NAME"] ?? child.compiler.product, child.output)
-                        pluginLibraries.formUnion(child.compiler.hostLibraries)
+                        pluginLibraries.formUnion(child.compiler.runtimeLibraries.values)
                     }
                     continue
                 }
                 let product = child.compiler.target
-                if product.isStaticFramework { inputs.staticFrameworks.insert(child.output) }
-                // An install-only static framework provides a module, but the final
-                // link is specified independently by the consuming image.
-                if edge.kind == "link" || (edge.kind == "copy" && product.isStaticFramework) {
+                if product.emitsArchive { inputs.staticProducts.insert(child.output) }
+                // Install-only inputs expose headers and modules. Only link edges
+                // propagate archive linkage and runtime dependencies.
+                if edge.kind == "link" || (edge.kind == "copy" && product.emitsArchive) {
                     for (module, url) in child.compiler.plugins { try register(module, url) }
                     pluginLibraries.formUnion(child.compiler.pluginLibraries)
                     if product.isFramework {
                         imports.insert(child.output)
-                        if !product.isStaticFramework { runtime.insert(child.output) }
+                    } else if !product.isApp {
+                        libraryImports.insert(child.id)
                     }
-                    if edge.kind == "link", product.emitsArchive {
+                    libraryImports.formUnion(child.libraryImports)
+                    imports.formUnion(child.compiler.importedFrameworks)
+                    binaryImports.formUnion(child.compiler.binaryImports)
+                }
+                if edge.kind == "link" {
+                    if product.emitsArchive {
                         archives.insert(child.id)
                         archives.formUnion(child.archives)
+                    } else if product.isFramework {
+                        let name = child.compiler.product
+                        runtime[child.output] = child.output.appending(
+                            path: sdk == .macosx ? Compiler.hostLibraryName(name) : name)
                     }
-                    imports.formUnion(child.compiler.importedFrameworks)
-                    runtime.formUnion(child.compiler.runtimeFrameworks)
-                    binaryImports.formUnion(child.compiler.binaryImports)
+                    runtime.merge(child.compiler.runtimeLibraries) { first, _ in first }
                 }
                 if edge.kind == "copy", child.output.pathExtension == "appex" {
                     guard child.compiler.tools.sdk == sdk else {
                         throw ProjectError.invalid("Extension and host SDK mismatch in \(target.name)")
                     }
                     let own = child.compiler.target.embeddedFrameworks.map(\.source)
-                    required.formUnion(child.compiler.runtimeFrameworks.subtracting(own))
-                    required.formUnion(
-                        Set(child.compiler.binaryImports.filter(\.dynamic).map(\.library)).subtracting(own))
+                    required.formUnion(Set(child.compiler.runtimeLibraries.keys).subtracting(own))
                 }
             }
             if let dependencyError { throw dependencyError }
@@ -300,8 +324,7 @@ extension WorkspaceGraph {
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
                 sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspace: inputs,
-                scriptRoot: options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil,
-                context: context)
+                scriptRoot: scriptRoot, context: context)
             context?.stage = .product
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
                 item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty
@@ -311,8 +334,10 @@ extension WorkspaceGraph {
             }
             var settings = item.settings
             context?.stage = .settings
-            if target.isHostTool {
-                if (Int((settings["MACOSX_DEPLOYMENT_TARGET"] ?? "").split(separator: ".").first ?? "") ?? 0) < 14 {
+            if sdk == .macosx {
+                let minimum = settings["MACOSX_DEPLOYMENT_TARGET"] ?? ""
+                if minimum.isEmpty || (target.isHostTool && (Int(minimum.split(separator: ".").first ?? "") ?? 0) < 14)
+                {
                     settings["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
                 }
             }
@@ -335,9 +360,10 @@ extension WorkspaceGraph {
                 target: item, settings: settings, options: local, tools: platform,
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
-            compiler.runtimeFrameworks = runtime
-            let archiveIDs = archives.sorted()
-            compiler.linkedStaticFrameworks = archiveIDs.map { jobs[$0].compiler.target }.filter(\.isStaticFramework)
+            for slice in item.binaryLinks where slice.dynamic { runtime[slice.library] = slice.binary }
+            compiler.runtimeLibraries = runtime
+            compiler.linkedStaticFrameworks = archives.sorted().map { jobs[$0].compiler.target }.filter(
+                \.isStaticFramework)
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
             compiler.pluginLibraries = pluginLibraries
@@ -354,8 +380,7 @@ extension WorkspaceGraph {
             context?.stage = .embed
             if target.isApplication {
                 let embeds = Set(item.embeddedFrameworks.map(\.source))
-                runtime.formUnion(compiler.binaryImports.filter(\.dynamic).map(\.library))
-                guard required.union(runtime).isSubset(of: embeds),
+                guard required.union(runtime.keys).isSubset(of: embeds),
                     try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
                         || runtime.isEmpty
                 else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
@@ -370,7 +395,8 @@ extension WorkspaceGraph {
             }
             let folder = id == root ? directory : work.appending(path: "products/\(try digest(wrapper))")
             let job = Job(
-                id: jobs.count, node: id, dependencies: dependencies, archives: archiveIDs, compiler: compiler,
+                id: jobs.count, node: id, dependencies: dependencies, archives: archives,
+                libraryImports: libraryImports, compiler: compiler,
                 output: folder.appending(path: wrapper))
             jobs.append(job)
             return job

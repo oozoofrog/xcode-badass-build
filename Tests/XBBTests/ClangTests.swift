@@ -4,6 +4,35 @@ import XCTest
 @testable import XBB
 
 final class ClangTests: XCTestCase {
+    @MainActor func testBuildsStaticLibraryWithAnExistingSourceModuleMap() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let headers = root.appending(path: "include")
+        let file = headers.appending(path: "Value.h")
+        let source = root.appending(path: "Value.c")
+        try mkdir(headers)
+        try Data("module Value { header \"Value.h\" export * }\n".utf8).write(
+            to: headers.appending(path: "module.modulemap"))
+        try Data("int value(void);\n".utf8).write(to: file)
+        try Data("#include \"Value.h\"\nint value(void) { return 42; }\n".utf8).write(to: source)
+        let runner = Runner(directory: root, verbose: false)
+        let driver = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
+        let tools = try Toolchain(
+            .macosx, bin: URL(fileURLWithPath: driver).deletingLastPathComponent(), runner: runner)
+        let settings = ["CLANG_ENABLE_MODULES": "YES", "DEFINES_MODULE": "YES", "PRODUCT_NAME": "Value"]
+        let target = BuildTarget(
+            name: "Value", settings: settings, sources: [source], resources: [], frameworks: [],
+            headers: [try Header(file, attributes: ["Public"])], dependencies: [], packages: [], isApp: false)
+        let options = try Options(["build", "--project", root.appending(path: "Value.xcodeproj").path])
+        let compiler = Compiler(
+            target: target, settings: settings, options: options, tools: tools, runner: runner,
+            work: root.appending(path: "work"), triple: SDK.macosx.triple("14.0"), libraries: [])
+        let result = try await compiler.compile(generated: [])
+        XCTAssertTrue(try Data(contentsOf: result.binary).starts(with: Data("!<arch>\n".utf8)))
+        let exported = try XCTUnwrap(result.headers)
+        XCTAssertEqual(try Data(contentsOf: exported.appending(path: "Value.h")), try Data(contentsOf: file))
+    }
+
     @MainActor func testExplicitMapsTrackNestedHeadersAcrossSameSizeEditsWithPreservedTimes() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "XBB module maps \(UUID())")

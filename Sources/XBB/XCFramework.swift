@@ -261,7 +261,7 @@ extension Compiler {
         let names = (binaries.map(\.library) + importedFrameworks).map { $0.lastPathComponent.lowercased() }
         guard Set(names).count == names.count else { throw BuildError("Ambiguous binary dependency in \(target.name)") }
         guard settings["WRAPPER_EXTENSION"] == "app" else { return }
-        let required = Set(binaries.filter(\.dynamic).map(\.library))
+        let required = Set(binaryLinks.filter(\.dynamic).map(\.library))
         guard
             try required.isEmpty
                 || (required.isSubset(of: Set(target.embeddedFrameworks.map(\.source)))

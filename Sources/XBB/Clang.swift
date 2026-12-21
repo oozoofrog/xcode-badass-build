@@ -120,7 +120,7 @@ extension Compiler {
         // adding an earlier match still invalidates an old dependency list.
         let textual =
             settings["CLANG_ENABLE_MODULES"] != "YES" && !target.headers.isEmpty
-            && importedFrameworks.isEmpty && libraries.isEmpty && binaryImports.isEmpty
+            && importedFrameworks.isEmpty && moduleLibraries.isEmpty && binaryImports.isEmpty
         let imports = try textual ? digest(target.headers.map { [$0.source.path, $0.visibility.rawValue] }) : interface
         @Sendable func compile(_ source: URL) throws -> URL {
             let file = directory.appending(path: try digest(source.path))

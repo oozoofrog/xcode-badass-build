@@ -4,6 +4,43 @@ import XCTest
 @testable import XBB
 
 final class WorkspaceGraphTests: XCTestCase {
+    func testScriptPathsAndExcludedXCFrameworksAreResolvedBeforeValidatingPhases() throws {
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "script,src,link,copy",
+            objects: """
+                script = { isa = PBXShellScriptBuildPhase; shellScript = "exit 1"; };
+                src = { isa = PBXSourcesBuildPhase; files = (source); };
+                source = { isa = PBXBuildFile; fileRef = entry; };
+                entry = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+                link = { isa = PBXFrameworksBuildPhase; files = (binary); };
+                binary = { isa = PBXBuildFile; fileRef = vendor; };
+                copy = { isa = PBXCopyFilesBuildPhase; dstSubfolderSpec = 10; files = (embed); };
+                embed = { isa = PBXBuildFile; fileRef = vendor; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
+                vendor = { isa = PBXFileReference; sourceTree = SOURCE_ROOT; path = Vendor.xcframework;
+                    expectedSignature = broken; };
+                """
+        ).replacingOccurrences(
+            of: "name = Debug;",
+            with: """
+                name = Debug; buildSettings = {
+                    EXCLUDED_SOURCE_FILE_NAMES = ("$(DERIVED_FILE_DIR)/Generated.swift", "Vendor.xcframework");
+                };
+                """)
+        let graph = try workspace(["Client": app])
+        let root = graph.projects[0].root
+        try Data("print(0)".utf8).write(to: root.appending(path: "main.swift"))
+        let args = [
+            "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path,
+            "--target", "Client", "--preflight",
+        ]
+        let check = try WorkspacePreflight.inspect(Options(args))
+        XCTAssertTrue(check.ready, check.review)
+        XCTAssertEqual(check.checks.first?.scripts, 1)
+        let required = try WorkspacePreflight.inspect(Options(args + ["INCLUDED_SOURCE_FILE_NAMES=Vendor.xcframework"]))
+        XCTAssertFalse(required.ready)
+        XCTAssertEqual(required.checks.first?.stage, .links)
+    }
+
     func testMacroAndSimulatorBuildSeparateFrameworksAndCheckHostPlatform() throws {
         let source = """
             src = { isa = PBXSourcesBuildPhase; files = (source); };
@@ -314,6 +351,52 @@ final class WorkspaceGraphTests: XCTestCase {
             try load(app.replacingOccurrences(of: "/Watch", with: "/../Watch"), ["a": ext, "b": watch]))
     }
 
+    func testInstallOnlyProductsExposeModulesWithoutRequiringTheirRuntimeEmbeds() throws {
+        let sources = """
+            src = { isa = PBXSourcesBuildPhase; files = (source); };
+            source = { isa = PBXBuildFile; fileRef = swift; };
+            swift = { isa = PBXFileReference; path = Source.swift; sourceTree = SOURCE_ROOT; };
+            """
+        let client = project(
+            "Client", "Client.app", type: "application", phases: "src,copy",
+            objects: sources + """
+                copy = { isa = PBXCopyFilesBuildPhase; files = (core,shim,vendor);
+                    buildActionMask = 8; dstSubfolderSpec = 16; runOnlyForDeploymentPostprocessing = 1; };
+                core = { isa = PBXBuildFile; fileRef = first; };
+                shim = { isa = PBXBuildFile; fileRef = second; };
+                vendor = { isa = PBXBuildFile; fileRef = third; };
+                first = { isa = PBXFileReference; path = Core.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                second = { isa = PBXFileReference; path = libShim.a; sourceTree = BUILT_PRODUCTS_DIR; };
+                third = { isa = PBXFileReference; path = Vendor.xcframework; sourceTree = SOURCE_ROOT; };
+                """)
+        let core = project("Core", "Core.framework", phases: "src,link", objects: sources + link("Runtime.framework"))
+            .replacingOccurrences(
+                of: "name = Debug;", with: "name = Debug; buildSettings = { MACH_O_TYPE = staticlib; };")
+        let graph = try workspace([
+            "Client": client, "Core": core,
+            "Runtime": project("Runtime", "Runtime.framework", phases: "src", objects: sources),
+            "Shim": project("Shim", "libShim.a", type: "library.static", phases: "src", objects: sources),
+        ])
+        let root = graph.projects[0].root
+        try Data("public let flag = 1".utf8).write(to: root.appending(path: "Source.swift"))
+        let vendor = root.appending(path: "Vendor.xcframework")
+        try mkdir(vendor.appending(path: "sim"))
+        try Data("!<arch>\n".utf8).write(to: vendor.appending(path: "sim/libVendor.a"))
+        let slice: [String: Any] = [
+            "LibraryIdentifier": "sim", "LibraryPath": "libVendor.a", "SupportedArchitectures": ["arm64", "x86_64"],
+            "SupportedPlatform": "ios", "SupportedPlatformVariant": "simulator",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: ["AvailableLibraries": [slice]], format: .xml, options: 0)
+            .write(to: vendor.appending(path: "Info.plist"))
+        let options = try Options([
+            "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path, "--target", "Client",
+            "--preflight",
+        ])
+        let result = try graph.preflight(options)
+        XCTAssertTrue(result.ready, result.review)
+        XCTAssertEqual(Set(result.checks.compactMap(\.name)), ["Client", "Core", "Runtime", "Shim"])
+    }
+
     func testInstallOnlyDependenciesRequireStaticFrameworksAndTheTuistDestination() throws {
         let sources = """
             src = { isa = PBXSourcesBuildPhase; files = (source); };
@@ -348,6 +431,13 @@ final class WorkspaceGraphTests: XCTestCase {
             XCTAssertEqual(check.checks.compactMap(\.name), ["Core", "Client"])
             XCTAssertEqual(check.ready, valid, check.review)
             XCTAssertEqual(check.checks.last?.stage, valid ? nil : .copy)
+            if valid {
+                let broken = core.replacingOccurrences(of: "PBXSourcesBuildPhase", with: "PBXUnsupportedBuildPhase")
+                let unavailable = try workspace(["Client": client, "Core": broken])
+                try Data("print(0)".utf8).write(to: unavailable.projects[0].root.appending(path: "Source.swift"))
+                let failed = try unavailable.preflight(options)
+                XCTAssertEqual(failed.checks.map(\.status), [.unsupported, .blocked])
+            }
         }
     }
 

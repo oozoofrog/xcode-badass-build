@@ -64,8 +64,11 @@ struct Compiler {
     let work: URL
     let triple: String
     var libraries: [Artifact]
+    var importOnlyLibraries = [Artifact]()
+    var moduleLibraries: [Artifact] { libraries + importOnlyLibraries }
     var importedFrameworks: [URL] = []
-    var runtimeFrameworks = Set<URL>()
+    // Product to runtime image. A changed dylib can affect macro expansions even with an identical executable.
+    var runtimeLibraries = [URL: URL]()
     var linkedStaticFrameworks = [BuildTarget]()
     var frameworkSignatures = [URL: FrameworkSignature]()
     var driverTemplates: DriverTemplates?
@@ -203,7 +206,7 @@ struct Compiler {
         let whole = try wholeModule(swift)
         let trackModule =
             try !whole && cacheable && optimization == "-Onone" && (options.mode == .auto || options.mode == .balanced)
-            && target.reportKind == "app" && swift.count > 64 && other.isEmpty && libraries.isEmpty
+            && target.reportKind == "app" && swift.count > 64 && other.isEmpty && moduleLibraries.isEmpty
             && allFrameworks.isEmpty && binaries.isEmpty && plugins.isEmpty && target.headers.isEmpty
             && Self.onlySwiftDefines(otherSwiftFlags())
         let batchCount: Int? =
@@ -233,9 +236,9 @@ struct Compiler {
         }
         // Static archives are consumed only by the final link. Swift imports the
         // serialized modules, including inlinable bodies, of the entire dependency closure.
-        let imports = libraries.compactMap(\.moduleKey)
+        let imports = moduleLibraries.compactMap(\.moduleKey)
         // cacheable requires a verified dependency scan for any bridging header.
-        let separateLink = !swift.isEmpty && cacheable && imports.count == libraries.count
+        let separateLink = !swift.isEmpty && cacheable && imports.count == moduleLibraries.count
         func artifact(_ signature: String) throws -> Artifact {
             var moduleKey: String?
             if separateLink, !target.isApp, let module { moduleKey = try fingerprint([module]) }
@@ -248,7 +251,9 @@ struct Compiler {
         var link = frameworkPaths
         if !archive {
             if target.isHostTool {
-                link += ["-L", syntaxHost.path, "-Xlinker", "-rpath", "-Xlinker", syntaxHost.path]
+                if usesToolchainSyntax {
+                    link += ["-L", syntaxHost.path, "-Xlinker", "-rpath", "-Xlinker", syntaxHost.path]
+                }
                 for path in hostRunpaths { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
                 if let pluginSupport { link.append(pluginSupport.path) }
             }
@@ -281,7 +286,7 @@ struct Compiler {
         // framework's unselected versions and symlinks are not link inputs.
         let otherInputs = separateLink ? [] : binaries.map(\.binary)
         let interface = try digest([
-            headerKey, modules.key, fingerprint(libraries.compactMap(\.headers) + otherInputs),
+            headerKey, modules.key, fingerprint(moduleLibraries.compactMap(\.headers) + otherInputs),
             digest(builtFrameworks.map(\.module)), separateLink ? "" : digest(builtFrameworks.map(\.link)),
         ])
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
@@ -295,10 +300,10 @@ struct Compiler {
             {
                 args.append("-import-underlying-module")
             }
-            for library in libraries {
+            for library in moduleLibraries {
                 if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
             }
-            if target.isHostTool {
+            if usesToolchainSyntax {
                 if let pluginSupport { args += ["-I", pluginSupport.deletingLastPathComponent().path] }
                 args += ["-I", syntaxHost.path]
             }
@@ -318,7 +323,7 @@ struct Compiler {
         if !swift.isEmpty, other.contains(where: { ["m", "mm"].contains($0.pathExtension) }) {
             let key = try digest([
                 interface, bridgeKey ?? "", digest(Array(inputs.prefix(swift.count))),
-                digest(libraries.map(\.signature)), pluginKey, digest(pluginFlags()),
+                digest(moduleLibraries.map(\.signature)), pluginKey, digest(pluginFlags()),
             ])
             clangSearch += try prepareSwiftHeader(
                 name: name, sources: swift, flags: compilationFlags() + frameworkPaths,
@@ -340,7 +345,7 @@ struct Compiler {
             String(options.jobs),
             String(batchCount ?? 0), String(balance),
             target.sdkLinkDigest(), interface, linkKey == nil ? fingerprint(clangObjects) : "",
-            digest(separateLink ? imports : libraries.map(\.signature)),
+            digest(separateLink ? imports : moduleLibraries.map(\.signature)),
             linkKey == nil ? digest(link) : "",
             String(whole), String(!archive), String(trackModule),
         ])

@@ -158,11 +158,15 @@ extension Compiler {
             let path = header.source.deletingLastPathComponent().path
             if paths.insert(path).inserted { flags += ["-I", path] }
         }
-        if let root = try moduleHeaders() {
+        // A Clang library may already expose its module.modulemap in a source
+        // include directory. Loading the staged copy as well defines it twice.
+        let visibleMap =
+            !target.isApp && paths.contains { FileManager.default.fileExists(atPath: $0 + "/module.modulemap") }
+        if let root = try moduleHeaders(), !visibleMap {
             flags += [target.isFramework ? "-F" : "-I", root.deletingLastPathComponent().path]
             if !target.isFramework { flags += ["-I", root.path] }
         }
-        for root in libraries.compactMap(\.headers) {
+        for root in moduleLibraries.compactMap(\.headers) {
             flags += ["-I", root.deletingLastPathComponent().path, "-I", root.path]
         }
         for path in binaryImports.compactMap(\.headers) { flags += ["-I", path.path] }
