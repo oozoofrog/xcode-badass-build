@@ -35,47 +35,53 @@ extension Compiler {
         let directory = staged.appending(path: "Frameworks")
         let existing = previous.appending(path: "Frameworks")
         try mkdir(directory)
+        // codesign accepts independent siblings in one command. Keep batches
+        // small enough for long paths, and never re-sign a verified product.
+        let items = target.embeddedFrameworks
+        let width = min(32, (items.count + options.jobs - 1) / options.jobs)
+        let batches = stride(from: 0, to: items.count, by: width).map {
+            items[$0..<min($0 + width, items.count)]
+        }
+        let groups = try await options.workers.map(batches) { batch in
+            var records = [String: EmbedReceipt]()
+            var pending = [(url: URL, key: String)]()
+            let files = FileManager.default
+            for item in batch {
+                let name = item.source.lastPathComponent
+                guard let key = keys[name] else { throw BuildError("Missing embed key for \(name)") }
+                let old = existing.appending(path: name)
+                let copy = directory.appending(path: name)
+                if let record = receipts[name], record.input == key,
+                    (try? fingerprint([old], relativeTo: old)) == record.output
+                {
+                    try files.copyItem(at: old, to: copy)
+                    records[name] = record
+                    continue
+                }
+                try files.copyItem(at: item.source, to: copy)
+                if item.removeHeaders && copy.pathExtension == "framework" {
+                    for folder in ["Headers", "PrivateHeaders", "Modules"] {
+                        let path = copy.appending(path: folder)
+                        if files.fileExists(atPath: path.path) { try files.removeItem(at: path) }
+                    }
+                }
+                pending.append((copy, key))
+            }
+            if !pending.isEmpty && settings["CODE_SIGNING_ALLOWED"] != "NO" {
+                try runner.run(
+                    "/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none"] + pending.map(\.url.path))
+            }
+            for (copy, key) in pending {
+                records[copy.lastPathComponent] = try EmbedReceipt(
+                    input: key, output: fingerprint([copy], relativeTo: copy))
+            }
+            return (records, batch.count - pending.count)
+        }
         var records = [String: EmbedReceipt]()
         var reused = 0
-        try await withThrowingTaskGroup(of: (String, EmbedReceipt, Bool).self) { group in
-            var pending = target.embeddedFrameworks.makeIterator()
-            var running = 0
-            while true {
-                while running < options.jobs, let item = pending.next() {
-                    let name = item.source.lastPathComponent
-                    guard let key = keys[name] else { throw BuildError("Missing embed key for \(name)") }
-                    let old = existing.appending(path: name)
-                    let copy = directory.appending(path: name)
-                    group.addTask {
-                        try Task.checkCancellation()
-                        let files = FileManager.default
-                        if let record = receipts[name], record.input == key,
-                            (try? fingerprint([old], relativeTo: old)) == record.output
-                        {
-                            try files.copyItem(at: old, to: copy)
-                            return (name, record, true)
-                        }
-                        try files.copyItem(at: item.source, to: copy)
-                        if item.removeHeaders && copy.pathExtension == "framework" {
-                            for folder in ["Headers", "PrivateHeaders", "Modules"] {
-                                let path = copy.appending(path: folder)
-                                if files.fileExists(atPath: path.path) { try files.removeItem(at: path) }
-                            }
-                        }
-                        if settings["CODE_SIGNING_ALLOWED"] != "NO" {
-                            try runner.run(
-                                "/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", copy.path])
-                        }
-                        let receipt = try EmbedReceipt(input: key, output: fingerprint([copy], relativeTo: copy))
-                        return (name, receipt, false)
-                    }
-                    running += 1
-                }
-                guard let (name, record, hit) = try await group.next() else { break }
-                records[name] = record
-                reused += hit ? 1 : 0
-                running -= 1
-            }
+        for (batch, hits) in groups {
+            records.merge(batch) { first, _ in first }
+            reused += hits
         }
         print("[embed] \(target.name) reused \(reused)/\(keys.count)")
         return records

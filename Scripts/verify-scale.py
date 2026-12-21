@@ -549,6 +549,13 @@ def check_invalidation(root, command, app):
     finally:
         definition.write_bytes(original)
     build("intent-recover", intent_calls=2)
+    # Damage the signed copies only. The next package must repair both, even
+    # when the files share a codesign invocation, and retain all other copies.
+    for name in ("Kit000", "Kit001"):
+        signature = app / "Frameworks" / product(name) / "_CodeSignature/CodeResources"
+        signature.unlink()
+    if "[embed] Client reused 269/271" not in build("signature-repair"):
+        raise RuntimeError("Damaged signatures were not selectively regenerated")
 
 
 def cycle(root, workspace, xbb, engine, index, lint):

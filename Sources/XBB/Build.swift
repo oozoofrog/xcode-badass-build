@@ -164,25 +164,24 @@ extension Compiler {
         }
         let root = work.appending(path: "intents")
         let config = try digest([tools.identity, tools.sdk.rawValue, digest(settings)])
-        let directories = try await options.workers.map(inputs) { input in
+        return try await options.workers.map(inputs) { input in
             let directory = root.appending(path: try digest(input.path))
+            let output = IntentOutput(input: input, directory: directory)
             let stamp = directory.appendingPathExtension("json")
             let original = try fingerprint([input])
             let key = try digest([config, original])
             if Record.read(stamp)?.matches(key, [directory]) == true {
                 if runner.verbose { print("[reuse intent] \(input.lastPathComponent)") }
-                return directory
+                return output
             }
             try resetDirectory(directory)
-            let output = IntentOutput(input: input, directory: directory)
             try bundle(at: template).buildIntent(output)
             guard try fingerprint([input]) == original else {
                 throw BuildError("Changed intent definition \(input.lastPathComponent)")
             }
             try Record(input: key, output: fingerprint([directory])).write(to: stamp)
-            return directory
+            return output
         }
-        return zip(inputs, directories).map(IntentOutput.init)
     }
 
     func prepareBundle() async throws -> PreparedBundle {
