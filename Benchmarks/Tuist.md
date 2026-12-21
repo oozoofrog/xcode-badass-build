@@ -65,15 +65,19 @@ python3 -B Scripts/verify-clang.py --tuist "$(command -v tuist)" \
 
 | 입력 | 시뮬레이터 빌드 동작 |
 | --- | --- |
-| Swift와 Clang | 정적 라이브러리, 동적 프레임워크, C와 Objective-C 소스, 브리징 헤더, 모듈 맵, Swift 호환 헤더를 처리한다. Clang 의존성 파일로 바뀐 헤더의 영향을 추적한다. 모듈과 헤더가 동일하고 링크 입력만 달라지면 앱과 확장도 기존 Swift 오브젝트를 사용한다. |
-| 미리 빌드한 바이너리 | SDK 프레임워크와 필수 시스템 라이브러리를 링크한다. XCFramework는 대상 플랫폼과 아키텍처에 맞는 조각을 골라 정적 제품을 링크하고 동적 제품을 앱에 복사해 서명한다. 맞는 조각이 없으면 실패한다. |
+| Swift와 Clang | 정적 라이브러리, 정적·동적 프레임워크, C와 Objective-C 소스, 브리징 헤더, 모듈 맵, Swift 호환 헤더를 처리한다. Clang 의존성 파일로 바뀐 헤더의 영향을 추적한다. 모듈과 헤더가 동일하고 링크 입력만 달라지면 앱과 확장도 기존 Swift 오브젝트를 사용한다. |
+| 미리 빌드한 바이너리 | SDK 프레임워크와 필수 시스템 라이브러리를 링크한다. XCFramework에 `expectedSignature`가 있으면 컨테이너 서명과 지정된 발급자를 먼저 확인한다. 대상 플랫폼과 아키텍처에 맞는 조각을 골라 정적 제품을 링크하고 동적 제품을 앱에 복사해 서명한다. 맞는 조각이 없으면 실패한다. |
 | 복사와 서명 | 리소스 번들, iOS 확장, Watch 앱과 WatchKit 확장을 대상 폴더에 넣는다. 앱에 포함한 동적 프레임워크는 서명된 복사본까지 확인한 뒤 재사용한다. |
 | 소스와 리소스 | 제외할 파일 패턴과 지원하는 플랫폼 필터를 반영한다. 소스 단계의 문서 카탈로그는 건너뛰고 에셋 카탈로그를 리소스로 처리한다. iOS의 Swift 앱, 확장, 프레임워크에서 지원하는 Siri 인텐트 정의를 코드로 변환한다. |
 | 동기화 폴더 | 타깃별 파일 포함·제외와 빌드 단계별 추가 파일을 구분한다. Siri 인텐트의 `codegen` 속성, 헤더 공개 범위, Clang 파일별 플래그와 플랫폼 필터를 반영한다. |
-| Swift 매크로 | macOS 호스트 도구와 그 정적 의존성을 먼저 빌드한다. 플러그인을 사용하는 타깃에 실행 파일을 전달하고 플러그인이 바뀌면 다시 컴파일한다. |
+| Swift 매크로 | `$(HOST_PLATFORM)`을 `macosx`로 해석하고 호스트용 정적 라이브러리와 정적·동적 프레임워크를 따로 빌드한다. 플러그인 실행 파일이나 실행 중 읽는 라이브러리가 바뀌면 매크로를 사용하는 소스를 다시 컴파일한다. |
 | 제품 버전 | `VERSIONING_SYSTEM=apple-generic`이면 제품 이름과 `CURRENT_PROJECT_VERSION`으로 C 버전 문자열과 숫자 심벌을 만든다. 접두사와 접미사도 반영한다. |
 
-매크로는 프로젝트가 제공한 [SwiftCompilerPlugin](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPlugin/CompilerPlugin.swift)을 우선 사용한다. 모듈이 없으면 선택한 툴체인의 SwiftSyntax 라이브러리와 [호환 코드](../Sources/XBB/CompilerPlugin.swift.txt)를 사용한다. [컴파일러 메시지 형식](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPluginMessageHandling/PluginMessages.swift)이 바뀌면 재검증이 필요하다. 호스트의 동적 프레임워크 의존성, 원격 Swift 패키지 해석, 사용자 정의 `VERSION_INFO_STRING`과 임의의 C 선언, 기기 배포는 지원하지 않는다.
+Tuist가 `MACH_O_TYPE=staticlib`로 만든 프레임워크는 모듈과 헤더를 제공한다. 구현은 이 프레임워크를 링크한 앱이나 동적 프레임워크에 들어간다. 설치 전용 `Dependencies` 단계는 제품 폴더를 가리키고 경로가 비어 있으면 정적 제품과 리소스 번들의 빌드 순서를 정한다. 일반 임베드 단계에 정적 프레임워크를 넣으면 오류가 난다.
+
+매크로는 프로젝트가 제공한 [SwiftCompilerPlugin](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPlugin/CompilerPlugin.swift)을 우선 사용한다. 프로젝트에 SwiftSyntax와 SwiftCompilerPlugin이 모두 없으면 선택한 툴체인의 SwiftSyntax 라이브러리와 [호환 코드](../Sources/XBB/CompilerPlugin.swift.txt)를 사용한다. 프로젝트에서 SwiftSyntax를 빌드하면 해당 구현과 짝이 맞는 SwiftCompilerPlugin도 제공해야 한다. [컴파일러 메시지 형식](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPluginMessageHandling/PluginMessages.swift)이 바뀌면 재검증이 필요하다. 원격 Swift 패키지 해석, 사용자 정의 `VERSION_INFO_STRING`과 임의의 C 선언, 기기 배포는 지원하지 않는다.
+
+[이슈 #1 검증 기록](Issue-1.md)에 실제 SwiftSyntax로 매크로를 빌드하는 방법, 서명 검사 범위, 정적 프레임워크 변경 후 다시 링크한 제품 수를 정리했다.
 
 ## 셸 단계와 실행 조건
 
@@ -93,6 +97,8 @@ python3 -B Scripts/verify-synchronized.py --xbb .build/release/xbb \
 같은 저장소 루트에서 새 출력 폴더를 사용한다. 매크로 예제는 실제 표현식과 멤버 확장을 컴파일한다. XCFramework 예제는 Xcode 도구로 테스트용 바이너리를 만든다. 정적·동적 프레임워크와 정적 라이브러리의 헤더를 크기와 수정 시각이 같도록 바꾸고, Swift와 Objective-C가 모두 새 값을 사용하는지 확인한다. XBB는 헤더 내용에 따라 Clang 모듈 맵의 가상 경로를 바꾼다. 원본 라이브러리의 파일과 수정 시각은 그대로 유지한다. 호환성 예제의 튜닝 검증에는 여러 번의 빌드가 필요하다.
 
 ```bash
+python3 -B Scripts/verify-static-frameworks.py --tuist "$(command -v tuist)" \
+  --xbb .build/release/xbb --output "$HOME/Builds/static-$(date +%s)"
 for test in macros xcframework compatibility; do
   extra=()
   if [[ "$test" == compatibility ]]; then extra=(--check-tuning); fi

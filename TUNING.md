@@ -34,6 +34,26 @@ xbb tune "${args[@]}" --rounds 1 --candidates batch-4 --probe Sources/ExampleVie
 
 두 방식 모두 변경 표식이 실행 이미지에 나타나고 사라지는지 검사한다. `body`는 두 문자열 중 매번 정확히 하나만 있어야 한다. 실험용 코드를 포함하므로 이 시간은 특정 변경 방식에 대한 후보 비교에 사용한다.
 
+## 빌드 설정을 지정할 때
+
+`project.pbxproj` 프로젝트와 워크스페이스에서는 명령 뒤에 `SETTING=value`를 붙인다. 설정은 프로젝트와 타깃의 설정을 읽은 뒤 적용한다. 값에 공백이 있으면 인자 전체를 따옴표로 감싼다. SDK는 `--sdk`로 정한다. `SDKROOT`, `PLATFORM_NAME`, `HOST_PLATFORM`, `XBB_`로 시작하는 키와 중복 키는 받지 않는다.
+
+`EXCLUDED_SOURCE_FILE_NAMES`에 `$(FEATURE_EXCLUDED_FILES_$(BUILD_FLAVOR))`가 있다면 `BUILD_FLAVOR=ON`일 때 `FEATURE_EXCLUDED_FILES_ON`을 읽는다. 안쪽 변수가 미정이거나 비어 있으면 `FEATURE_EXCLUDED_FILES_`를 읽는다. 바깥 변수까지 미정이거나 설정에 순환 참조가 있으면 오류가 난다. 제외된 제품의 암시적 링크와 복사는 건너뛰고 명시적 타깃 의존성은 유지한다.
+
+```bash
+run=$(mktemp -d)
+ws=(--workspace Example.xcworkspace --target Client --configuration 'Sandbox(Team)' --sdk iphonesimulator)
+xbb inspect "${ws[@]}" --preflight --to "$run/default"
+args=("${ws[@]}" BUILD_FLAVOR=ON)
+xbb inspect "${args[@]}" --preflight --to "$run/on"
+xbb review --report "$run/default" --compare "$run/on"
+xbb tune "${args[@]}" --rounds 5 --check-load
+xbb build "${args[@]}" --build-dir "$run/products"
+xbb export "${args[@]}" --to "$run/tuning"
+```
+
+`tune`, `profile`, `build`, `export`에 같은 설정을 전달한다. XBB는 설정의 이름과 값으로 프로필을 구분하며 인자 순서에는 영향을 받지 않는다. 설정을 생략한 경우와 빈 값을 명시한 경우도 구분한다. 공유용 튜닝 보고서의 입력 식별자에는 설정의 해시가 반영된다. 명령행에는 비밀값을 넣지 않는다.
+
 ## 워크스페이스에서 독립 프레임워크 찾기
 
 여러 프로젝트를 생성한 다음 워크스페이스가 있는 경로에서 실행한다. 스킴 이름과 타깃 이름이 다르면 타깃 이름을 사용한다. 같은 이름이 여럿이면 해당 타깃의 `.xcodeproj`를 직접 지정해 단독 빌드를 시도할 수 있다.
@@ -44,7 +64,8 @@ xbb inspect "${ws[@]}" --target Client > workspace.local.json
 xbb inspect "${ws[@]}" --target Client --summary-only > workspace.summary.json
 ```
 
-- 로컬 보고서의 `targets`에서 `standaloneSwiftFiles`가 있는 항목을 찾는다. 선언된 타깃 의존성이 없고 선택한 구성에서 XBB가 Swift 소스 목록을 읽은 동적 프레임워크다. 실제 컴파일과 링크는 다음 단계에서 검증한다.
+- 로컬 보고서의 `targets`에서 `standaloneSwiftFiles`가 있는 항목을 찾는다. 선언된 타깃 의존성이 없고 선택한 구성에서 XBB가 Swift 소스 목록을 읽은 정적 또는 동적 프레임워크다. 실제 컴파일과 링크는 다음 단계에서 검증한다.
+- 독립 정적 프레임워크를 루트로 선택하면 정적 아카이브에 있는 변경 표식과 Swift 모듈을 검사한다. 앱 전체를 측정할 때 `--probe`로 선택하는 의존 타깃은 최종 앱에서 별도 제품으로 확인할 수 있어야 한다.
 - `diagnostics`는 프로젝트 단독으로 해석했을 때의 오류다. 다른 프로젝트가 만든 제품에 의존하면 여기서 거부되어도 워크스페이스 빌드가 가능할 수 있다. `edges`의 `destination`은 대상의 `id`를 가리킨다. `issue`에 `unresolved`나 `ambiguous`가 있으면 해당 제품의 소유 프로젝트부터 확인한다.
 - 전체 보고서에는 경로, 제품과 타깃 이름, 스크립트 단계 이름이 들어간다. 외부 검토용 `--summary-only` JSON에는 정해진 분류와 개수만 들어간다. 에러 메시지나 빌드 로그에는 경로가 남을 수 있다.
 - 집계는 선언된 전체 참조를 따라간다. 플랫폼 필터와 배포 전용 단계도 집계한다. `features`의 `targets`는 해당 항목이 있는 타깃 수이고 `occurrences`는 발생 건수다. 각 항목은 서로 겹칠 수 있다.

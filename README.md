@@ -32,7 +32,11 @@ xbb review --report "$run/build.json"
 
 셸 단계는 내용을 검토하고 신뢰할 수 있을 때만 `build`에 `--allow-scripts`를 추가해 실행한다. 이 권한으로 실행하는 스크립트는 빌드 폴더 밖의 파일에도 접근할 수 있다.
 
-`project.pbxproj` 워크스페이스에서 Swift와 Clang, 정적 라이브러리와 동적 프레임워크, 리소스 번들, XCFramework, 호스트 매크로, iOS 확장과 Watch 앱을 함께 처리한다. [구체적인 지원 조건과 검증 방법](Benchmarks/Tuist.md), [전체 워크스페이스 튜닝](TUNING.md#전체-워크스페이스에서-병렬-작업-수-고르기)을 참고한다.
+`project.pbxproj`의 조건부 설정은 `xbb build "${app[@]}" BUILD_FLAVOR=ON`처럼 전달한다. `inspect --preflight`에도 같은 값을 주면 제외한 제품이 빌드 계획에서 빠졌는지 확인할 수 있다. [설정에 따른 빌드와 튜닝](TUNING.md#빌드-설정을-지정할-때)에 예가 있다.
+
+`project.pbxproj` 워크스페이스에서 Swift와 Clang, 정적 라이브러리, 정적·동적 프레임워크, 리소스 번들, XCFramework, 호스트 매크로, iOS 확장과 Watch 앱을 함께 처리한다. [구체적인 지원 조건과 검증 방법](Benchmarks/Tuist.md), [전체 워크스페이스 튜닝](TUNING.md#전체-워크스페이스에서-병렬-작업-수-고르기)을 참고한다.
+
+[이슈 #1 재현 예제](Benchmarks/Issue-1.md)에서는 정적 프레임워크 60개, 호스트 매크로 두 개와 서명된 외부 SDK를 함께 빌드했다. 322개 타깃 중 11개는 iOS 시뮬레이터와 macOS 양쪽에서 사용해 타깃과 SDK 조합이 총 333개다.
 
 [138개 프로젝트와 322개 타깃을 생성한 예제](Benchmarks/Scale.md)에서는 클린 빌드가 27.83초에서 8.27초로, 앱 파일 변경은 7.43초에서 1.97초로 줄었다. 작은 소스 파일로 의존성과 패키징 비용을 측정한 결과다.
 
@@ -40,9 +44,9 @@ xbb review --report "$run/build.json"
 
 iOS 시뮬레이터용 `PodcastsIntents` 확장은 `xbb build`로 직접 빌드한다. 메인 앱의 `xbb rebuild`는 고정된 커밋과 준비된 Xcode 결과를 사용해 메인 타깃 전용 Swift 소스의 변경을 컴파일한다. [준비 절차와 측정 범위](Benchmarks/PublicApps.md)를 먼저 확인한다.
 
-## Swift 정적 라이브러리를 수정할 때
+## 정적 라이브러리와 프레임워크를 수정할 때
 
-같은 빌드 폴더를 사용하면 `xbb build`가 의존 라이브러리의 Swift 모듈과 정적 아카이브를 따로 비교한다. 모듈과 앱의 컴파일 입력이 그대로이고 링크 입력만 바뀌면 `[relink]`가 표시된다. 앱의 오브젝트를 재사용하고 실행 파일을 다시 링크한 뒤 앱을 조립하고 서명한다. 별도 설정은 필요 없다.
+같은 빌드 폴더를 사용하면 `xbb build`가 Swift 모듈, Clang 헤더와 모듈 맵, 정적 아카이브를 따로 비교한다. 컴파일 입력이 그대로이고 링크 입력만 바뀌면 `[relink]`가 표시된다. 앱의 오브젝트를 재사용하고 실행 파일을 다시 링크한 뒤 앱을 조립하고 서명한다. 별도 설정은 필요 없다.
 
 Swift 모듈을 사용하는 앱과 확장, 동적 프레임워크에서 동작한다. Clang이 브리징 헤더의 의존성을 확인할 수 있으면 C나 Objective-C 구현만 바뀔 때도 기존 Swift 오브젝트를 재사용한다. 직간접 의존 모듈이나 헤더가 바뀌거나 오브젝트가 손상되면 호출부를 다시 컴파일한다. 추적할 수 없는 외부 입력이 있으면 기존 빌드 경로를 사용한다. [WeatherDesk 실험](Benchmarks/Relink.md)과 [혼합 언어 및 XCFramework 통합 검사](Benchmarks/Scale.md#매크로와-바이너리를-함께-검증하기)에서 재현 방법을 확인할 수 있다.
 
