@@ -372,7 +372,7 @@ def fixture(root, lint=None):
     return workspace
 
 
-def inspect(xbb, workspace, lint):
+def inspect(xbb, workspace, lint, features=None):
     command = [xbb, "inspect", "--workspace", workspace, "--configuration", CONFIG, "--target", APP, "--summary-only"]
     data = subprocess.check_output(command)
     summary = json.loads(data)["summary"]
@@ -387,6 +387,8 @@ def inspect(xbb, workspace, lint):
                 "fileSettings.source": (3, 13)}
     if lint:
         expected.update(script=(118, 137), swiftLintPhase=(112, 112))
+    if features:
+        expected.update(features)
     for key, (targets, occurrences) in expected.items():
         if summary["features"].get(key) != dict(targets=targets, occurrences=occurrences):
             raise RuntimeError(f"Unexpected {key} in {summary}")
@@ -439,11 +441,11 @@ def check_blockers(xbb, workspace):
         raise RuntimeError("Missing transitive impact or incorrect preflight comparison")
 
 
-def verify(app, edited):
+def verify(app, edited, extra_frameworks=()):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     expected = set()
-    for name in FRAMEWORKS:
-        expected.add(app / "Frameworks" / product(name))
+    for name in [*FRAMEWORKS, *extra_frameworks]:
+        expected.add(app / "Frameworks" / (name + ".framework"))
     for name in EXTENSIONS:
         expected.add(app / "PlugIns" / product(name))
     expected.add(app / "Watch" / product(WATCH))
