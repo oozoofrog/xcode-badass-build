@@ -127,6 +127,19 @@ struct WorkspaceGraph {
         let key = nodes[index]
         let graph = projects[key.project]
         let target = try graph.object(key.id)
+        var sdk = target.isHostTool ? "macosx" : sdk
+        if !planning, target.isApplication || target.isAppExtension {
+            // A workspace-wide inventory includes companions for other platforms.
+            // Build planning still validates the platform chosen by the parent.
+            let declared = [target, graph.project].lazy.compactMap { owner in
+                try? graph.config(for: owner, named: configuration).dictionary("buildSettings")["SDKROOT"] as? String
+            }.first
+            if target.isWatchContainer || target.isWatchExtension || ["watchos", "watchsimulator"].contains(declared) {
+                sdk = "watchsimulator"
+            } else if ["iphoneos", "iphonesimulator"].contains(declared) {
+                sdk = "iphonesimulator"
+            }
+        }
         var row = Row(id: index, project: graph.file.path, target: target.name, productType: target.productType)
         func record(_ kind: String, _ objectID: String, _ reference: String, _ matches: [Int]) {
             let destination = matches.count == 1 ? matches[0] : nil
@@ -230,7 +243,7 @@ struct WorkspaceGraph {
         do {
             let settings = try graph.buildSettings(
                 graph.config(for: graph.project, named: configuration), graph.config(for: target, named: configuration),
-                target: target, configuration: configuration, sdk: target.isHostTool ? "macosx" : sdk, sdkRoot: nil,
+                target: target, configuration: configuration, sdk: sdk, sdkRoot: nil,
                 sdkVersion: nil)
             let flags = try PluginFlags(words(settings["OTHER_SWIFT_FLAGS"] ?? ""))
             for ref in flags.references {

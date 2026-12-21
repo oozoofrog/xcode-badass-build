@@ -86,6 +86,18 @@ final class WorkspaceGraphTests: XCTestCase {
         XCTAssertEqual(client.edges.prefix(2).compactMap(\.destination), [feature.id, feature.id])
     }
 
+    func testInventoryUsesDeclaredSDKForWatchCompanion() throws {
+        let watch = project("Companion", "Companion.app", type: "application")
+            .replacingOccurrences(of: "name = Debug;", with: "name = Debug; buildSettings = { SDKROOT = watchos; };")
+        let graph = try workspace(["Watch": watch])
+        let report = try inspect(graph, target: nil)
+        XCTAssertNil(report.summary.features["settingsError"])
+        XCTAssertThrowsError(
+            try graph.projects[0].buildTargets(
+                named: "Companion", configuration: "Debug", sdk: "iphonesimulator", sdkRoot: nil, sdkVersion: nil
+            ))
+    }
+
     func testAmbiguousOrMissingReferencesNeverSelectAnArbitraryOwner() throws {
         let app = project(
             "Client", "Client.app", type: "application", phases: "link",
