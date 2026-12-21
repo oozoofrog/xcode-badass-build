@@ -136,7 +136,7 @@ struct Compiler {
         return try result + headerFlags()
     }
 
-    func compile(generated: [URL]) throws -> Artifact {
+    func compile(generated: [URL]) async throws -> Artifact {
         let sources = target.sources.filter { $0.pathExtension != "intentdefinition" } + generated
         if settings["XBB_WATCH_CONTAINER"] == "YES" {
             guard tools.sdk == .watchsimulator, sources.isEmpty, !target.embeddedProducts.isEmpty else {
@@ -192,6 +192,11 @@ struct Compiler {
             linker.selfContained && bridgeKey != nil && search.isEmpty
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
+        let trackModule =
+            try !whole && cacheable && optimization == "-Onone" && options.mode == .auto
+            && target.reportKind == "app" && swift.count > 64 && other.isEmpty && libraries.isEmpty
+            && allFrameworks.isEmpty && binaries.isEmpty && plugins.isEmpty && target.headers.isEmpty
+            && Self.onlySwiftDefines(otherSwiftFlags())
         let batchCount: Int? =
             switch schedule {
             case _ where whole: nil
@@ -320,7 +325,7 @@ struct Compiler {
             target.sdkLinkDigest(), interface, linkKey == nil ? fingerprint(clangObjects) : "",
             digest(separateLink ? imports : libraries.map(\.signature)),
             linkKey == nil ? digest(link) : "",
-            String(whole), String(target.isApp),
+            String(whole), String(target.isApp), String(trackModule),
         ])
         let key = try digest([plan] + inputs.prefix(linkKey == nil ? inputs.count : swift.count))
         let paths = [dir]
@@ -375,7 +380,10 @@ struct Compiler {
             try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
         } else if let module {
             print("[swift \(whole ? "whole" : "incremental")] \(target.name) (\(swift.count) files)")
-            var args = try compilationFlags() + ["-emit-module", "-emit-module-path", module.path]
+            let flags = try compilationFlags()
+            let partials = dir.appending(path: "partials")
+            let driverModule = trackModule ? partials.appending(path: module.lastPathComponent) : module
+            var args = flags + ["-emit-module", "-emit-module-path", driverModule.path]
             if let header = try swiftHeader(in: dir) {
                 args += ["-emit-objc-header", "-emit-objc-header-path", header.path]
             }
@@ -416,12 +424,23 @@ struct Compiler {
             if settings["XBB_INTENTS"] == "YES" {
                 args += try metadataFlags(dir: dir, sources: swift, outputs: &outputs, whole: whole)
             }
+            let job = trackModule ? AppModuleJob(module: module, sources: swift, directory: partials) : nil
+            if let job {
+                try job.prepare(outputs: &outputs)
+                args.append("-no-emit-module-separately")
+            }
             let map = dir.appendingPathComponent("outputs.json")
             try JSONEncoder().encode(outputs).write(to: map, options: .atomic)
             args += ["-output-file-map", map.path, "-o", binary.path]
-            args += try driverInputs(swift, list: dir.appendingPathComponent("sources.rsp"))
+            let sourceArgs = try driverInputs(swift, list: dir.appendingPathComponent("sources.rsp"))
+            args += sourceArgs
             args += objects + link
-            if whole && cacheable && target.isApp && swift.count <= 128 && !args.contains(where: { $0.hasPrefix("@/") })
+            if let job {
+                try await job.run(
+                    driver: tools.bin.appending(path: "swiftc").path, runner: runner, compile: args,
+                    emit: flags + sourceArgs, reuse: reuseGraph)
+            } else if whole && cacheable && target.isApp && swift.count <= 128
+                && !args.contains(where: { $0.hasPrefix("@/") })
             {
                 try runWholeApp(args, sources: swift, binary: binary, module: module)
             } else {

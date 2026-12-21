@@ -62,14 +62,14 @@ extension Compiler {
         }
     }
 
-    func buildHost(output: URL, state: URL) throws {
+    func buildHost(output: URL, state: URL) async throws {
         guard tools.sdk == .macosx, target.resources.isEmpty, !target.sources.isEmpty else {
             throw BuildError("Expected a macOS host executable without bundle resources")
         }
         try runScripts()
         var tool = self
         tool.pluginSupport = try preparePluginSupport()
-        let result = try tool.compile(generated: [])
+        let result = try await tool.compile(generated: [])
         let receipt = work.appending(path: "product.json")
         if !hasPostScripts, Record.read(receipt)?.matches(result.signature, [output]) == true { return }
         let stage = work.appending(path: "host-stage")

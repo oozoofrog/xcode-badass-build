@@ -83,9 +83,9 @@ struct ScriptPhase: Sendable {
 extension Compiler {
     var hasPostScripts: Bool { target.scripts.contains(where: \.post) }
 
-    func buildArchive() throws -> Artifact {
+    func buildArchive() async throws -> Artifact {
         try runScripts()
-        let artifact = try compile(generated: [])
+        let artifact = try await compile(generated: [])
         if hasPostScripts {
             let dir = work.appending(path: "archive-stage")
             try resetDirectory(dir)

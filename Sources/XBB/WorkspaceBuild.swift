@@ -102,10 +102,10 @@ extension WorkspaceGraph {
                             }
                         }
                         try mkdir(task.work)
-                        if !task.target.isApp { return try Completed(id: job.id, archive: task.buildArchive()) }
+                        if !task.target.isApp { return try await Completed(id: job.id, archive: task.buildArchive()) }
                         try mkdir(job.output.deletingLastPathComponent())
                         if task.target.isHostTool {
-                            try task.buildHost(output: job.output, state: state)
+                            try await task.buildHost(output: job.output, state: state)
                             return Completed(id: job.id)
                         }
                         // Frameworks kept inside .xbb-state are link inputs. The embed

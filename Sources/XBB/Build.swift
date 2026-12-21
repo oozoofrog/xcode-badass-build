@@ -121,7 +121,7 @@ private struct BuildGraph {
                             throw BuildError("Static library resources require a bundle target")
                         }
                         let task = try compiler(target)
-                        group.addTask { (target.name, try task.buildArchive()) }
+                        group.addTask { (target.name, try await task.buildArchive()) }
                         running += 1
                     }
                     guard let (name, output) = try await group.next() else {
@@ -166,7 +166,7 @@ extension Compiler {
         let code: Artifact
         let hasMetal = target.resources.contains(where: Metal.isSource)
         if !hasMetal, let record = Record.read(stamp), record.matches(key, [resources]) {
-            code = try self.compile(generated: record.generated)
+            code = try await self.compile(generated: record.generated)
             prepared = record
         } else {
             print("[resources] \(target.resources.count + models.count) inputs")
