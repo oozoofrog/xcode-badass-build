@@ -152,7 +152,7 @@ extension Compiler {
             sdk: tools.sdk.rawValue, minimumOS: settings[tools.sdk.platform.deployment] ?? tools.version,
             product: product, settings: settings,
             resources: target.resources, app: url, work: work.appendingPathComponent("resources/generated"),
-            run: runner.run)
+            run: runner.run, copies: target.copies)
     }
 
     // Each model owns a separate directory. Only the serial merge into
@@ -190,7 +190,10 @@ extension Compiler {
         let stamp = work.appendingPathComponent("resources.json")
         let models = target.intentDefinitions
         let modelKey = try fingerprint(models)
-        let key = try digest([tools.identity, digest(settings), minimum, fingerprint(target.resources), modelKey])
+        let key = try digest([
+            tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs),
+            digest(target.copies.map(\.directory)), modelKey,
+        ])
         let prepared: Record
         let code: Artifact
         let hasMetal = target.resources.contains(where: Metal.isSource)
@@ -198,7 +201,7 @@ extension Compiler {
             code = try await self.compile(generated: record.generated)
             prepared = record
         } else {
-            print("[resources] \(target.resources.count + models.count) inputs")
+            print("[resources] \(target.resourceInputs.count + models.count) inputs")
             try resetDirectory(resources)
             var builder = bundle(at: template)
             builder.intents = try await prepareIntents(models)

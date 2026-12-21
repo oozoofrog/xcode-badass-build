@@ -5,11 +5,36 @@ struct EmbeddedFramework: Hashable, Sendable {
     let removeHeaders: Bool
 }
 
+/// A Copy Files phase can put a second, unprocessed copy of a resource in
+/// another folder. Its destination is relative to the bundle's resources.
+struct ResourceCopy: Hashable, Sendable {
+    let source: URL
+    let directory: String
+
+    init(_ source: URL, phase: PBXObject, target: PBXObject, settings: [String: String]) throws {
+        let path = try BuildSettings.substitute(phase.string("dstPath") ?? "", values: settings)
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard target.isBundle, try phase.string("dstSubfolderSpec") == "7",
+            try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
+            try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0",
+            ["txt", "json", "dat", "data", "bin"].contains(source.pathExtension.lowercased()),
+            !path.contains("$"), !path.contains("\0"),
+            !["_codesignature", "frameworks", "plugins", "watch", "headers", "modules"].contains(
+                parts.first?.lowercased() ?? ""),
+            path.isEmpty || parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+        else { throw ProjectError.unsupported("Copy Files membership or destination in \(target.name)") }
+        self.source = source
+        directory = path
+    }
+}
+
 struct BuildTarget: Sendable {
     let name: String
     let settings: [String: String]
     let sources: [URL]
     let resources: [URL]
+    var copies: [ResourceCopy] = []
+    var resourceInputs: [URL] { resources + copies.map(\.source) }
     let frameworks: [String]
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
@@ -300,6 +325,7 @@ struct Project {
                     settings: settings,
                     sources: unique(inputs.sources, by: \.path),
                     resources: unique(inputs.resources, by: \.path),
+                    copies: inputs.copies,
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
                     linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
@@ -526,6 +552,20 @@ struct Project {
                     try object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
                 }
                 if files.isEmpty { continue }
+                if try phase.string("dstSubfolderSpec") == "7" {
+                    for id in files {
+                        let file = try object(id)
+                        guard resolved[id] == nil, !file.hasContent("settings"),
+                            let ref = try file.string("fileRef")
+                        else { throw ProjectError.unsupported("Copy Files input in \(target.name)") }
+                        let url = try fileURL(object(ref, kind: "PBXFileReference"), settings: settings)
+                        if !filter.excludes(url.path) {
+                            result.copies.append(
+                                try ResourceCopy(url, phase: phase, target: target, settings: settings))
+                        }
+                    }
+                    continue
+                }
                 var installOnly = Set<String>()
                 let paths: [URL] = try files.compactMap { id in
                     if let product = resolved[id] { return product }
@@ -719,10 +759,11 @@ struct Project {
             let group = try object(id, kind: "PBXFileSystemSynchronizedRootGroup")
             let inferred = try synchronizedInputs(
                 group, owned: owned.contains(id), target: target, phaseKinds: phaseKinds, settings: settings,
-                filter: filter
+                filter: filter, acceptsIntents: acceptsIntents
             )
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
+            result.copies.append(contentsOf: inferred.copies)
             result.headers.append(contentsOf: inferred.headers)
             result.clangFlags.merge(inferred.clangFlags) { _, new in new }
         }
@@ -776,12 +817,13 @@ struct Project {
         target: PBXObject,
         phaseKinds: [String: String],
         settings: [String: String],
-        filter: SourceFileFilter
+        filter: SourceFileFilter, acceptsIntents: Bool
     ) throws -> BuildInputs {
         var exceptions: Set<String> = []
         var headerAttributes = [String: String]()
         var perFileFlags = [String: [String]]()
         var platforms = [String: [String]]()
+        var memberships = [(PBXObject, Set<String>)]()
         for id in try group.ids("exceptions") {
             let exception = try object(id)
             switch exception.isa {
@@ -790,6 +832,7 @@ struct Project {
                 let supported = Set([
                     "isa", "target", "membershipExceptions", "publicHeaders", "privateHeaders",
                     "additionalCompilerFlagsByRelativePath", "platformFiltersByRelativePath",
+                    "attributesByRelativePath",
                 ])
                 if let field = exception.fields.keys.sorted().first(where: {
                     !supported.contains($0) && exception.hasContent($0)
@@ -797,6 +840,10 @@ struct Project {
                     throw ProjectError.unsupported("Synchronized file exception \(field) in \(target.name)")
                 }
                 exceptions.formUnion(try exception.ids("membershipExceptions"))
+                for (path, attributes) in try exception.dictionary("attributesByRelativePath") {
+                    guard acceptsIntents, path.hasSuffix(".intentdefinition"), attributes as? [String] == ["codegen"]
+                    else { throw ProjectError.unsupported("attributesByRelativePath for \(path)") }
+                }
                 for (key, visibility) in [("publicHeaders", "Public"), ("privateHeaders", "Private")] {
                     for path in try exception.ids(key) {
                         guard headerAttributes.updateValue(visibility, forKey: path) == nil else {
@@ -818,16 +865,21 @@ struct Project {
                     platforms[path] = filters
                 }
             case "PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet":
-                if phaseKinds[try exception.requiredString("buildPhase")] != nil {
-                    throw ProjectError.unsupported("Synchronized build phase membership exceptions in \(target.name)")
+                let phase = try exception.requiredString("buildPhase")
+                guard phaseKinds[phase] != nil else { continue }
+                if let field = exception.fields.keys.sorted().first(where: {
+                    !["isa", "buildPhase", "membershipExceptions"].contains($0) && exception.hasContent($0)
+                }) {
+                    throw ProjectError.unsupported("Synchronized build phase membership \(field) in \(target.name)")
                 }
+                memberships.append((try object(phase), Set(try exception.ids("membershipExceptions"))))
             default:
                 throw ProjectError.unsupported("Synchronized group exception \(exception.isa)")
             }
         }
         // Membership exceptions invert the group default. Other targets can opt
         // into individual files without scanning the rest of the owning app.
-        guard owned || !exceptions.isEmpty else { return BuildInputs() }
+        guard owned || !exceptions.isEmpty || !memberships.isEmpty else { return BuildInputs() }
         let folder = try fileURL(group, settings: settings)
         let excluded = owned ? exceptions : []
         let explicitFolders = Set(try group.ids("explicitFolders"))
@@ -842,7 +894,7 @@ struct Project {
         }
         let fileManager = FileManager.default
         var result = BuildInputs()
-        func scan(_ directory: URL, selected: Set<String>? = nil) throws {
+        func scan(_ directory: URL, selected: Set<String>? = nil, phase: PBXObject? = nil) throws {
             let contents: [URL]
             if let selected {
                 let resolved = directory.resolvingSymlinksInPath()
@@ -883,7 +935,8 @@ struct Project {
                 {
                     continue
                 }
-                guard !excluded.contains(path), url.path != infoPlistPath, url.path != entitlementsPath else {
+                guard phase != nil || !excluded.contains(path), url.path != infoPlistPath, url.path != entitlementsPath
+                else {
                     continue
                 }
                 let fileExtension = url.pathExtension.lowercased()
@@ -901,6 +954,26 @@ struct Project {
                     || Self.resourcePackages.contains(fileExtension)
                     || Self.unsupportedSynchronizedExtensions.contains(fileExtension)
                 if isInput, filter.excludes(url.path) { continue }
+                if let phase {
+                    let source = Self.sourceExtensions.contains(url.pathExtension) || Metal.isSource(url)
+                    switch phase.isa {
+                    case "PBXCopyFilesBuildPhase" where values.isDirectory != true:
+                        result.copies.append(try ResourceCopy(url, phase: phase, target: target, settings: settings))
+                        continue
+                    case "PBXSourcesBuildPhase"
+                    where source || ["docc", "xcassets"].contains(fileExtension)
+                        || (acceptsIntents && fileExtension == "intentdefinition"):
+                        break
+                    case "PBXResourcesBuildPhase"
+                    where isInput && !source
+                        && !Self.nonBuildExtensions.contains(fileExtension)
+                        && !Self.unsupportedSynchronizedExtensions.contains(fileExtension):
+                        break
+                    default:
+                        throw ProjectError.unsupported(
+                            "Synchronized build phase membership for \(path) in \(target.name)")
+                    }
+                }
                 if folderReference {
                     guard values.isDirectory == true else {
                         throw ProjectError.invalid("Synchronized folder reference \(path) is not a directory")
@@ -908,10 +981,7 @@ struct Project {
                     result.resources.append(url)
                 } else if let visibility = headerAttributes[path] {
                     result.headers.append(try Header(url, attributes: [visibility]))
-                } else if fileExtension == "intentdefinition",
-                    target.isApplication || target.isAppExtension || target.isFramework,
-                    settings["PLATFORM_NAME"] == "iphonesimulator"
-                {
+                } else if fileExtension == "intentdefinition", acceptsIntents {
                     result.sources.append(url)
                 } else if Self.sourceExtensions.contains(url.pathExtension) || Metal.isSource(url) {
                     if let type, !type.hasPrefix("sourcecode.") {
@@ -943,6 +1013,10 @@ struct Project {
             }
         }
         try scan(folder, selected: owned ? nil : exceptions)
+        // Phase-specific entries add files independently of the target's default membership.
+        for (phase, paths) in memberships {
+            try scan(folder, selected: paths, phase: phase)
+        }
         return result
     }
 
@@ -1064,6 +1138,7 @@ struct SourceFileFilter {
 private struct BuildInputs {
     var sources: [URL] = []
     var resources: [URL] = []
+    var copies: [ResourceCopy] = []
     var frameworks: [String] = []
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []

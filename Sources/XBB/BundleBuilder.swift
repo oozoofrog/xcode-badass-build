@@ -17,6 +17,7 @@ struct BundleBuilder {
     let work: URL
     let run: (String, [String]) throws -> Void
     var intents: [IntentOutput] = []
+    var copies: [ResourceCopy] = []
 
     private struct Platform {
         let supportedPlatform: String
@@ -100,6 +101,13 @@ struct BundleBuilder {
             for item in try files.contentsOfDirectory(at: intent.compiled, includingPropertiesForKeys: nil) {
                 try copyResource(item, to: output.appendingPathComponent(item.lastPathComponent))
             }
+        }
+        for copy in copies {
+            guard try copy.source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw BuildError("Expected a regular resource copy input \(copy.source.path)")
+            }
+            let folder = resourceRoot.appending(path: copy.directory)
+            try copyResource(copy.source, to: folder.appending(path: copy.source.lastPathComponent))
         }
         if !shaders.isEmpty {
             let destination = resourceRoot.appendingPathComponent("default.metallib")
@@ -587,7 +595,7 @@ struct BundleBuilder {
     }
 }
 
-private enum BundleBuildError: LocalizedError {
+private enum BundleBuildError: LocalizedError, CustomStringConvertible {
     case duplicateOutput(String)
     case invalidDeviceFamily(String, String)
     case invalidExecutableName(String)
@@ -595,7 +603,9 @@ private enum BundleBuildError: LocalizedError {
     case missingBundleIdentifier
     case unsupportedSDK(String)
 
-    var errorDescription: String? {
+    var errorDescription: String? { description }
+
+    var description: String {
         switch self {
         case .duplicateOutput(let path): "Multiple bundle inputs produce \(path)."
         case .invalidDeviceFamily(let value, let sdk): "TARGETED_DEVICE_FAMILY '\(value)' is invalid for \(sdk)."

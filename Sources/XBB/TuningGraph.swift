@@ -121,7 +121,7 @@ struct TuningGraph {
             items.append(
                 TargetSummary(
                     id: index, sdk: sdk.rawValue, kind: kind, dependencies: deps, swiftFiles: files.count,
-                    swiftBytes: bytes, resources: target.resources.count))
+                    swiftBytes: bytes, resources: target.resourceInputs.count))
             // Source contents are deliberately excluded so normal code edits keep the profile.
             keys += try [
                 platforms[sdk]!.identity, target.name, kind, String(bytes <= 128 * 1024),
@@ -129,7 +129,10 @@ struct TuningGraph {
                 target.sdkLinkDigest(),
                 digest(target.sources.map { target.stablePath($0.path) }),
                 digest(
-                    target.resources.map { products.contains($0) ? $0.lastPathComponent : target.stablePath($0.path) }),
+                    target.resourceInputs.map {
+                        products.contains($0) ? $0.lastPathComponent : target.stablePath($0.path)
+                    }),
+                digest(target.copies.map(\.directory)),
                 digest(deps),
             ]
             if workspace {
@@ -197,7 +200,9 @@ struct TuningGraph {
     }
 
     private func sourceInputs(_ target: BuildTarget) -> [URL] {
-        (target.sources + target.resources).filter { !products.contains($0) && target.stablePath($0.path) == $0.path }
+        (target.sources + target.resourceInputs).filter {
+            !products.contains($0) && target.stablePath($0.path) == $0.path
+        }
     }
 
     func inputDigest() throws -> String {

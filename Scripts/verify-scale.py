@@ -544,7 +544,7 @@ def check_invalidation(root, command, app):
         if plistlib.loads(packaged.read_bytes())["INEnums"][0]["INEnumDisplayName"] != "Kit170Choice0":
             raise RuntimeError("Stale restored intent definition")
         definition.write_bytes(intent("Kit170Choice1"))
-        if "duplicateOutput" not in build("intent-collision", fails=True, intent_calls=2):
+        if "Multiple bundle inputs" not in build("intent-collision", fails=True, intent_calls=2):
             raise RuntimeError("Missing diagnostic for duplicate Swift intent output")
     finally:
         definition.write_bytes(original)

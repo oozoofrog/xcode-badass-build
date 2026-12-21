@@ -52,30 +52,78 @@ final class SourceFilterTests: XCTestCase {
         }
     }
 
-    private func load(copyFiles: String = "", exception: String = "") throws -> BuildTarget {
+    func testSynchronizedPhaseMembershipAddsToDefaultAndFiltersByPlatform() throws {
+        let target = try load(
+            exception: "membership, sourcesAgain, resourcesAgain, attributes", destination: "Extra/Data")
+        XCTAssertEqual(target.sources.map(\.lastPathComponent), ["Main.swift", "Keep.swift", "Route.intentdefinition"])
+        XCTAssertEqual(target.resources.map(\.lastPathComponent), ["Images.xcassets", "Keep.txt"])
+        XCTAssertEqual(target.copies.map(\.source.lastPathComponent), ["Keep.txt"])
+        XCTAssertEqual(target.copies.map(\.directory), ["Extra/Data"])
+        let shared = try load(exception: "membership, attributes", destination: "Shared", owned: false)
+        XCTAssertEqual(shared.sources.map(\.lastPathComponent), ["Main.swift"])
+        XCTAssertEqual(shared.resources.map(\.lastPathComponent), ["Images.xcassets"])
+        XCTAssertEqual(shared.copies.map(\.source.lastPathComponent), ["Keep.txt"])
+    }
+
+    func testExplicitCopyIsSeparateFromInferredResources() throws {
+        let target = try load(copyFiles: "copyBuild", destination: "Extra")
+        XCTAssertEqual(target.copies.map(\.source.lastPathComponent), ["Sample.json"])
+        XCTAssertEqual(target.resourceInputs.map(\.lastPathComponent), ["Images.xcassets", "Keep.txt", "Sample.json"])
+    }
+
+    func testRejectsUnsafeAndUnknownSynchronizedPhaseInputs() {
+        for path in ["../outside", "A/../B", "/absolute", "a//b", "Frameworks", "_CodeSignature/Sub", "$(UNKNOWN)"] {
+            XCTAssertThrowsError(try load(exception: "membership", destination: path), path)
+        }
+        for exception in ["escape", "invalidAttribute", "wrongPhase"] {
+            XCTAssertThrowsError(try load(exception: exception, destination: "Extra"), exception)
+        }
+    }
+
+    private func load(
+        copyFiles: String = "", exception: String = "", destination: String? = nil, owned: Bool = true
+    ) throws -> BuildTarget {
         let root = FileManager.default.temporaryDirectory.appending(
             path: "Sample \(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let project = root.appending(path: "Example.xcodeproj", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-        for path in ["Private/Keep.swift", "Private/Hide.swift", "Keep.txt", "Hide.txt", "Guide.docc/Intro.md"] {
+        var files = ["Private/Keep.swift", "Private/Hide.swift", "Keep.txt", "Hide.txt", "Guide.docc/Intro.md"]
+        if exception.contains("attributes") { files += ["Route.intentdefinition", "Mac.txt"] }
+        for path in files {
             let file = root.appending(path: "Sync/\(path)")
             try FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: file)
         }
+        let copySettings =
+            destination.map { "dstSubfolderSpec = 7; dstPath = \"\($0)\";" }
+            ?? "buildActionMask = 8; runOnlyForDeploymentPostprocessing = 1;"
         let pbx = """
             {
                 rootObject = project;
                 objects = {
                     project = { isa = PBXProject; mainGroup = root; targets = (app); buildConfigurationList = projectList; };
-                    root = { isa = PBXGroup; children = (main, drop, image, doc, txt, sync, sdk); };
+                    root = { isa = PBXGroup; children = (main, drop, image, doc, txt, sync, sdk, json); };
                     app = { isa = PBXNativeTarget; name = Example; productType = "com.apple.product-type.application";
                         buildConfigurationList = targetList; buildPhases = (embed, sources, resources, links);
-                        fileSystemSynchronizedGroups = (sync); };
+                        fileSystemSynchronizedGroups = (\(owned ? "sync" : "")); };
                     sync = { isa = PBXFileSystemSynchronizedRootGroup; path = Sync; exceptions = (\(exception)); };
                     membership = { isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
-                        buildPhase = embed; membershipExceptions = (Keep.txt); };
+                        buildPhase = embed; membershipExceptions = (Keep.txt, Hide.txt\(exception.contains("attributes") ? ", Mac.txt" : "")); };
+                    sourcesAgain = { isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
+                        buildPhase = sources; membershipExceptions = ("Private/Keep.swift", Route.intentdefinition); };
+                    resourcesAgain = { isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
+                        buildPhase = resources; membershipExceptions = (Keep.txt); };
+                    attributes = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app;
+                        attributesByRelativePath = { Route.intentdefinition = (codegen); };
+                        platformFiltersByRelativePath = { Mac.txt = (macos); }; };
+                    escape = { isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
+                        buildPhase = embed; membershipExceptions = ("../Keep.txt"); };
+                    invalidAttribute = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = app;
+                        attributesByRelativePath = { Keep.txt = (codegen); }; };
+                    wrongPhase = { isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
+                        buildPhase = sources; membershipExceptions = (Keep.txt); };
                     projectList = { isa = XCConfigurationList; buildConfigurations = (projectDebug); };
                     projectDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
                         EXCLUDED_SOURCE_FILE_NAMES = ("Private/*.swift", "*.framework", "Hide.txt");
@@ -85,7 +133,9 @@ final class SourceFilterTests: XCTestCase {
                         "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]" = ("$(inherited)", "Drop File.swift", "$(SRCROOT)/Other.txt");
                         INCLUDED_SOURCE_FILE_NAMES = "Keep.swift";
                     }; };
-                    embed = { isa = PBXCopyFilesBuildPhase; files = (\(copyFiles)); buildActionMask = 8; runOnlyForDeploymentPostprocessing = 1; };
+                    embed = { isa = PBXCopyFilesBuildPhase; files = (\(copyFiles)); \(copySettings) };
+                    json = { isa = PBXFileReference; path = Sample.json; };
+                    copyBuild = { isa = PBXBuildFile; fileRef = json; };
                     sources = { isa = PBXSourcesBuildPhase; files = (mainBuild, dropBuild, assetBuild, docBuild); };
                     resources = { isa = PBXResourcesBuildPhase; files = (txtBuild); };
                     links = { isa = PBXFrameworksBuildPhase; files = (sdkBuild); };

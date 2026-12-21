@@ -21,7 +21,7 @@ struct BuildReport: Codable {
             self.kind = target.reportKind
             self.dependencies = dependencies.sorted()
             swiftFiles = target.sources.filter { $0.pathExtension == "swift" }.count
-            resources = target.resources.count
+            resources = target.resourceInputs.count
             scripts = target.scripts.count
         }
     }
