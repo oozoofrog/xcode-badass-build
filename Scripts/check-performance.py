@@ -79,10 +79,18 @@ def scale(file):
                         "overlapping or invalid measurements")
                 end = start + duration
                 require(sample["scripts"] == (137 if step == "clean" else 0), "different script coverage")
+                # The same edit must reach both build engines. The no-op steps
+                # may sign products but must not compile or link another target.
+                swift, clang = (225, 59) if step == "clean" else (0, 0) if "noop" in step else (1, 0)
+                require((sample["swift"], sample["clang"]) == (swift, clang),
+                        f"unexpected {engine} compilation count in round {i}, {step}")
                 if engine == "xbb":
-                    expected = (225, 59, 0) if step == "clean" else (0, 0, 284) if "noop" in step else (1, 0, 283)
-                    require((sample["swift"], sample["clang"], sample["code_hits"]) == expected
-                            and sample["relink"] == 0, f"unexpected XBB work in round {i}, {step}")
+                    require(sample["code_hits"] == 284 - swift - clang and sample["relink"] == 0,
+                            f"unexpected XBB reuse or relink in round {i}, {step}")
+                else:
+                    # Xcode uses Libtool for the three static libraries.
+                    require(sample["link"] == (281 if step == "clean" else swift),
+                            f"unexpected Xcode link count in round {i}, {step}")
     for step in steps:
         medians = [statistics.median(row["samples"][engine][step]["seconds"] for row in rounds[1:])
                    for engine in ENGINES]
