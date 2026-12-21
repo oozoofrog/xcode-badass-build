@@ -31,7 +31,9 @@ enum SDK: String, Codable {
         #else
             let arch = "x86_64"
         #endif
-        return "\(arch)-apple-\(platform.os)\(minimumOS)" + (self == .macosx ? "" : "-simulator")
+        // Swift's unversioned module filename uses "macos", while the SDK spells it "macosx".
+        let os = self == .macosx && minimumOS.isEmpty ? "macos" : platform.os
+        return "\(arch)-apple-\(os)\(minimumOS)" + (self == .macosx ? "" : "-simulator")
     }
 }
 

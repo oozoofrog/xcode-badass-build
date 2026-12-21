@@ -304,6 +304,10 @@ extension Compiler {
                 try prepareIntents(in: staged, built: built, children: target.embeddedProducts)
             }
             try runScripts(product: staged)
+            if target.isFramework, tools.sdk == .macosx, !target.isStaticFramework {
+                try files.linkItem(
+                    at: staged.appending(path: product), to: staged.appending(path: Self.hostLibraryName(product)))
+            }
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(staged, as: output, owner: owner)

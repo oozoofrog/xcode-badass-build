@@ -190,9 +190,6 @@ extension WorkspaceGraph {
             guard target.isBundle || target.isHostTool || (id != root && target.isStaticLibrary) else {
                 throw ProjectError.unsupported("Workspace product \(target.productType) in \(target.name)")
             }
-            if sdk == .macosx, target.isFramework {
-                throw ProjectError.unsupported("Macro host dependency \(target.name) must be a static library")
-            }
             var runner = Runner(
                 directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
             context?.stage = .sdk
@@ -223,6 +220,7 @@ extension WorkspaceGraph {
             var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
             var plugins = [String: URL]()
+            var pluginLibraries = Set<URL>()
             func register(_ module: String, _ url: URL) throws {
                 if let old = plugins[module], old != url { throw BuildError("Conflicting macro \(module)") }
                 plugins[module] = url
@@ -263,6 +261,7 @@ extension WorkspaceGraph {
                     if edge.kind == "plugin" || host.productType.hasSuffix(".host-build") {
                         try register(
                             child.compiler.settings["PRODUCT_MODULE_NAME"] ?? child.compiler.product, child.output)
+                        pluginLibraries.formUnion(child.compiler.hostLibraries)
                     }
                     continue
                 }
@@ -272,6 +271,7 @@ extension WorkspaceGraph {
                 // link is specified independently by the consuming image.
                 if edge.kind == "link" || (edge.kind == "copy" && product.isStaticFramework) {
                     for (module, url) in child.compiler.plugins { try register(module, url) }
+                    pluginLibraries.formUnion(child.compiler.pluginLibraries)
                     if product.isFramework {
                         imports.insert(child.output)
                         if !product.isStaticFramework { runtime.insert(child.output) }
@@ -340,6 +340,7 @@ extension WorkspaceGraph {
             compiler.linkedStaticFrameworks = archiveIDs.map { jobs[$0].compiler.target }.filter(\.isStaticFramework)
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
+            compiler.pluginLibraries = pluginLibraries
             if let context, !item.scripts.isEmpty {
                 context.stage = .script
                 try compiler.validateScriptPaths()

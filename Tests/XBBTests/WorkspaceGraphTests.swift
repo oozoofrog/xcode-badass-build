@@ -4,6 +4,50 @@ import XCTest
 @testable import XBB
 
 final class WorkspaceGraphTests: XCTestCase {
+    func testMacroAndSimulatorBuildSeparateFrameworksAndCheckHostPlatform() throws {
+        let source = """
+            src = { isa = PBXSourcesBuildPhase; files = (source); };
+            source = { isa = PBXBuildFile; fileRef = input; };
+            input = { isa = PBXFileReference; path = Source.swift; sourceTree = SOURCE_ROOT; };
+            """
+        let client = project(
+            "Client", "Client.app", type: "application", phases: "src,link",
+            objects: source + link("Helpers.framework")
+        ).replacingOccurrences(
+            of: "name = Debug;",
+            with: #"name = Debug; buildSettings = { OTHER_SWIFT_FLAGS = "-load-plugin-executable Say#Say"; };"#)
+        let tool = project(
+            "Say", "Say", type: "tool.host-build", phases: "src,link", objects: source + link("Helpers.framework")
+        ).replacingOccurrences(
+            of: "name = Debug;", with: #"name = Debug; buildSettings = { SUPPORTED_PLATFORMS = "$(HOST_PLATFORM)"; };"#)
+        let helpers = project("Helpers", "Helpers.framework", phases: "src", objects: source)
+        for supported in ["iphonesimulator macosx", "iphonesimulator"] {
+            let framework = helpers.replacingOccurrences(
+                of: "name = Debug;",
+                with: """
+                    name = Debug; buildSettings = { MACH_O_TYPE = staticlib; SUPPORTED_PLATFORMS = "\(supported)"; };
+                    """)
+            let graph = try workspace(["Client": client, "Say": tool, "Helpers": framework])
+            let root = graph.projects[0].root
+            try Data("public func helper() {}".utf8).write(to: root.appending(path: "Source.swift"))
+            let result = try graph.preflight(
+                Options([
+                    "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path,
+                    "--target", "Client", "--preflight",
+                ]))
+            let rows = result.checks.filter { $0.name == "Helpers" }
+            XCTAssertEqual(Set(rows.map(\.sdk)), [.iphonesimulator, .macosx])
+            XCTAssertEqual(rows.first { $0.sdk == .iphonesimulator }?.status, .planned)
+            XCTAssertEqual(result.checks.first { $0.name == "Say" }?.sdk, .macosx)
+            if supported.contains("macosx") {
+                XCTAssertTrue(result.ready, result.review)
+            } else {
+                XCTAssertEqual(rows.first { $0.sdk == .macosx }?.status, .unsupported)
+                XCTAssertEqual(result.checks.last?.status, .blocked)
+            }
+        }
+    }
+
     func testNestedExclusionsRemoveImplicitLinksAndEmbedsButKeepExplicitDependencies() throws {
         let sources = """
             sources = { isa = PBXSourcesBuildPhase; files = (source); };

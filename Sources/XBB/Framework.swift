@@ -94,8 +94,13 @@ extension Compiler {
         return ["-F", directory.path]
     }
 
+    // Swift's executable plugin sandbox loads dylibs. The framework spelling
+    // remains available to the compiler and linker via -F and -framework.
+    static func hostLibraryName(_ name: String) -> String { "lib\(name).dylib" }
+
     var frameworkLinkFlags: [String] {
-        var flags = ["-Xlinker", "-install_name", "-Xlinker", "@rpath/\(wrapper)/\(product)"]
+        let image = tools.sdk == .macosx ? Self.hostLibraryName(product) : product
+        var flags = ["-Xlinker", "-install_name", "-Xlinker", "@rpath/\(wrapper)/\(image)"]
         for (setting, flag) in [
             ("DYLIB_CURRENT_VERSION", "-current_version"), ("DYLIB_COMPATIBILITY_VERSION", "-compatibility_version"),
         ] {

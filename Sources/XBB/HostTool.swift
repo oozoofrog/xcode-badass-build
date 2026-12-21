@@ -44,6 +44,17 @@ struct PluginFlags {
 extension Compiler {
     var syntaxHost: URL { tools.bin.deletingLastPathComponent().appending(path: "lib/swift/host") }
 
+    // A dylib implementation can change an expansion even if the host executable is identical.
+    var hostLibraries: [URL] {
+        runtimeFrameworks.map { $0.appending(path: Self.hostLibraryName($0.deletingPathExtension().lastPathComponent)) }
+            + binaryImports.filter(\.dynamic).map(\.binary)
+    }
+
+    var hostRunpaths: [String] {
+        let products = runtimeFrameworks.union(binaryImports.filter(\.dynamic).map(\.library))
+        return Set(products.map { $0.deletingLastPathComponent().path }).sorted()
+    }
+
     func otherSwiftFlags() throws -> [String] {
         let flags = try list("OTHER_SWIFT_FLAGS")
         if plugins.isEmpty { return flags }

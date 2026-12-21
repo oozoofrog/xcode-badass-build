@@ -114,7 +114,9 @@ extension Compiler {
             }
         }
         let full = product?.lastPathComponent ?? settings["FULL_PRODUCT_NAME"] ?? wrapper
-        let contents = full + (tools.sdk == .macosx && target.isApp ? "/Contents" : "")
+        let bundle = target.isApp && !target.isHostTool
+        let usesContents = tools.sdk == .macosx && bundle && !target.isFramework
+        let contents = full + (usesContents ? "/Contents" : "")
         env["ACTION"] = "build"
         env["ARCHS"] = String(triple.prefix(while: { $0 != "-" }))
         env["CURRENT_ARCH"] = env["ARCHS"]
@@ -123,13 +125,13 @@ extension Compiler {
         env["FULL_PRODUCT_NAME"] = full
         env["WRAPPER_NAME"] = full
         env["CONTENTS_FOLDER_PATH"] = contents
-        env["UNLOCALIZED_RESOURCES_FOLDER_PATH"] = contents + (tools.sdk == .macosx ? "/Resources" : "")
+        env["UNLOCALIZED_RESOURCES_FOLDER_PATH"] = contents + (usesContents ? "/Resources" : "")
         env["FRAMEWORKS_FOLDER_PATH"] = contents + "/Frameworks"
         env["PLUGINS_FOLDER_PATH"] = contents + "/PlugIns"
         env["INFOPLIST_PATH"] = contents + "/Info.plist"
         env["EXECUTABLE_PATH"] =
-            target.isApp
-            ? contents + (tools.sdk == .macosx ? "/MacOS/" : "/") + (settings["EXECUTABLE_NAME"] ?? self.product)
+            bundle
+            ? contents + (usesContents ? "/MacOS/" : "/") + (settings["EXECUTABLE_NAME"] ?? self.product)
             : full
         return env
     }

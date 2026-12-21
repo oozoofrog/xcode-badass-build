@@ -72,6 +72,7 @@ struct Compiler {
     var workspaceSchedule: Schedule?
     var inheritedBinaries: [BinarySlice] = []
     var plugins = [String: URL]()
+    var pluginLibraries = Set<URL>()
     var pluginSupport: URL?
 
     private var schedule: Schedule {
@@ -248,6 +249,7 @@ struct Compiler {
         if !archive {
             if target.isHostTool {
                 link += ["-L", syntaxHost.path, "-Xlinker", "-rpath", "-Xlinker", syntaxHost.path]
+                for path in hostRunpaths { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
                 if let pluginSupport { link.append(pluginSupport.path) }
             }
             link += libraries.reversed().map { $0.binary.path }
@@ -306,11 +308,15 @@ struct Compiler {
             }
             return args
         }
+        let pluginInputs =
+            pluginLibraries.union(plugins.values).sorted { $0.path < $1.path }
+            + [pluginSupport].compactMap { $0 }
+        let pluginKey = try fingerprint(pluginInputs)
         var clangSearch = frameworkPaths
         if !swift.isEmpty, other.contains(where: { ["m", "mm"].contains($0.pathExtension) }) {
             let key = try digest([
                 interface, bridgeKey ?? "", digest(Array(inputs.prefix(swift.count))),
-                digest(libraries.map(\.signature)),
+                digest(libraries.map(\.signature)), pluginKey, digest(pluginFlags()),
             ])
             clangSearch += try prepareSwiftHeader(
                 name: name, sources: swift, flags: compilationFlags() + frameworkPaths,
@@ -326,8 +332,6 @@ struct Compiler {
                 fingerprint(libraries.map(\.binary) + clangObjects + binaries.map(\.binary)),
             ])
         }
-        let pluginInputs = plugins.values.sorted { $0.path < $1.path } + [pluginSupport].compactMap { $0 }
-        let pluginKey = try fingerprint(pluginInputs)
         let plan = try digest([
             pluginKey, digest(pluginFlags()),
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),

@@ -42,8 +42,10 @@ struct BundleBuilder {
         default: "APPL"
         }
     }
-    private var contents: URL { isMac ? app.appendingPathComponent("Contents") : app }
-    private var resourceRoot: URL { isMac ? contents.appendingPathComponent("Resources") : contents }
+    // Compiler plugins import private, flat frameworks from the workspace search paths.
+    private var usesContents: Bool { isMac && packageType != "FMWK" }
+    private var contents: URL { usesContents ? app.appendingPathComponent("Contents") : app }
+    private var resourceRoot: URL { usesContents ? contents.appendingPathComponent("Resources") : contents }
     private var partialPlist: URL { work.appendingPathComponent("AssetCatalogInfo.plist") }
     private var sourceRoot: URL { URL(fileURLWithPath: settings["SRCROOT"] ?? ".", isDirectory: true) }
     var sourcePlist: URL? { projectFile("INFOPLIST_FILE") }
@@ -128,7 +130,7 @@ struct BundleBuilder {
             guard executableName != ".", executableName != "..", !executableName.contains("/") else {
                 throw BundleBuildError.invalidExecutableName(executableName)
             }
-            let directory = isMac ? contents.appendingPathComponent("MacOS") : contents
+            let directory = usesContents ? contents.appendingPathComponent("MacOS") : contents
             try copyResource(executable, to: directory.appendingPathComponent(executableName))
         }
         let plistURL = contents.appendingPathComponent("Info.plist")

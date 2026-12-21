@@ -253,7 +253,7 @@ struct Project {
         guard
             target.isApplication
                 || (workspace != nil
-                    && (target.isStaticLibrary || target.isHostTool))
+                    && (target.isStaticLibrary || target.isHostTool || (target.isFramework && sdk == "macosx")))
                 || ((target.isAppExtension || target.isFramework || target.isResourceBundle)
                     && (sdk == "iphonesimulator" || sdk == "watchsimulator"))
         else {
