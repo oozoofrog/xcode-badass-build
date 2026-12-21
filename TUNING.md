@@ -42,6 +42,20 @@ xbb inspect "${ws[@]}" --target Client --summary-only > workspace.summary.json
 - 전체 보고서에는 경로, 제품과 타깃 이름, 스크립트 단계 이름이 들어간다. 외부 검토용 `--summary-only` JSON에는 정해진 분류와 개수만 들어간다. 에러 메시지나 빌드 로그에는 경로가 남을 수 있다.
 - 집계는 선언된 전체 참조를 따라간다. 플랫폼 필터와 배포 전용 단계도 집계한다. `features`의 `targets`는 해당 항목이 있는 타깃 수이고 `occurrences`는 발생 건수다. 각 항목은 서로 겹칠 수 있다.
 
+실제 워크스페이스 빌드에서 막히는 지점은 `--preflight`로 확인한다. Xcode에서 컴파일러와 SDK 경로를 조회하고 제품을 해석한다. 컴파일, 패키지 매니페스트와 프로젝트 스크립트 실행, 산출물 생성은 생략한다. 스크립트의 입출력 선언은 검사하지만 실행 결과는 확인할 수 없다.
+
+```bash
+xbb inspect "${ws[@]}" --target Client --preflight > plan.local.json
+xbb inspect "${ws[@]}" --target Client --preflight --summary-only > plan.share.json
+xbb review --report plan.share.json
+```
+
+계획을 완성할 수 없으면 JSON을 출력하고 종료 코드 1을 반환한다. 워크스페이스나 SDK 자체를 열지 못하면 JSON을 만들기 전 중단될 수 있다. `checks`는 인벤토리의 `id`와 SDK를 함께 표시한다.
+
+- `planned`는 계획을 세운 항목이며 `scripts`는 빌드할 때 실행 권한이 필요한 단계 수다. 스크립트 입출력 경로에 변수를 대입해 보지만 선행 단계가 만들 수 있는 파일 목록은 실행 시점에 읽는다.
+- `blocked`는 의존 타깃 오류로 보류한 항목이다. 그 외 오류는 해당 타깃에서 직접 확인했다. `stage`로 설정, 헤더, 소스, 스크립트, 동기화 그룹, 링크, 임베드 등 어느 단계에서 멈췄는지 구분한다.
+- 타깃 이름과 첫 오류의 상세 메시지는 로컬 파일에만 남긴다. 공유용 파일에는 번호, SDK, 상태, 실패 단계 분류와 스크립트 수만 들어간다. 검사를 통과해도 실제 컴파일과 서명이 실패할 수 있다.
+
 독립 프레임워크가 `Core`라면 아래처럼 시험한다. XBB는 격리된 복사본에서 Swift 파일을 바꾸고 원복한다. 프레임워크를 가져오는 별도 Swift 코드로 모듈과 편집 결과도 검사한다.
 
 ```bash
@@ -53,7 +67,25 @@ xbb review --report "$HOME/Builds/Core-review"
 xbb build "${ws[@]}" --target Client --build-dir "$HOME/Builds/Example-Client"
 ```
 
-앱 빌드에서는 각 독립 프레임워크의 유효한 프로필을 적용한다. 전체 워크스페이스를 하나의 튜닝 대상으로 측정하는 기능은 아직 없다. 선택한 타깃의 파일이 프로젝트 폴더 밖에 있으면 복사본에서 같은 입력을 보장할 수 없어 튜닝을 중단한다.
+## 전체 워크스페이스에서 병렬 작업 수 고르기
+
+앱 타깃을 고르면 다른 프로젝트의 의존 제품, 확장과 Watch 앱까지 함께 빌드한다. 다음 예제는 같은 복사본에서 기본 설정과 동시 실행 타깃 수 두 가지를 비교한다. `--rounds 3`이면 예열을 포함해 클린, 수정, 원복 빌드를 모두 36번 실행한다.
+
+```bash
+app=(--workspace Example.xcworkspace --target Client --configuration 'Sandbox(Team)' --sdk iphonesimulator)
+state="$HOME/Library/Application Support/XBB"
+run=$(mktemp -d)
+xbb profile "${app[@]}" --verbose --state-dir "$state"
+xbb tune "${app[@]}" --rounds 3 --candidates targets-6,targets-16 --state-dir "$state"
+xbb profile "${app[@]}" --verbose --state-dir "$state"
+xbb build "${app[@]}" --build-dir "$run/products" --state-dir "$state"
+xbb export "${app[@]}" --state-dir "$state" --to "$run/review"
+xbb review --report "$run/review"
+```
+
+셸 단계가 있다면 먼저 내용을 검토한다. 신뢰하는 프로젝트에서만 `profile`, `tune`, `build`에 `--allow-scripts`를 추가한다. XBB는 스크립트를 현재 사용자 권한으로 여러 번 실행할 수 있다. 복사본 안의 명령도 절대 경로나 외부 서비스에 접근할 수 있다. [셸 단계 실행 조건](Benchmarks/Tuist.md#셸-단계와-실행-조건)을 확인한다.
+
+상태와 출력 경로는 복제할 소스 트리 밖에 둔다. 복사본에서 똑같은 입력을 보장할 수 없는 외부 파일은 튜닝에서 거부한다. `profile --verbose`의 T 번호는 빌드 순서 기준이다. `inspect --workspace`의 원본 타깃 ID와 다를 수 있다. 독립 프레임워크를 따로 측정한 경우 일반 앱 빌드에서도 유효한 프로필을 사용할 수 있다.
 
 ## 후보와 선택 기준
 
@@ -63,7 +95,8 @@ xbb build "${ws[@]}" --target Client --build-dir "$HOME/Builds/Example-Client"
 | `whole` | 각 Swift 타깃을 모듈 단위로 컴파일한다. |
 | `incremental` | 각 Swift 타깃에서 파일별 결과와 의존성 그래프를 유지한다. |
 | `batch-N` | 앱과 라이브러리에 증분 컴파일을 적용하고 Swift 배치 수를 지정한다. 확장은 기존 모듈 선택 규칙을 유지한다. 실제 배치 수는 가용 작업 수로 제한한다. |
-| `T3:batch-6` | 현재 프로젝트의 `inspect`에서 T3으로 표시된 타깃만 증분 컴파일로 바꾸고 배치 수를 6개로 지정한다. 다른 타깃은 기본 설정을 유지한다. |
+| `T3:batch-6` | `profile --verbose`에서 T3으로 표시된 타깃만 증분 컴파일로 바꾸고 배치 수를 6개로 지정한다. 다른 타깃은 기본 설정을 유지한다. |
+| `targets-N` | 의존성이 있는 워크스페이스에서 준비된 타깃을 최대 N개까지 동시에 실행한다. 타깃 내부의 Swift 배치 수는 따로 정한다. |
 
 예를 들어 `--candidates whole,incremental,batch-4`는 세 후보를 같은 앱 그래프에서 비교한다. 측정 순서는 라운드마다 바뀐다. 예열은 통계에서 제외하고, 증분 중앙값에는 변경과 원복 양쪽을 넣는다. 측정값은 XBB 빌드 함수의 경과 시간이다. 프로세스 시작, 소스 복사·전환, 결과 검사와 보고서 저장은 제외한다. 클린 빌드는 프로젝트 산출물과 XBB의 컴파일 상태를 모두 새로 만들며 SDK 모듈 캐시는 공유한다.
 
@@ -75,6 +108,19 @@ xbb build "${ws[@]}" --target Client --build-dir "$HOME/Builds/Example-Client"
 - 빌드 실패, 검증 누락, 불완전한 비교로는 프로필을 갱신하지 않는다. 측정 폴더를 준비하다가 실패한 경우에도 가능한 범위에서 실패 상태를 남긴다.
 
 프로필과 최신 측정 기록의 기본 위치는 `~/Library/Application Support/XBB`다. `--state-dir`로 바꿨다면 같은 경로를 이후 명령에도 지정한다. 상태 폴더는 소스 트리 밖에 둔다. 프로젝트 경로, 실제 타깃 이름, 구성, SDK를 기준으로 분리한다. XBB나 툴체인, SDK, 호스트 환경, 타깃 구성 또는 소스 목록이 달라지면 이전 설정을 적용하지 않는다. 보통의 파일 내용 변경은 프로필을 유지한다. 작업 특성이 바뀌면 `tune`을 다시 실행한다.
+
+## 실제 빌드 한 번을 기록하기
+
+`tune`을 돌리지 않아도 `build --report`로 평소 빌드와 실패한 빌드의 기록을 남길 수 있다. 보고서는 기존 파일을 덮어쓰지 않는다. 아래 명령의 `app` 배열은 위의 워크스페이스 예제와 같다. 두 번째 명령을 실행하기 전 실제 작업 중인 파일을 수정하면 변경 빌드를 측정할 수 있다.
+
+```bash
+run=$(mktemp -d)
+xbb build "${app[@]}" --build-dir "$run/products" --report "$run/initial.json"
+xbb build "${app[@]}" --build-dir "$run/products" --report "$run/next.json"
+xbb review --report "$run/initial.json" --compare "$run/next.json"
+```
+
+실패한 명령도 보고서를 쓸 수 있으면 JSON을 남기고 실패 코드로 종료한다. `xbb review --report "$run/initial.json"`으로 마지막으로 실행한 도구와 종료 코드, 타깃별 시간, 다시 컴파일한 이유를 확인한다. 실행 계획을 만들기 전에 실패하면 타깃 정보는 없을 수 있다. 상세 오류는 빌드한 Mac의 로그에서 확인한다. 빌드 두 번을 비교할 때는 성공한 기록과 같은 타깃 구성이 필요하다. 소스 버전, 머신 부하, 캐시 상태와 수정 내용은 따로 기록한다.
 
 ## 에이전트에 전달할 자료
 
@@ -90,7 +136,7 @@ xbb review --report "$HOME/Builds/Example-review" --compare "$HOME/Builds/Exampl
 
 > 이 XBB 보고서에서 클린 빌드와 변경·원복 빌드의 중앙값을 다시 계산해 주세요. 병렬 도구 시간을 더하지 말고 가장 늦게 끝난 단계와 재컴파일한 타깃을 찾아 주세요. XBB 코드에서 해당 동작을 결정하는 부분을 확인하고, 같은 입력과 후보로 재측정할 수 있는 변경을 제안해 주세요. 한쪽 빌드라도 느려진 변경은 별도로 표시해 주세요.
 
-`--compare`는 동일한 입력, 그래프, 시험 파일, Swift 및 SDK 버전, 아키텍처와 CPU 수를 가진 두 보고서에서 공통 후보의 시간 변화를 계산한다. 음수는 시간 단축을 뜻한다. 백그라운드 부하, 메모리 압박과 온도는 통제하지 않으므로 작은 차이는 원시 표본과 함께 판단한다.
+튜닝 보고서의 `--compare`는 동일한 입력, 그래프, 시험 파일, Swift 및 SDK 버전, 아키텍처와 CPU 수를 가진 두 보고서에서 공통 후보의 시간 변화를 계산한다. 음수는 시간 단축을 뜻한다. 백그라운드 부하, 메모리 압박과 온도는 통제하지 않으므로 작은 차이는 원시 표본과 함께 판단한다.
 
 ## 검토 결과로 다음 후보 시험하기
 

@@ -19,7 +19,20 @@ xbb inspect --workspace Example.xcworkspace --target Client \
   --configuration 'Sandbox(Team)' --sdk iphonesimulator --summary-only
 ```
 
-iOS 시뮬레이터용 Swift 앱과 동적 프레임워크, 리소스 번들 조합은 `xbb build --workspace`로 빌드할 수 있다. [지원 조건과 측정 기록](Benchmarks/Tuist.md), [독립 프레임워크 튜닝과 공유](TUNING.md#워크스페이스에서-독립-프레임워크-찾기)를 참고한다.
+`--preflight`를 주면 빌드에 쓰는 SDK별 계획을 확인한다. 첫 오류 뒤에도 독립적인 의존성을 계속 검사한다. 아래 예제는 검사 결과를 이름과 경로 없이 저장하고, 실제 빌드에서 시간을 기록한다.
+
+```bash
+app=(--workspace Example.xcworkspace --target Client --configuration 'Sandbox(Team)' --sdk iphonesimulator)
+run=$(mktemp -d)
+xbb inspect "${app[@]}" --preflight --summary-only > "$run/plan.json"
+xbb review --report "$run/plan.json"
+xbb build "${app[@]}" --build-dir "$run/products" --report "$run/build.json"
+xbb review --report "$run/build.json"
+```
+
+셸 단계는 내용을 검토하고 신뢰할 수 있을 때만 `build`에 `--allow-scripts`를 추가해 실행한다. 이 권한으로 실행하는 스크립트는 빌드 폴더 밖의 파일에도 접근할 수 있다.
+
+`project.pbxproj` 워크스페이스에서 Swift와 Clang, 정적 라이브러리와 동적 프레임워크, 리소스 번들, XCFramework, 호스트 매크로, iOS 확장과 Watch 앱을 함께 처리한다. [구체적인 지원 조건과 검증 방법](Benchmarks/Tuist.md), [전체 워크스페이스 튜닝](TUNING.md#전체-워크스페이스에서-병렬-작업-수-고르기)을 참고한다.
 
 ## Pocket Casts 빌드
 
@@ -74,7 +87,8 @@ XBB_USAGE="xbb-clean-$(date +%s)" Scripts/build-runners-heart.sh
 - [ModernProject.swift](Sources/XBB/ModernProject.swift)가 Xcode 27의 `project.xcproj`를 읽는다. 타깃별 파일 소속과 예외, SDK, 구성별 설정, 위젯과 Watch 앱의 포함 관계를 해석한다.
 - [ModernBuild.swift](Sources/XBB/ModernBuild.swift)가 네 타깃의 컴파일과 리소스 작업을 겹쳐 실행한다. 94개 클립은 한 번 압축해 양쪽 앱에 복사한다. 위젯 서명이 끝나면 해당 앱에 넣는다. SwiftLint와 두 앱의 빌드 출처 기록은 매번 실행한다.
 - [Compiler.swift](Sources/XBB/Compiler.swift)가 기본 설정에서 두 앱에 타깃당 최대 다섯 개의 Swift 배치를 사용한다. 각 앱은 별도의 오브젝트와 Swift 의존성 그래프를 유지한다. 작은 위젯은 모듈 전체를 한 번에 컴파일한다. `--mode incremental`과 `--mode whole`로 전략을 지정할 수 있다.
-- [IntentMetadata.swift](Sources/XBB/IntentMetadata.swift)가 시뮬레이터 권한을 실행 파일에 넣고, 컴파일러가 생성한 상수와 하위 번들의 메타데이터로 App Intents를 처리한다.
+- [AppModuleJob.swift](Sources/XBB/AppModuleJob.swift)는 자동 모드에서 단독 Swift 앱의 파일별 모듈과 문서를 비교한다. 증분 컴파일을 쓰는 65개 파일 이상의 `-Onone` 앱이 대상이다. 선언과 문서가 같고 [소스 위치 정보](Sources/XBB/SwiftSourceInfo.swift)를 검증할 수 있을 때만 기존 디버그 모듈을 유지한다. 그 외에는 전체 모듈을 다시 만든다. `--mode incremental`로 Swift 드라이버의 기본 모듈 생성을 선택할 수 있다.
+- [IntentMetadata.swift](Sources/XBB/IntentMetadata.swift)가 시뮬레이터 권한을 실행 파일에 넣고 App Intents를 처리한다. 실행 파일 변경 후 메타데이터를 다시 추출한다. 추출 결과와 리소스, plist, 하위 번들의 동작 목록이 모두 같고 저장한 제품이 온전하면 언어 모델을 재사용한다.
 - [Cache.swift](Sources/XBB/Cache.swift)가 입력과 출력 내용, 컴파일러와 SDK 식별 정보로 재사용 여부를 판단한다. 컴파일 도중 실패했거나 출력이 손상됐으면 영향을 받는 타깃을 다시 만든다. 같은 출력 폴더는 잠금으로 보호하고 모든 작업이 성공한 뒤 앱을 교체한다.
 
 ## 지원 범위

@@ -40,6 +40,33 @@ python3 -B Scripts/verify-workspace.py --tuist "$(command -v tuist)" \
 
 [워크스페이스 분석기](../Sources/XBB/WorkspaceGraph.swift)는 `contents.xcworkspacedata`에 나열된 프로젝트의 `project.pbxproj`를 읽는다. 명시한 타깃과 제품 프록시는 프로젝트 경로와 PBX ID로 찾는다. `BUILT_PRODUCTS_DIR`의 제품 이름만 주어진 경우 소유자가 한 명이어야 한다. [진단과 독립 타깃 튜닝 방법](../TUNING.md#워크스페이스에서-독립-프레임워크-찾기)에서 명령을 확인할 수 있다.
 
-[워크스페이스 빌드](../Sources/XBB/WorkspaceBuild.swift)는 iOS 시뮬레이터의 Swift 앱, Swift 동적 프레임워크, 코드 없는 리소스 번들 조합을 지원한다. 빌드 순서를 정하기 전에 의존성 순환, 제품 이름 충돌, 누락된 임베드와 검색 경로를 검사한다. 표준 SDK 프레임워크와 `.tbd`는 같은 플랫폼 SDK에서 링크한다. Swift 모듈 입력이 바뀌면 호출 측도 다시 컴파일할 수 있다.
+[워크스페이스 빌드](../Sources/XBB/WorkspaceBuild.swift)는 제품과 SDK 조합별로 의존성을 정렬한다. 먼저 준비가 끝난 타깃부터 실행한다. 같은 라이브러리를 iPhone, Watch, macOS 도구에서 함께 쓰면 각 플랫폼용으로 따로 컴파일한다. 제품 소유자가 불분명하거나 의존성이 순환할 때, 필수 임베드나 실행 경로가 빠졌을 때는 빌드를 중단한다.
 
-임의의 셸 스크립트, 매크로 호스트 빌드, 외부 XCFramework, C·Objective-C 헤더와 모듈 맵 생성, 원격 패키지, 여러 프로젝트에 걸친 Watch 앱과 확장 임베드는 이 경로의 지원 범위 밖이다. Swift 전용 프레임워크에서 Objective-C 호환 헤더나 Apple Generic 버전 심벌은 생성하지 않는다. 예제는 양쪽에서 두 설정을 껐다.
+| 입력 | 시뮬레이터 빌드 동작 |
+| --- | --- |
+| Swift와 Clang | 정적 라이브러리, 동적 프레임워크, C와 Objective-C 소스, 브리징 헤더, 모듈 맵, Swift 호환 헤더를 처리한다. Clang 의존성 파일로 바뀐 헤더의 영향을 추적한다. |
+| 미리 빌드한 바이너리 | SDK 프레임워크와 필수 시스템 라이브러리를 링크한다. XCFramework는 대상 플랫폼과 아키텍처에 맞는 조각을 골라 정적 제품을 링크하고 동적 제품을 앱에 복사해 서명한다. 맞는 조각이 없으면 실패한다. |
+| 복사와 서명 | 리소스 번들, iOS 확장, Watch 앱과 WatchKit 확장을 대상 폴더에 넣는다. 앱에 포함한 동적 프레임워크는 서명된 복사본까지 확인한 뒤 재사용한다. |
+| 소스와 리소스 | 제외할 파일 패턴과 지원하는 플랫폼 필터를 반영한다. 소스 단계의 문서 카탈로그는 건너뛰고 에셋 카탈로그를 리소스로 처리한다. iOS의 Swift 앱, 확장, 프레임워크에서 지원하는 Siri 인텐트 정의를 코드로 변환한다. |
+| Swift 매크로 | macOS 호스트 도구와 그 정적 의존성을 먼저 빌드한다. 플러그인을 사용하는 타깃에 실행 파일을 전달하고 플러그인이 바뀌면 다시 컴파일한다. |
+
+매크로는 프로젝트가 제공한 [SwiftCompilerPlugin](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPlugin/CompilerPlugin.swift)을 우선 사용한다. 모듈이 없으면 선택한 툴체인의 SwiftSyntax 라이브러리와 [호환 코드](../Sources/XBB/CompilerPlugin.swift.txt)를 사용한다. [컴파일러 메시지 형식](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPluginMessageHandling/PluginMessages.swift)이 바뀌면 재검증이 필요하다. 호스트의 동적 프레임워크 의존성, 원격 Swift 패키지 해석, Apple Generic 버전 심벌 생성과 기기 배포는 지원하지 않는다.
+
+## 셸 단계와 실행 조건
+
+신뢰하는 소스에만 `--allow-scripts`를 사용한다. 이 옵션은 사용자의 권한으로 셸 스크립트를 실행한다. Xcode의 사용자 스크립트 샌드박스를 구성하지 않는다. 복사본에서 실행해도 절대 경로나 네트워크를 사용하는 스크립트는 원본이나 외부 서비스에 영향을 줄 수 있다.
+
+첫 소스 또는 리소스 단계 앞의 스크립트는 컴파일 전에 실행하고, 그 뒤의 스크립트는 임시 제품을 조립한 후 서명 전에 실행한다. 선행 단계는 선언한 입력과 출력이 모두 같을 때만 생략한다. 파일 목록도 읽는다. 입력이나 출력이 없는 SwiftLint와 매번 실행하도록 지정한 단계는 매번 실행한다. 설치 전용 스크립트는 시뮬레이터 빌드에서 제외한다. 임의의 단계 순서, 사용자 정의 실행 마스크, 스크립트 의존성 파일과 모든 Xcode 환경 변수를 재현하지는 않는다.
+
+## 기능별 재현
+
+같은 저장소 루트에서 새 출력 폴더를 사용한다. 매크로 예제는 실제 표현식과 멤버 확장을 컴파일한다. XCFramework 예제는 Xcode 도구로 테스트용 바이너리를 만든다. 호환성 예제의 튜닝 검증에는 여러 번의 빌드가 필요하다.
+
+```bash
+for test in macros xcframework compatibility; do
+  extra=()
+  if [[ "$test" == compatibility ]]; then extra=(--check-tuning); fi
+  python3 -B "Scripts/verify-$test.py" --tuist "$(command -v tuist)" \
+    --xbb .build/release/xbb --output "$HOME/Builds/$test-$(date +%s)" "${extra[@]}"
+done
+```
