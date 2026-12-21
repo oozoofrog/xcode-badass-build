@@ -38,6 +38,11 @@ final class SourceFilterTests: XCTestCase {
         XCTAssertEqual(target.frameworks, [])
     }
 
+    func testCopyFilesForAnotherPlatformAreNotBuilt() throws {
+        let target = try load(copyFiles: "otherPlatform")
+        XCTAssertTrue(target.embeddedFrameworks.isEmpty)
+    }
+
     func testRejectsCopyPhasesWithExplicitOrInferredInputs() {
         XCTAssertThrowsError(try load(copyFiles: "assetBuild")) {
             XCTAssertTrue(String(describing: $0).contains("PBXCopyFilesBuildPhase"))
@@ -89,7 +94,7 @@ final class SourceFilterTests: XCTestCase {
                     drop = { isa = PBXFileReference; path = "Drop File.swift"; };
                     dropBuild = { isa = PBXBuildFile; fileRef = drop; settings = { COMPILER_FLAGS = "-D SKIP"; }; };
                     image = { isa = PBXFileReference; path = Images.xcassets; };
-                    assetBuild = { isa = PBXBuildFile; fileRef = image; };
+                    otherPlatform = { isa = PBXBuildFile; fileRef = image; platformFilter = macos; };\n                    assetBuild = { isa = PBXBuildFile; fileRef = image; };
                     doc = { isa = PBXFileReference; path = Guide.docc; };
                     docBuild = { isa = PBXBuildFile; fileRef = doc; };
                     txt = { isa = PBXFileReference; path = Other.txt; };

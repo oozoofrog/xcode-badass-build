@@ -30,6 +30,15 @@ enum Tuner {
         return options.stateDirectory.appendingPathComponent(key)
     }
 
+    static func applyFrameworkProfile(to options: inout Options, scratch: URL) throws {
+        guard options.useProfile, let target = options.target else { return }
+        let file = try storage(options, target: target).appending(path: "active.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        let graph = try TuningGraph(options, scratch: scratch)
+        options.schedule = try active(options, graph: graph)
+        if case .targetBatch = options.schedule { options.scheduledTarget = target }
+    }
+
     static func active(_ options: Options, graph: TuningGraph) throws -> Schedule {
         let store = try storage(options, target: graph.targets.last!.name)
         let file = store.appendingPathComponent("active.json")
@@ -116,6 +125,9 @@ enum Tuner {
                     + (options.candidates ?? graph.candidates(jobs: options.jobs)).map(\.label).joined(separator: ", "))
             print("Active schedule = " + (try active(options, graph: graph)).label)
             return
+        }
+        guard graph.targets.last?.isResourceBundle != true else {
+            throw BuildError("Resource bundles have no Swift tuning probe")
         }
         guard options.command == .tune,
             options.configuration == "Debug"

@@ -242,16 +242,21 @@ struct Compiler {
             for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
         }
         var linkKey: String?
-        if separateLink && target.isApp && !libraries.isEmpty {
-            linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary))])
+        if separateLink && target.isApp && (!libraries.isEmpty || !importedFrameworks.isEmpty) {
+            let images = importedFrameworks.map { $0.appending(path: $0.deletingPathExtension().lastPathComponent) }
+            linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary) + images)])
         }
+        // Swift consumers import the serialized module, including inlinable bodies.
+        // A change confined to the dynamic image only invalidates the link.
+        let frameworkInputs =
+            separateLink ? importedFrameworks.map { $0.appending(path: "Modules") } : importedFrameworks
         let plan = try digest([
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
             String(batchCount ?? 0),
-            target.sdkLinkDigest(), fingerprint(importedFrameworks),
+            target.sdkLinkDigest(), fingerprint(frameworkInputs),
             digest(separateLink ? imports : libraries.map(\.signature)),
-            separateLink ? "" : digest(link),
+            linkKey == nil ? digest(link) : "",
             String(whole), String(target.isApp),
         ])
         let key = try digest([plan] + inputs)

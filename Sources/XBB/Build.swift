@@ -173,7 +173,8 @@ extension Compiler {
         }
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
-            fingerprint(metadata + target.embeddedFrameworks),
+            fingerprint(metadata + target.embeddedFrameworks.map(\.source)),
+            digest(target.embeddedFrameworks.map(\.removeHeaders)),
         ])
         let receipt = work.appendingPathComponent("product.json")
         if Record.read(receipt)?.matches(package, [output]) == true {
@@ -189,8 +190,19 @@ extension Compiler {
             for framework in target.embeddedFrameworks {
                 let directory = staged.appending(path: "Frameworks")
                 try mkdir(directory)
-                try FileManager.default.copyItem(
-                    at: framework, to: directory.appending(path: framework.lastPathComponent))
+                let copy = directory.appending(path: framework.source.lastPathComponent)
+                try FileManager.default.copyItem(at: framework.source, to: copy)
+                if framework.removeHeaders {
+                    for folder in ["Headers", "PrivateHeaders", "Modules"] {
+                        let path = copy.appending(path: folder)
+                        if FileManager.default.fileExists(atPath: path.path) {
+                            try FileManager.default.removeItem(at: path)
+                        }
+                    }
+                }
+                if settings["CODE_SIGNING_ALLOWED"] != "NO" {
+                    try runner.run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", copy.path])
+                }
             }
             if target.isFramework {
                 try installFrameworkModule(built.code.module, in: staged)

@@ -171,7 +171,9 @@ struct WorkspaceGraph {
             switch phase.isa {
             case "PBXShellScriptBuildPhase":
                 row.count("script")
-                row.scripts.append(try phase.string("name") ?? "Run Script")
+                let label = try phase.string("name") ?? "Run Script"
+                row.scripts.append(label)
+                if label.localizedCaseInsensitiveContains("SwiftLint") { row.count("swiftLintPhase") }
                 continue
             case "PBXHeadersBuildPhase":
                 row.count("header", files.count)
@@ -216,6 +218,8 @@ struct WorkspaceGraph {
                     record(kind, file, path, [match].compactMap { $0 })
                 } else if try ref.string("sourceTree") == "BUILT_PRODUCTS_DIR" {
                     record(kind, file, path, byProduct[path] ?? [])
+                } else if kind == "link", try SDKLink.resolve(ref, sdk: sdk) == nil {
+                    row.count("unsupportedLink")
                 }
             }
         }

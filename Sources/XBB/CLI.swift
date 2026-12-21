@@ -57,7 +57,7 @@ struct Options {
     let inventory: Bool
     let summaryOnly: Bool
     var project: URL
-    let target: String?
+    var target: String?
     let configuration: String
     var output: URL
     let sdk: SDK

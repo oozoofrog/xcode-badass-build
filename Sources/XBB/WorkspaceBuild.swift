@@ -102,18 +102,24 @@ extension WorkspaceGraph {
             let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
             let runner = Runner(
                 directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
+            var local = options
+            local.project = project.file
+            local.target = item.name
+            if item.isFramework && dependencies.isEmpty {
+                try Tuner.applyFrameworkProfile(to: &local, scratch: work.appending(path: "manifests"))
+            }
             var compiler = Compiler(
-                target: item, settings: settings, options: options, tools: tools,
+                target: item, settings: settings, options: local, tools: tools,
                 runner: runner, work: work, triple: tools.sdk.triple(minimum), libraries: [])
             var imports = Set(item.linkedFrameworks)
             for dep in dependencies {
-                if let child = planned[dep], imports.contains(child.output) {
+                if let child = planned[dep], item.linkedFrameworks.contains(child.output) {
                     imports.formUnion(child.compiler.importedFrameworks)
                 }
             }
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
             if target.isApplication {
-                guard imports.isSubset(of: Set(item.embeddedFrameworks)),
+                guard imports.isSubset(of: Set(item.embeddedFrameworks.map(\.source))),
                     try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
                         || imports.isEmpty
                 else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }

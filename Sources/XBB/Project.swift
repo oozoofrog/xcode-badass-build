@@ -1,5 +1,10 @@
 import Foundation
 
+struct EmbeddedFramework: Hashable, Sendable {
+    let source: URL
+    let removeHeaders: Bool
+}
+
 struct BuildTarget: Sendable {
     let name: String
     let settings: [String: String]
@@ -8,7 +13,7 @@ struct BuildTarget: Sendable {
     let frameworks: [String]
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
-    var embeddedFrameworks: [URL] = []
+    var embeddedFrameworks: [EmbeddedFramework] = []
     let dependencies: [String]
     let packages: [LocalProduct]
     let isApp: Bool
@@ -268,7 +273,7 @@ struct Project {
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
                     linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
-                    embeddedFrameworks: unique(inputs.embeddedFrameworks, by: \.path),
+                    embeddedFrameworks: inputs.embeddedFrameworks,
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
                     isApp: id == target.id
@@ -457,11 +462,14 @@ struct Project {
             // Synchronized groups can reference a phase even if its files array is empty.
             phaseKinds[phaseID] = phase.isa
             if phase.isEmptyCopyPhase { continue }
-            if phase.isa == "PBXCopyFilesBuildPhase", !resolved.isEmpty {
-                let files = try phase.ids("files")
+            if phase.isa == "PBXCopyFilesBuildPhase" {
+                let files = try phase.ids("files").filter {
+                    try object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
+                }
+                if files.isEmpty { continue }
                 let paths = files.compactMap { resolved[$0] }
                 guard paths.count == files.count, try (phase.string("dstPath") ?? "").isEmpty else {
-                    throw ProjectError.unsupported("Unresolved or custom copy phase in \(target.name)")
+                    throw ProjectError.unsupported("Unresolved or custom PBXCopyFilesBuildPhase in \(target.name)")
                 }
                 // The generator emits an install-only Dependencies phase to order resource bundles.
                 if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
@@ -475,7 +483,7 @@ struct Project {
                     try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0",
                     paths.allSatisfy({ $0.pathExtension == "framework" })
                 else { throw ProjectError.unsupported("Unsupported workspace embed phase in \(target.name)") }
-                for id in files {
+                for (id, path) in zip(files, paths) {
                     let file = try object(id)
                     let attrs = try file.dictionary("settings")
                     guard attrs.keys.allSatisfy({ $0 == "ATTRIBUTES" }),
@@ -483,8 +491,13 @@ struct Project {
                         Set(flags).isSubset(of: ["CodeSignOnCopy", "RemoveHeadersOnCopy"]),
                         flags.contains("CodeSignOnCopy")
                     else { throw ProjectError.unsupported("Unsupported embed attributes in \(target.name)") }
+                    guard !filter.excludes(path.lastPathComponent),
+                        !result.embeddedFrameworks.contains(where: { $0.source == path })
+                    else { throw ProjectError.unsupported("Filtered or duplicate embed in \(target.name)") }
+                    result.embeddedFrameworks.append(
+                        EmbeddedFramework(
+                            source: path, removeHeaders: flags.contains("RemoveHeadersOnCopy")))
                 }
-                result.embeddedFrameworks += paths
                 continue
             }
             if let deploymentOnly = try phase.string("runOnlyForDeploymentPostprocessing"), deploymentOnly != "0" {
@@ -907,7 +920,7 @@ private struct BuildInputs {
     var frameworks: [String] = []
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
-    var embeddedFrameworks: [URL] = []
+    var embeddedFrameworks: [EmbeddedFramework] = []
     var linkedTargets: [String] = []
     var linkedProducts: [String] = []
 }
