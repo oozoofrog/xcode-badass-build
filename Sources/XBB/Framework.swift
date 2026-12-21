@@ -27,6 +27,39 @@ extension Project {
 }
 
 extension Compiler {
+    /// Keep a private search directory per consumer. Hundreds of separate -F
+    /// directories otherwise cost one failed lookup per preceding framework.
+    static func frameworkSearchPaths(_ imports: [URL], in work: URL) throws -> [String] {
+        guard imports.count > 8 else {
+            return imports.flatMap { ["-F", $0.deletingLastPathComponent().path] }
+        }
+        let files = FileManager.default
+        let directory = work.appending(path: "framework-imports")
+        var links = [String: String]()
+        var names = Set<String>()
+        for url in imports {
+            let name = try component(url.lastPathComponent)
+            guard names.insert(name.lowercased()).inserted else {
+                throw BuildError("Ambiguous framework import \(name)")
+            }
+            links[name] = url.path
+        }
+        let actual = try? files.contentsOfDirectory(atPath: directory.path)
+        if (try? files.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType) != .typeDirectory
+            || actual?.count != links.count
+            || !links.allSatisfy({ name, path in
+                (try? files.destinationOfSymbolicLink(atPath: directory.appending(path: name).path)) == path
+            })
+        {
+            try resetDirectory(directory)
+            for (name, destination) in links {
+                try files.createSymbolicLink(
+                    atPath: directory.appending(path: name).path, withDestinationPath: destination)
+            }
+        }
+        return ["-F", directory.path]
+    }
+
     var frameworkLinkFlags: [String] {
         var flags = ["-Xlinker", "-install_name", "-Xlinker", "@rpath/\(wrapper)/\(product)"]
         for (setting, flag) in [

@@ -177,7 +177,7 @@ struct Compiler {
         let frameworkLinks = binaryLinks.filter(\.framework).map(\.library)
         let allFrameworks = importedFrameworks + binaries.filter(\.framework).map(\.library)
         let search = try unmanagedFrameworkPaths()
-        let frameworkPaths = allFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] } + search
+        let frameworkPaths = try Self.frameworkSearchPaths(allFrameworks, in: work) + search
         func importDigest() throws -> String? {
             try swift.isEmpty
                 ? "" : clangImportDigest(frameworks: frameworkPaths, swiftFlags: otherSwiftFlags())

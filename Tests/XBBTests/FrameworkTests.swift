@@ -4,6 +4,27 @@ import XCTest
 @testable import XBB
 
 final class FrameworkTests: XCTestCase {
+    func testWideSearchPathExposesOnlyCurrentImportsAndRepairsChangedLinks() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "XBB imports \(UUID())")
+        defer { try? files.removeItem(at: root) }
+        let imports = (0..<10).map { root.appending(path: "\($0)/Kit\($0).framework") }
+        for kit in imports { try mkdir(kit) }
+        let args = try Compiler.frameworkSearchPaths(imports, in: root)
+        XCTAssertEqual(args.count, 2)
+        XCTAssertEqual(args.first, "-F")
+        let directory = URL(fileURLWithPath: try XCTUnwrap(args.last))
+        let first = directory.appending(path: imports[0].lastPathComponent)
+        try files.removeItem(at: first)
+        try files.createSymbolicLink(at: first, withDestinationURL: imports[1])
+        XCTAssertEqual(try Compiler.frameworkSearchPaths(imports, in: root), args)
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: first.path), imports[0].path)
+        XCTAssertEqual(try Compiler.frameworkSearchPaths(Array(imports.dropFirst()), in: root), args)
+        XCTAssertFalse(files.fileExists(atPath: first.path))
+        XCTAssertTrue(files.fileExists(atPath: imports[0].path))
+        XCTAssertThrowsError(try Compiler.frameworkSearchPaths(imports + [imports[0]], in: root))
+    }
+
     @MainActor func testSignedFrameworkCanBeImportedAndLinkedAfterAnEdit() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "XBB framework \(UUID())")
