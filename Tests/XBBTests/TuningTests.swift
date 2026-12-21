@@ -4,6 +4,23 @@ import XCTest
 @testable import XBB
 
 final class TuningTests: XCTestCase {
+    func testComparisonInputIncludesOverridesRegardlessOfArgumentOrder() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../Fixtures/WeatherDesk/WeatherDesk.xcodeproj").standardizedFileURL
+        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try mkdir(scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        func identity(_ settings: [String]) throws -> String {
+            let options = try Options(["tune", "--project", project.path] + settings)
+            return try TuningGraph(options, scratch: scratch).inputDigest()
+        }
+        let flags = ["SWIFT_ACTIVE_COMPILATION_CONDITIONS=ONE", "BUILD_FLAVOR=ON"]
+        let first = try identity(flags)
+        XCTAssertEqual(first, try identity(flags.reversed()))
+        XCTAssertNotEqual(first, try identity(["SWIFT_ACTIVE_COMPILATION_CONDITIONS=TWO", "BUILD_FLAVOR=ON"]))
+        XCTAssertNotEqual(first, try identity([]))
+    }
+
     func testOriginalAndCopyMustBothMatchRecordedInputs() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appending(path: "../../Fixtures/WeatherDesk").standardizedFileURL

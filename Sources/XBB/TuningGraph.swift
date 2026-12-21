@@ -31,6 +31,7 @@ struct TuningGraph {
     private let manifests: Set<URL>
     private let products: Set<URL>
     private let embedded: Set<Int>
+    private let overrideDigest: String?
     var isWorkspace: Bool { !products.isEmpty }
 
     var requiresGit: Bool {
@@ -39,6 +40,7 @@ struct TuningGraph {
 
     init(_ options: Options, scratch: URL, workspaceJobs: [WorkspaceGraph.Job]? = nil) throws {
         let project = options.project
+        overrideDigest = try options.overrides.isEmpty ? nil : digest(options.overrides)
         root = project.deletingLastPathComponent()
         rootPrefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         let runner = Runner(directory: root, verbose: options.verbose, trace: options.trace)
@@ -237,7 +239,10 @@ struct TuningGraph {
         }
         inputs.insert(projectFile)
         let paths = try inputs.map { (try relative($0), $0) }.sorted { $0.0 < $1.0 }
-        return try fingerprint(paths.map(\.1), relativeTo: root)
+        let files = try fingerprint(paths.map(\.1), relativeTo: root)
+        // Reports can be compared across machines, where the local profile signature is different.
+        guard let overrideDigest else { return files }
+        return try digest([files, overrideDigest])
     }
 
     func candidates(jobs: Int) -> [Schedule] {
