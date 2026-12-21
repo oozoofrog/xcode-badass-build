@@ -138,8 +138,6 @@ def settings(name):
     if name in FRAMEWORKS:
         settings.update(DEFINES_MODULE="YES", MACH_O_TYPE="mh_dylib", DYLIB_INSTALL_NAME_BASE="@rpath",
                         LD_RUNPATH_SEARCH_PATHS=["@executable_path/Frameworks", "@loader_path/Frameworks"])
-    if name in FRAMEWORKS[:128]:
-        settings["EXCLUDED_SOURCE_FILE_NAMES"] = "*.ignore.swift"
     if name in EXTENSIONS + [WATCH]:
         settings["INFOPLIST_FILE"] = f"Sources/{name}/Info.plist"
     if name == APP:
@@ -152,6 +150,8 @@ def settings(name):
 
 
 class Project:
+    excluded = set(FRAMEWORKS[:128])
+
     def __init__(self, root, index, lint):
         self.root = root
         self.index = index
@@ -200,6 +200,7 @@ class Project:
 
     def target(self, name):
         folder = self.root / "Sources" / name
+        config = settings(name)
         folder.mkdir(parents=True)
         ext, content = source(name)
         filename = f"{name}.{ext}"
@@ -262,7 +263,8 @@ class Project:
                 synced.append(group)
             else:
                 sources.append(file(filename))
-            if name in FRAMEWORKS[:128]:
+            if name in self.excluded:
+                config["EXCLUDED_SOURCE_FILE_NAMES"] = "*.ignore.swift"
                 (folder / "Broken.ignore.swift").write_text('#error("excluded source was compiled")\n')
                 if not synced:
                     sources.append(file("Broken.ignore.swift"))
@@ -326,7 +328,7 @@ class Project:
         deps = [self.dependency(name, child) for child in dependencies]
         self.targets.append(self.add(
             "target/" + name, "PBXNativeTarget", name=name, productName=name,
-            buildConfigurationList=self.configurations(name, settings(name)), buildRules=[], buildPhases=phases,
+            buildConfigurationList=self.configurations(name, config), buildRules=[], buildPhases=phases,
             dependencies=deps, productReference=self.reference(name), productType="com.apple.product-type." + KIND[name],
             fileSystemSynchronizedGroups=synced))
 
@@ -347,7 +349,7 @@ class Project:
             archiveVersion="1", classes={}, objectVersion="77", rootObject=root, objects=self.objects)))
 
 
-def fixture(root, lint=None):
+def fixture(root, lint=None, project=Project):
     edges()
     workspace = root / "Generated.xcworkspace"
     schemes = workspace / "xcshareddata/xcschemes"
@@ -355,7 +357,7 @@ def fixture(root, lint=None):
     refs = "".join(f'<FileRef location="group:P{i:03}.xcodeproj"/>' for i in range(PROJECTS))
     (workspace / "contents.xcworkspacedata").write_text(f'<Workspace version="1.0">{refs}</Workspace>')
     for i in range(PROJECTS):
-        Project(root, i, lint).write()
+        project(root, i, lint).write()
     (schemes / "Client.xcscheme").write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme version="1.7">
   <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
@@ -441,10 +443,12 @@ def check_blockers(xbb, workspace):
         raise RuntimeError("Missing transitive impact or incorrect preflight comparison")
 
 
-def verify(app, edited, extra_frameworks=()):
+def verify(app, edited, extra_frameworks=(), static=()):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     expected = set()
     for name in [*FRAMEWORKS, *extra_frameworks]:
+        if name in static:
+            continue
         expected.add(app / "Frameworks" / (name + ".framework"))
     for name in EXTENSIONS:
         expected.add(app / "PlugIns" / product(name))
