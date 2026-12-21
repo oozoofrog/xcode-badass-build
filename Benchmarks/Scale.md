@@ -41,6 +41,8 @@
 
 ## 정확성 검사
 
+- `--preflight`에서 두 공유 프레임워크에 각각 지원하지 않는 빌드 단계와 잘못된 플랫폼 설정을 넣는다. 직접 오류는 두 건이고 의존성 때문에 보류되는 조합은 91개다. 53개 타깃과 메인 앱은 두 오류에 모두 영향을 받는다. 익명 보고서에서 두 원인의 영향을 따로 세고 원복한 계획과 비교한다.
+
 - 모든 단계에서 `codesign --verify --deep --strict`로 앱을 확인한다. 앱에 포함된 제품 목록과 리소스 번들 220개의 내용, 에셋 색상과 인텐트 정의 및 생성 타입, 주요 실행 파일의 문자열을 검사한다. 문서 카탈로그가 앱에 남으면 실패한다.
 - 앱과 `Kit114`의 문자열을 같은 길이의 다른 문자열로 바꿨다가 원복한다. 두 경우 모두 XBB는 코드 타깃 284개 중 283개를 재사용한다. 앱만 바꾸면 서명된 프레임워크 271개를 모두 재사용해야 한다.
 - 측정과 별도로 Swift 드라이버가 만든 217개 컴파일·링크 계획의 명령 인수를 비교한다. 출력 폴더 경로를 맞춘 뒤 인수 순서까지 같아야 한다.
@@ -65,3 +67,18 @@ python3 -B Scripts/check-performance.py --scale "$root/example/results.json"
 `verify-scale.py`에 `--generate-only`를 추가하면 생성과 사전 검사까지만 실행한다. `--with-lint`를 빼면 137개 스크립트 단계가 빠지므로 같은 조건의 측정으로 비교할 수 없다.
 
 `check-performance.py --scale`은 예열 이후 최소 다섯 쌍의 기록이 필요하다. 실행 순서와 시간, 스크립트 실행 수와 XBB 컴파일 수를 검사하고 중앙값을 다시 계산한다. 클린 빌드와 두 가지 변경 및 원복이 모두 3배 이상 빠르면 0, 목표 미달이면 1, 측정 기록이 불완전하면 2를 반환한다. 무변경 빌드는 합격 여부에 영향을 주지 않는다.
+
+## 외부 검토 예제 만들기
+
+[검토 예제](../Scripts/verify-review.py)는 위와 같은 워크스페이스에서 오류가 있는 계획과 정상 계획을 기록한다. 90개 타깃이 링크하는 `Kit114`의 함수 본문을 바꾸며 기본값과 병렬 타깃 수 6개, 16개를 세 차례씩 비교한다. 다른 빌드가 감지된 회차를 제외하고 세 차례 이상 남으면 선택한 프로필의 적용을 확인한다. 세 차례 미만이면 설정을 유지하는지 확인한다. 두 경우 모두 클린, 수정, 원복 빌드를 실행하고 서명과 제품 내용을 확인한다. 측정 횟수는 `--rounds 5`처럼 늘릴 수 있다.
+
+```bash
+run="$HOME/Builds/review-$(date +%s)"
+python3 -B Scripts/verify-review.py --xbb .build/release/xbb --output "$run"
+review="$run/review"
+.build/release/xbb review --report "$review/blocked.json" --compare "$review/preflight.json"
+.build/release/xbb review --report "$review"
+.build/release/xbb review --report "$review/clean.json" --compare "$review/edit.json"
+```
+
+외부 검토에는 `review` 폴더의 파일만 사용한다. 그 밖의 폴더에는 생성한 프로젝트, 빌드 산출물과 경로가 포함된 로컬 로그가 남는다.
