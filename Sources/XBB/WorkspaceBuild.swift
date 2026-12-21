@@ -88,7 +88,8 @@ extension WorkspaceGraph {
                     for url in task.importedFrameworks + task.target.embeddedFrameworks.map(\.source) {
                         task.frameworkSignatures[url] = signatures[url]
                     }
-                    task.libraries = try job.archives.map { id in
+                    task.libraries = try job.archives.compactMap { id in
+                        if jobs[id].compiler.target.isStaticFramework { return nil }
                         guard let artifact = archives[id] else { throw BuildError("Missing static library") }
                         return artifact
                     }
@@ -218,6 +219,7 @@ extension WorkspaceGraph {
             var dependencies = Set<Int>()
             var archives = Set<Int>()
             var imports = Set<URL>()
+            var runtime = Set<URL>()
             var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
             var plugins = [String: URL]()
@@ -264,15 +266,22 @@ extension WorkspaceGraph {
                     }
                     continue
                 }
-                if edge.kind == "link" {
+                let product = child.compiler.target
+                if product.isStaticFramework { inputs.staticFrameworks.insert(child.output) }
+                // An install-only static framework provides a module, but the final
+                // link is specified independently by the consuming image.
+                if edge.kind == "link" || (edge.kind == "copy" && product.isStaticFramework) {
                     for (module, url) in child.compiler.plugins { try register(module, url) }
-                    if child.compiler.target.isFramework {
+                    if product.isFramework {
                         imports.insert(child.output)
-                    } else if !child.compiler.target.isApp {
+                        if !product.isStaticFramework { runtime.insert(child.output) }
+                    }
+                    if edge.kind == "link", product.emitsArchive {
                         archives.insert(child.id)
                         archives.formUnion(child.archives)
                     }
                     imports.formUnion(child.compiler.importedFrameworks)
+                    runtime.formUnion(child.compiler.runtimeFrameworks)
                     binaryImports.formUnion(child.compiler.binaryImports)
                 }
                 if edge.kind == "copy", child.output.pathExtension == "appex" {
@@ -280,7 +289,7 @@ extension WorkspaceGraph {
                         throw ProjectError.invalid("Extension and host SDK mismatch in \(target.name)")
                     }
                     let own = child.compiler.target.embeddedFrameworks.map(\.source)
-                    required.formUnion(Set(child.compiler.importedFrameworks).subtracting(own))
+                    required.formUnion(child.compiler.runtimeFrameworks.subtracting(own))
                     required.formUnion(
                         Set(child.compiler.binaryImports.filter(\.dynamic).map(\.library)).subtracting(own))
                 }
@@ -326,6 +335,9 @@ extension WorkspaceGraph {
                 target: item, settings: settings, options: local, tools: platform,
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
+            compiler.runtimeFrameworks = runtime
+            let archiveIDs = archives.sorted()
+            compiler.linkedStaticFrameworks = archiveIDs.map { jobs[$0].compiler.target }.filter(\.isStaticFramework)
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
             if let context, !item.scripts.isEmpty {
@@ -341,10 +353,10 @@ extension WorkspaceGraph {
             context?.stage = .embed
             if target.isApplication {
                 let embeds = Set(item.embeddedFrameworks.map(\.source))
-                imports.formUnion(compiler.binaryImports.filter(\.dynamic).map(\.library))
-                guard required.union(imports).isSubset(of: embeds),
+                runtime.formUnion(compiler.binaryImports.filter(\.dynamic).map(\.library))
+                guard required.union(runtime).isSubset(of: embeds),
                     try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
-                        || imports.isEmpty
+                        || runtime.isEmpty
                 else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
             }
             context?.stage = .output
@@ -357,7 +369,7 @@ extension WorkspaceGraph {
             }
             let folder = id == root ? directory : work.appending(path: "products/\(try digest(wrapper))")
             let job = Job(
-                id: jobs.count, node: id, dependencies: dependencies, archives: archives.sorted(), compiler: compiler,
+                id: jobs.count, node: id, dependencies: dependencies, archives: archiveIDs, compiler: compiler,
                 output: folder.appending(path: wrapper))
             jobs.append(job)
             return job

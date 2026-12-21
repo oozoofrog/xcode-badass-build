@@ -156,7 +156,9 @@ extension Project {
 extension Compiler {
     var binaryLinks: [BinarySlice] {
         var seen = Set<URL>()
-        return (target.binaryLinks + libraries.flatMap(\.binaryLinks)).filter { seen.insert($0.library).inserted }
+        let links =
+            target.binaryLinks + linkedStaticFrameworks.flatMap(\.binaryLinks) + libraries.flatMap(\.binaryLinks)
+        return links.filter { seen.insert($0.library).inserted }
     }
 
     var binaryImports: [BinarySlice] {

@@ -17,7 +17,7 @@ OLD = b"workspace-framework-original"
 NEW = b"workspace-framework-modified"
 
 
-def fixture(root):
+def fixture(root, static=()):
     targets = {
         "Core": ("framework", [], f'public let greeting = "{OLD.decode()}"'),
         "Assets": ("bundle", [], ""),
@@ -30,6 +30,8 @@ def fixture(root):
     (root / "Workspace.swift").write_text(
         f'import ProjectDescription\nlet workspace = Workspace(name: "Example", projects: {json.dumps(list(targets))})\n')
     for name, (product, dependencies, swift) in targets.items():
+        if name in static:
+            product = "staticFramework"
         directory = root / name
         sources = directory / "Sources"
         sources.mkdir(parents=True)

@@ -270,6 +270,43 @@ final class WorkspaceGraphTests: XCTestCase {
             try load(app.replacingOccurrences(of: "/Watch", with: "/../Watch"), ["a": ext, "b": watch]))
     }
 
+    func testInstallOnlyDependenciesRequireStaticFrameworksAndTheTuistDestination() throws {
+        let sources = """
+            src = { isa = PBXSourcesBuildPhase; files = (source); };
+            source = { isa = PBXBuildFile; fileRef = swift; };
+            swift = { isa = PBXFileReference; path = Source.swift; sourceTree = SOURCE_ROOT; };
+            """
+        for (linkage, folder, mask, deployment, valid) in [
+            ("staticlib", "16", "8", "1", true), ("mh_dylib", "16", "8", "1", false),
+            ("staticlib", "10", "8", "1", false), ("staticlib", "16", "8", "0", false),
+            ("staticlib", "16", "1", "1", false), ("staticlib", "10", "2147483647", "0", false),
+        ] {
+            let client = project(
+                "Client", "Client.app", type: "application", phases: "src,copy",
+                objects: sources + """
+                    copy = { isa = PBXCopyFilesBuildPhase; name = Dependencies; files = (dep);
+                        buildActionMask = \(mask); dstSubfolderSpec = \(folder);
+                        runOnlyForDeploymentPostprocessing = \(deployment); };
+                    dep = { isa = PBXBuildFile; fileRef = ref; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
+                    ref = { isa = PBXFileReference; path = Core.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                    """)
+            let core = project("Core", "Core.framework", phases: "src", objects: sources)
+                .replacingOccurrences(
+                    of: "name = Debug;", with: "name = Debug; buildSettings = { MACH_O_TYPE = \(linkage); };")
+            let graph = try workspace(["Client": client, "Core": core])
+            let root = graph.projects[0].root
+            try Data("public let a = 1".utf8).write(to: root.appending(path: "Source.swift"))
+            let options = try Options([
+                "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path,
+                "--target", "Client", "--preflight",
+            ])
+            let check = try graph.preflight(options)
+            XCTAssertEqual(check.checks.compactMap(\.name), ["Core", "Client"])
+            XCTAssertEqual(check.ready, valid, check.review)
+            XCTAssertEqual(check.checks.last?.stage, valid ? nil : .copy)
+        }
+    }
+
     func testRemoteTargetAndProductProxiesUseThePortalAndScopedIDs() throws {
         let app = project(
             "Client", "Client.app", type: "application", phases: "link", dependencies: "dep",

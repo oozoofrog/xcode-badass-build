@@ -9,6 +9,7 @@ struct EmbeddedFramework: Hashable, Sendable {
 /// are independent of the file references used to link or copy their products.
 struct WorkspaceInputs {
     var products = [String: URL]()
+    var staticFrameworks = Set<URL>()
     var excluded = Set<String>()
     var settings: [String: String]?
     var filter: SourceFileFilter?
@@ -62,6 +63,9 @@ struct BuildTarget: Sendable {
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
     var isStaticFramework: Bool { isFramework && settings["MACH_O_TYPE"] == "staticlib" }
     var emitsArchive: Bool { !isApp || isStaticFramework }
+    var frameworkNames: [String] {
+        frameworks + linkedFrameworks.map { $0.deletingPathExtension().lastPathComponent }
+    }
     var reportKind: String {
         if settings["XBB_WATCH_CONTAINER"] == "YES" { return "container" }
         if isHostTool { return "tool" }
@@ -601,15 +605,19 @@ struct Project {
                 guard paths.count == files.count else {
                     throw ProjectError.unsupported("Unresolved PBXCopyFilesBuildPhase in \(target.name)")
                 }
-                // Tuist also orders bundled resources and static XCFrameworks via install-only phases.
+                // Tuist uses an install-only Products Directory phase to order inputs for a normal build.
                 if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
                     try phase.string("buildActionMask") == "8", path.isEmpty,
-                    (folder == "16" && paths.allSatisfy({ $0.pathExtension == "bundle" }))
+                    (folder == "16"
+                        && paths.allSatisfy({
+                            $0.pathExtension == "bundle" || workspace.staticFrameworks.contains($0)
+                        }))
                         || installOnly.count == files.count
                 {
                     continue
                 }
-                guard installOnly.isEmpty, target.isApplication || target.isAppExtension,
+                guard installOnly.isEmpty, workspace.staticFrameworks.isDisjoint(with: paths),
+                    target.isApplication || target.isAppExtension,
                     try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
                     try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0"
                 else { throw ProjectError.unsupported("Unsupported workspace embed phase in \(target.name)") }

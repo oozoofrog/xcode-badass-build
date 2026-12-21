@@ -65,6 +65,8 @@ struct Compiler {
     let triple: String
     var libraries: [Artifact]
     var importedFrameworks: [URL] = []
+    var runtimeFrameworks = Set<URL>()
+    var linkedStaticFrameworks = [BuildTarget]()
     var frameworkSignatures = [URL: FrameworkSignature]()
     var driverTemplates: DriverTemplates?
     var workspaceSchedule: Schedule?
@@ -162,9 +164,10 @@ struct Compiler {
         let archive = target.emitsArchive
         let binary = dir.appendingPathComponent(archive ? "lib\(name).a" : "executable")
         let module = swift.isEmpty ? nil : dir.appendingPathComponent("\(name).swiftmodule")
+        func isCxx(_ file: URL) -> Bool { ["mm", "cpp", "cc", "cxx"].contains(file.pathExtension) }
         let usesCxx =
-            other.contains { ["mm", "cpp", "cc", "cxx"].contains($0.pathExtension) }
-            || libraries.contains(where: \.usesCxx)
+            other.contains(where: isCxx) || libraries.contains(where: \.usesCxx)
+            || linkedStaticFrameworks.contains { $0.sources.contains(where: isCxx) }
         let state = work.appendingPathComponent("compile.json")
         let shape = work.appendingPathComponent("plan")
         let headerKey = try prepareHeaders()
@@ -172,7 +175,9 @@ struct Compiler {
         let previous = Record.read(state)
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "LIBRARY_SEARCH_PATHS"]
-        let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
+        let usesSwiftDriver =
+            !swift.isEmpty || libraries.contains { $0.module != nil }
+            || linkedStaticFrameworks.contains { $0.sources.contains { $0.pathExtension == "swift" } }
         var flags = archive ? [] : try list("OTHER_LDFLAGS")
         // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
         if flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
@@ -236,7 +241,7 @@ struct Compiler {
             let output = try headerKey.isEmpty ? signature : digest([signature, headerKey])
             return Artifact(
                 binary: binary, module: module, signature: output, moduleKey: moduleKey,
-                frameworks: target.frameworks, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
+                frameworks: target.frameworkNames, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
                 headers: try moduleHeaders(), binaryLinks: binaryLinks)
         }
         var link = frameworkPaths
@@ -247,10 +252,11 @@ struct Compiler {
             }
             link += libraries.reversed().map { $0.binary.path }
             link += binaryLinks.filter { !$0.framework }.map { $0.binary.path }
-            let local = (target.linkedFrameworks + frameworkLinks).map { $0.deletingPathExtension().lastPathComponent }
-            let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks) + local)
+            let linkTargets = [target] + linkedStaticFrameworks
+            let local = frameworkLinks.map { $0.deletingPathExtension().lastPathComponent }
+            let frameworks = Set(linkTargets.flatMap(\.frameworkNames) + libraries.flatMap(\.frameworks) + local)
             for framework in frameworks.sorted() { link += ["-framework", framework] }
-            var sdkLibraries = Set(target.sdkLibraries + libraries.flatMap(\.sdkLibraries))
+            var sdkLibraries = Set(linkTargets.flatMap(\.sdkLibraries) + libraries.flatMap(\.sdkLibraries))
             if usesCxx { sdkLibraries.insert("c++") }
             link += sdkLibraries.sorted().map { "-l" + $0 }
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
