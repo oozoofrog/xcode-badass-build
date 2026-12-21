@@ -246,6 +246,9 @@ func component(_ value: String) throws -> String {
 @main
 enum CLI {
     static func main() async {
+        // A tool such as actool can inherit stdout and write between two
+        // buffer flushes. Keep short progress records intact in redirected logs.
+        setlinebuf(stdout)
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--help") || args.contains("-h") {
             print(Options.usage)

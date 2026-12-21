@@ -596,6 +596,23 @@ def check_invalidation(root, command, app):
         raise RuntimeError("Damaged signatures were not selectively regenerated")
 
 
+def xbb_events(path):
+    # Child processes write to the same log as XBB. Count target decisions
+    # from the trace even if a tool interrupts or imitates a progress message.
+    report = json.loads(path.read_bytes())
+    decisions = report["compilation"]
+    targets = {t["id"] for t in report["targets"] if t["kind"] != "bundle"}
+    if (report["format"] != "xbb.build.1" or not report["success"] or len(report["targets"]) != len(KIND)
+            or len(decisions) != len(KIND) - len(BUNDLES) or len(targets) != len(decisions)
+            or {d["target"] for d in decisions} != targets):
+        raise RuntimeError(f"Incomplete XBB trace. See {path}")
+    reasons = collections.Counter(d["reason"] for d in decisions)
+    compiled = [d for d in decisions if d["reason"] not in {"unchanged", "relink"}]
+    clang = sum(d["mode"] == "clang" for d in compiled)
+    return dict(swift=len(compiled) - clang, clang=clang, relink=reasons["relink"], code_hits=reasons["unchanged"],
+                scripts=sum(t["tool"] == "script" for t in report["tools"]))
+
+
 def cycle(root, workspace, xbb, engine, index, lint):
     output = root / f"{engine}-{index}"
     if engine == "xbb":
@@ -623,19 +640,18 @@ def cycle(root, workspace, xbb, engine, index, lint):
                 if file.read_bytes() != data:
                     file.write_bytes(data)
             path = root / f"{engine}-{index}-{step}.log"
-            # Child diagnostics can split buffered parent stdout mid-line.
+            trace = path.with_suffix(".json")
+            command = [*cmd, "--report", trace] if engine == "xbb" else cmd
             with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as errors:
                 started_at = time.time()
                 start = time.perf_counter()
-                result = subprocess.run(cmd, cwd=root, stdout=log, stderr=errors)
+                result = subprocess.run(command, cwd=root, stdout=log, stderr=errors)
                 seconds = round(time.perf_counter() - start, 4)
             if result.returncode:
                 raise RuntimeError(f"{engine} failed. See {path}")
             text = path.read_text(errors="replace")
             if engine == "xbb":
-                events = dict(swift=text.count("[swift "), clang=text.count("[clang]"),
-                              relink=text.count("[relink]"), code_hits=text.count("[reuse code]"),
-                              scripts=text.count("[script]"))
+                events = xbb_events(trace)
                 if step in ("first-noop", "noop") and (events["code_hits"] != 284 or events["scripts"]):
                     raise RuntimeError(f"Unexpected work. See {path}")
                 if step == "clean" and lint and (events["scripts"] != 137 or len(list(output.rglob("*.stamp"))) != 137):

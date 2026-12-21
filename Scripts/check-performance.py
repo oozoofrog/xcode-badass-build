@@ -82,7 +82,7 @@ def scale(file):
                 if engine == "xbb":
                     expected = (225, 59, 0) if step == "clean" else (0, 0, 284) if "noop" in step else (1, 0, 283)
                     require((sample["swift"], sample["clang"], sample["code_hits"]) == expected
-                            and sample["relink"] == 0, f"unexpected XBB work in {step}")
+                            and sample["relink"] == 0, f"unexpected XBB work in round {i}, {step}")
     for step in steps:
         medians = [statistics.median(row["samples"][engine][step]["seconds"] for row in rounds[1:])
                    for engine in ENGINES]
