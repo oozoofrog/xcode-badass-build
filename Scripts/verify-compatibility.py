@@ -26,7 +26,9 @@ let project = Project(name: "Suite", targets: [
             ],
             dependencies: [.target(name: "Glance"), .target(name: "Watch"), .target(name: "StaticKit"),
                            .target(name: "MixedKit")],
-            settings: .settings(base: ["SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/Bridge.h"])),
+            settings: .settings(base: ["SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/Bridge.h",
+                                      "CODE_SIGN_ENTITLEMENTS": "$(SRCROOT)/Messages.entitlements",
+                                      "DEVELOPMENT_TEAM": "EXAMPLE001"])),
     .target(name: "CStuff", destinations: .iOS, product: .framework, bundleId: "org.example.CStuff",
             deploymentTargets: .iOS("17.0"), sources: ["Library.m"],
             headers: .headers(public: ["Library.h"], private: ["Private.h"])),
@@ -39,7 +41,7 @@ let project = Project(name: "Suite", targets: [
             infoPlist: .extendingDefault(with: ["NSExtension": .dictionary([
                 "NSExtensionPointIdentifier": "com.apple.usernotifications.service",
                 "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).Service"
-            ])]), sources: ["Glance.swift"]),
+            ])]), sources: ["Glance.swift"], dependencies: [.target(name: "StaticKit")]),
     .target(name: "Watch", destinations: .watchOS, product: .app, bundleId: "org.example.Messages.watchkitapp",
             deploymentTargets: .watchOS("10.0"),
             infoPlist: .extendingDefault(with: ["WKCompanionAppBundleIdentifier": "org.example.Messages"]),
@@ -52,6 +54,7 @@ let project = Project(name: "Suite", targets: [
 SOURCES = {
     "Tuist.swift": "import ProjectDescription\nlet tuist = Tuist()\n",
     "Project.swift": PROJECT,
+    "Messages.entitlements": plistlib.dumps({"keychain-access-groups": ["$(AppIdentifierPrefix)shared"]}).decode(),
     "Banner.txt": "First banner",
     "Library.h": "const char *message(void);\n",
     "Private.h": '#include "Internal.h"\n',
@@ -82,9 +85,10 @@ import MixedKit
 }
 """,
     "Glance.swift": """import UserNotifications
+import StaticKit
 
 final class Service: UNNotificationServiceExtension {
-    let text = "notification-extension-original"
+    let text = "notification-extension-original" + greeting()
 }
 """,
     "Watch.swift": """import SwiftUI
@@ -126,6 +130,15 @@ def verify(root, edited=""):
         if ("WATCHOSSIMULATOR" if platform == "WatchSimulator" else "IOSSIMULATOR") not in commands:
             raise RuntimeError(f"Incorrect simulator platform in {folder}")
     image = (app / "Messages").read_bytes()
+    if not all(key in image for key in (b"__entitlements", b"__ents_der", b"EXAMPLE001.org.example.Messages",
+                                        b"EXAMPLE001.shared")):
+        raise RuntimeError("Missing simulator entitlements")
+    service = (app / "PlugIns/Glance.appex/Glance").read_bytes()
+    if b"_NSExtensionMain" not in service:
+        raise RuntimeError("Missing extension entry point")
+    if (b"archive-message-original" in service, b"archive-message-modified" in service) != (
+            edited != "archive-message", edited == "archive-message"):
+        raise RuntimeError("Stale static library in the extension")
     for name in ("public-header", "bridged-value"):
         if ((name + "-original").encode() in image, (name + "-modified").encode() in image) != (
                 edited != name, edited == name):
@@ -161,6 +174,16 @@ struct Inbox: AppIntent {
         if ("/appintentsnltrainingprocessor " in log) != (step != "body"):
             raise RuntimeError("Unexpected App Intents training decision for " + step)
         verify(root)
+    archive = root / "StaticKit.swift"
+    text = archive.read_text()
+    for step, source, marker in [("edit", text.replace("-original", "-modified"), "archive-message"),
+                                 ("restore", text, "")]:
+        archive.write_text(source)
+        log = run(root, "intent-relink-" + step, *command, "--verbose")
+        if ("[relink] Messages" not in log or "[relink] Glance" not in log
+                or "/appintentsmetadataprocessor " not in log or b"Visit Outbox" not in actions.read_bytes()):
+            raise RuntimeError("Expected link-only updates with App Intents metadata")
+        verify(root, marker)
     host.write_text(original)
     run(root, "intent-restore", *command)
     if actions.exists():
@@ -331,6 +354,8 @@ def main():
         log = run(root, "edit-" + source, *command)
         if source == "Internal.h" and "[relink] MixedKit" not in log:
             raise RuntimeError("Expected a link-only update of the mixed framework")
+        if source == "StaticKit.swift" and ("[relink] Messages" not in log or "[relink] Glance" not in log):
+            raise RuntimeError("Expected link-only updates of the app and its extension")
         verify(root, marker)
         path.write_text(original)
         if source.endswith(".h"):

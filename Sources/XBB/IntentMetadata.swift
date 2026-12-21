@@ -28,8 +28,13 @@ extension Compiler {
         for (i, key) in keys.enumerated() {
             outputs[key, default: [:]]["const-values"] = dir.appendingPathComponent("\(i).swiftconstvalues").path
         }
+        return ["-emit-const-values", "-const-gather-protocols-list", list.path]
+    }
+
+    // The .swiftconstvalues belong to the object files. Regenerate the linker's
+    // dependency file and embedded entitlements even when reusing those objects.
+    func metadataLinkFlags(dir: URL) throws -> [String] {
         var flags = [
-            "-emit-const-values", "-const-gather-protocols-list", list.path,
             "-Xlinker", "-dependency_info", "-Xlinker", dir.appendingPathComponent("dependencies.dat").path,
         ]
         if let path = settings["CODE_SIGN_ENTITLEMENTS"], settings["XBB_SIMULATED_ENTITLEMENTS"] == "YES" {

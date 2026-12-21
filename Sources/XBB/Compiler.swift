@@ -225,10 +225,8 @@ struct Compiler {
         // Static archives are consumed only by the final link. Swift imports the
         // serialized modules, including inlinable bodies, of the entire dependency closure.
         let imports = libraries.compactMap(\.moduleKey)
-        let separateLink =
-            !swift.isEmpty && cacheable && imports.count == libraries.count
-            && settings["XBB_INTENTS"] != "YES" && settings["WRAPPER_EXTENSION"] != "appex"
-            && (settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? "").isEmpty
+        // cacheable requires a verified dependency scan for any bridging header.
+        let separateLink = !swift.isEmpty && cacheable && imports.count == libraries.count
         func artifact(_ signature: String) throws -> Artifact {
             var moduleKey: String?
             if separateLink, !target.isApp, let module { moduleKey = try fingerprint([module]) }
@@ -374,7 +372,7 @@ struct Compiler {
         let objects = try driverInputs(
             clangObjects, list: dir.appending(path: "clang-objects.rsp"), archive: swift.isEmpty && !target.isApp)
         // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
-        let imageFlags =
+        var imageFlags =
             module.map {
                 [
                     target.isFramework ? "-emit-library" : "-emit-executable",
@@ -382,6 +380,19 @@ struct Compiler {
                     "-Xclang-linker", "-isysroot", "-Xclang-linker", tools.root,
                 ]
             } ?? []
+        if module != nil, target.isApp {
+            if settings["WRAPPER_EXTENSION"] == "appex" {
+                let watch = settings["XBB_WATCH_EXTENSION"] == "YES"
+                imageFlags += [
+                    "-application-extension", "-Xlinker", "-e", "-Xlinker",
+                    watch ? "_WKExtensionMain" : "_NSExtensionMain",
+                ]
+                if watch { imageFlags += ["-framework", "WatchKit"] }
+            }
+            if settings["XBB_INTENTS"] == "YES" {
+                imageFlags += try metadataLinkFlags(dir: dir)
+            }
+        }
         if relink {
             let names = whole ? ["module.o"] : swift.indices.map { "swift-\($0).o" }
             let files = names.map { dir.appendingPathComponent($0) }
@@ -432,14 +443,6 @@ struct Compiler {
                         }
                     }
                 }
-            }
-            if settings["WRAPPER_EXTENSION"] == "appex" {
-                let watch = settings["XBB_WATCH_EXTENSION"] == "YES"
-                args += [
-                    "-application-extension", "-Xlinker", "-e", "-Xlinker",
-                    watch ? "_WKExtensionMain" : "_NSExtensionMain",
-                ]
-                if watch { args += ["-framework", "WatchKit"] }
             }
             if settings["XBB_INTENTS"] == "YES" {
                 args += try metadataFlags(dir: dir, sources: swift, outputs: &outputs, whole: whole)

@@ -52,19 +52,28 @@ final class IntegrationTests: XCTestCase {
         try write("main.swift", "import Display\nprint(result() + Int(offset()))")
         try write("Bridge.h", "int offset(void);\n#define OFFSET 1")
         try write("Helper.c", "#include \"Bridge.h\"\nint offset(void) { return OFFSET; }")
-        let options = try Options(["build", "--project", root.appendingPathComponent("Example.xcodeproj").path])
+        var options = try Options(["build", "--project", root.appendingPathComponent("Example.xcodeproj").path])
         let runner = Runner(directory: root, verbose: false)
-        func run() async throws -> String {
+        func run(_ expected: String) async throws -> String {
+            let trace = BuildTrace(["Model", "Display", "Example"])
+            options.trace = trace
             let app = try await build(options)
+            let event = try XCTUnwrap(trace.snapshot().1.last)
+            XCTAssertEqual(event.reason, expected)
+            XCTAssertEqual(event.rewrittenObjects.isEmpty, expected == "relink")
+            try runner.run("/usr/bin/codesign", ["--verify", "--strict", app.path])
             return try runner.execute(app.appendingPathComponent("Contents/MacOS/Example").path, [], capture: true)
         }
-        let value43 = try await run()
+        let value43 = try await run("fresh")
         XCTAssertEqual(value43, "43")
         try write("Math/Sources/Model/Model.swift", "package func number() -> Int { 25 }")
-        let value51 = try await run()
+        let value51 = try await run("relink")
         XCTAssertEqual(value51, "51")
+        try write("Helper.c", "#include \"Bridge.h\"\nint offset(void) { return 2 * OFFSET; }")
+        let value52 = try await run("relink")
+        XCTAssertEqual(value52, "52")
         try write("Bridge.h", "int offset(void);\n#define OFFSET 5")
-        let value55 = try await run()
-        XCTAssertEqual(value55, "55")
+        let value60 = try await run("plan-change")
+        XCTAssertEqual(value60, "60")
     }
 }

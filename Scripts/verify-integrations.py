@@ -136,6 +136,9 @@ def main():
             raise RuntimeError("Expected to recompile only the app after a nested bridging header changed")
         if label.startswith("Host") and counts["unchanged"] < 279:
             raise RuntimeError("A macro edit invalidated unrelated targets")
+        if label.split("-")[0] in vendor["KINDS"] and (
+                not counts["relink"] or counts.keys() - {"unchanged", "relink"}):
+            raise RuntimeError("A binary-only vendor update recompiled source files")
 
     build("clean")
     build("noop")
