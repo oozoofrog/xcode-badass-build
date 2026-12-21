@@ -39,17 +39,19 @@ def commands(xbb, project, area, cache):
                        f"SYMROOT={products}", f"OBJROOT={objects}", f"DSTROOT={derived}/dst",
                        f"SHARED_PRECOMPS_DIR={objects}/PrecompiledHeaders", "-showBuildTimingSummary", "build"],
         "xbb": [str(xbb), "build", "--project", str(project), "--target", "RunnersHeart",
-                "--configuration", "Debug", "--sdk", "iphonesimulator", "--build-dir", str(area / "output"), "--verbose"],
+                "--configuration", "Debug", "--sdk", "iphonesimulator", "--build-dir", str(area / "output"),
+                "--no-profile", "--verbose"],
     }
 
 
 def timed(command, cwd, log):
     print(f"  {log.name}", flush=True)
     with log.open("wb") as sink:
+        started_at = time.time()
         start = time.perf_counter_ns()
         result = subprocess.run(command, cwd=cwd, stdout=sink, stderr=subprocess.STDOUT)
         seconds = (time.perf_counter_ns() - start) / 1e9
-    record = {"seconds": seconds, "log": log.name, "exit_code": result.returncode}
+    record = {"started_at_unix": started_at, "seconds": seconds, "log": log.name, "exit_code": result.returncode}
     print(f"    {seconds:.3f} s, exit {result.returncode}", flush=True)
     return record
 

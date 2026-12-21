@@ -550,6 +550,7 @@ def cycle(root, workspace, xbb, engine, index, lint):
             path = root / f"{engine}-{index}-{step}.log"
             # Child diagnostics can split buffered parent stdout mid-line.
             with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as errors:
+                started_at = time.time()
                 start = time.perf_counter()
                 result = subprocess.run(cmd, cwd=root, stdout=log, stderr=errors)
                 seconds = round(time.perf_counter() - start, 4)
@@ -574,7 +575,7 @@ def cycle(root, workspace, xbb, engine, index, lint):
                                        or (lint and events["scripts"] != 137)):
                     raise RuntimeError(f"Unexpected Xcode graph. See {path}")
             verify(app, edited)
-            samples[step] = dict(seconds=seconds, **events)
+            samples[step] = dict(started_at_unix=started_at, seconds=seconds, **events)
             print(index, engine, step, seconds, file=sys.stderr, flush=True)
         if engine == "xbb" and index == 0:
             check_driver(root, cmd, output)
