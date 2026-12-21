@@ -52,12 +52,14 @@ struct WorkspacePreflight: Codable {
         let name: String?
         let detail: String?
         let blockedBy: [WorkspaceGraph.Destination]?
+        var origin: XBBSource?
 
         var destination: WorkspaceGraph.Destination { .init(target: id, sdk: sdk) }
         var issue: String { status.rawValue + (stage.map { "  " + $0.rawValue } ?? "") }
     }
     let format: Format
     let checks: [Check]
+    var xbbID: String?
     var ready: Bool { !checks.isEmpty && checks.allSatisfy { $0.status == .planned } }
 
     static func readIfPresent(_ file: URL) throws -> Self? {
@@ -65,10 +67,12 @@ struct WorkspacePreflight: Codable {
         guard let report = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
         var seen = Set<WorkspaceGraph.Destination>()
         var failures = Set<WorkspaceGraph.Destination>()
-        guard !report.checks.isEmpty else { throw BuildError("Empty preflight report") }
+        guard !report.checks.isEmpty, report.xbbID.map({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }) ?? true
+        else { throw BuildError("Invalid preflight report") }
         for check in report.checks {
             guard check.id >= 0, seen.insert(check.destination).inserted, check.scripts >= 0,
                 check.status == .planned || check.scripts == 0,
+                check.origin == nil || check.stage != nil,
                 check.stage == nil || (check.status != .planned && check.status != .blocked)
             else { throw BuildError("Invalid preflight check") }
             if let causes = check.blockedBy {
@@ -97,7 +101,8 @@ struct WorkspacePreflight: Codable {
         }
         for check in errors.sorted(by: { impact[$0.destination, default: 0] > impact[$1.destination, default: 0] }) {
             let count = impact[check.destination].map { "  blocks \($0)" } ?? ""
-            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  \(check.issue)\(count)")
+            let site = check.origin.map { "  \($0.label)" } ?? ""
+            lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  \(check.issue)\(count)\(site)")
         }
         for check in checks where check.status == .blocked {
             lines.append("inspect id \(check.id)  \(check.sdk.rawValue)  blocked")
@@ -116,6 +121,9 @@ struct WorkspacePreflight: Codable {
             "Direct failures  \(errors.count) -> \(other.errors.count)",
         ]
         let before = Dictionary(grouping: errors, by: \.issue)
+        if let xbbID, let next = other.xbbID {
+            lines.append("XBB binary " + (xbbID == next ? "unchanged" : "changed"))
+        }
         let after = Dictionary(grouping: other.errors, by: \.issue)
         for issue in Set(before.keys).union(after.keys).sorted() {
             lines.append("  \(issue)  \(before[issue]?.count ?? 0) -> \(after[issue]?.count ?? 0)")
@@ -155,8 +163,8 @@ extension WorkspaceGraph {
                         ? nil
                         : context.blockers.sorted {
                             $0.target == $1.target ? $0.sdk.rawValue < $1.sdk.rawValue : $0.target < $1.target
-                        }))
+                        }, origin: error.flatMap(XBBSource.init)))
         }
-        return WorkspacePreflight(format: .v1, checks: checks)
+        return WorkspacePreflight(format: .v1, checks: checks, xbbID: try? executableID())
     }
 }

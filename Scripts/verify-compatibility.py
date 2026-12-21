@@ -313,7 +313,7 @@ def main():
     (root / "Fail").touch()
     failure = run(root, "failure", *command, "--report", "failure.json", fails=True)
     failed = run(root, "review-failure", args.xbb.resolve(), "review", "--report", "failure.json")
-    if "Build failed" not in failed or "script exited" not in failed:
+    if "Build failed" not in failed or "script exited" not in failed or "XBB ScriptPhase.swift:" not in failed:
         raise RuntimeError("Missing failed script in build review")
     if "Install Banner" not in failure or banner.read_text() != "First banner":
         raise RuntimeError("Failed post-processing replaced the last signed app")

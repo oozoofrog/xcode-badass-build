@@ -54,7 +54,7 @@ final class XCConfigTests: XCTestCase {
             "Config/Project.xcconfig": "#include \"Missing.xcconfig\""
         ]) { project in
             XCTAssertThrowsError(try settings(project)) { error in
-                guard case ProjectError.invalid(let detail) = error else {
+                guard case ProjectError.invalid(let detail, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("Config/Project.xcconfig:1"))
@@ -69,7 +69,7 @@ final class XCConfigTests: XCTestCase {
             "Config/Nested.xcconfig": "#include? \"../Config/Project.xcconfig\"",
         ]) { project in
             XCTAssertThrowsError(try settings(project)) { error in
-                guard case ProjectError.invalid(let detail) = error else {
+                guard case ProjectError.invalid(let detail, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("cycle"))
@@ -85,7 +85,7 @@ final class XCConfigTests: XCTestCase {
             "Config/Optional.xcconfig": "// Comment\nFLAGS[arch=arm64] = unsupported",
         ]) { project in
             XCTAssertThrowsError(try settings(project)) { error in
-                guard case ProjectError.unsupported(let detail) = error else {
+                guard case ProjectError.unsupported(let detail, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("Config/Optional.xcconfig:2"))
@@ -128,7 +128,7 @@ final class XCConfigTests: XCTestCase {
             try fixture(files: ["Config/Project.xcconfig": "", "Target.xcconfig": ""], targetReference: reference) {
                 project in
                 XCTAssertThrowsError(try settings(project), reference) { error in
-                    guard case ProjectError.invalid(let detail) = error else {
+                    guard case ProjectError.invalid(let detail, _, _) = error else {
                         return XCTFail("Unexpected error \(error)")
                     }
                     XCTAssertTrue(detail.contains(diagnostic), detail)

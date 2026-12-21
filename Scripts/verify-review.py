@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -42,6 +43,9 @@ def main():
     run("export", "export", *shared, "--to", export)
     for name in ("blocked.json", "preflight.json"):
         shutil.copyfile(root / name, export / name)
+    blocked = json.loads((export / "blocked.json").read_bytes())
+    if sum("origin" in row for row in blocked["checks"]) != 2:
+        raise RuntimeError("Expected the XBB rejection sites of both independent failures")
     review = run("review", "review", "--report", export)
     report = json.loads((export / "report.json").read_text())
     samples = report["samples"]
@@ -75,7 +79,10 @@ def main():
     for first, second in [("blocked", "preflight"), ("clean", "edit"), ("edit", "restore")]:
         run("compare-" + first, "review", "--report", export / (first + ".json"),
             "--compare", export / (second + ".json"))
+    identity = hashlib.sha256(xbb.read_bytes()).hexdigest()
     for path in export.iterdir():
+        if path.suffix == ".json" and json.loads(path.read_bytes()).get("xbbID") != identity:
+            raise RuntimeError(f"Wrong XBB identity in {path}")
         if any(s in path.read_text() for s in (str(area), "/Users/", "/Volumes/", "Kit114", "Client.app", "Sandbox(Team)")):
             raise RuntimeError(f"Local data in {path}")
     print(f"Verified offline diagnostics, tuning ({kept}/{args.rounds} rounds) and build reports in {export}")

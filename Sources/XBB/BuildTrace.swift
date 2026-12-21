@@ -1,5 +1,36 @@
 import Foundation
 
+/// Only the XBB call site can leave the machine. Never parse a filename
+/// or diagnostic from the project, compiler output or localized error text.
+struct XBBSource: RawRepresentable, Codable, Equatable {
+    let rawValue: String
+
+    init?(rawValue: String) {
+        guard rawValue.wholeMatch(of: /[A-Za-z][A-Za-z0-9_]{0,63}:[1-9][0-9]{0,6}/) != nil else { return nil }
+        self.rawValue = rawValue
+    }
+
+    init?(_ error: Error) {
+        let fileID: String
+        let line: Int
+        if let error = error as? BuildError {
+            (fileID, line) = (error.file, error.line)
+        } else if let error = error as? ProjectError {
+            switch error {
+            case .invalid(_, let file, let n), .unsupported(_, let file, let n),
+                .configuration(_, let file, let n), .target(_, let file, let n):
+                (fileID, line) = (file, n)
+            }
+        } else {
+            return nil
+        }
+        guard let name = fileID.wholeMatch(of: /XBB\/([A-Za-z][A-Za-z0-9_]*)\.swift/)?.1 else { return nil }
+        self.init(rawValue: "\(name):\(line)")
+    }
+
+    var label: String { "XBB " + rawValue.replacingOccurrences(of: ":", with: ".swift:") }
+}
+
 /// A closed set of build decisions. A report never supplies executable paths or flags.
 enum Schedule: Hashable, Codable {
     case baseline, whole, incremental
@@ -145,14 +176,16 @@ final class BuildTrace: @unchecked Sendable {
             elapsedMs: milliseconds(since.duration(to: .now)))
         lock.withLock { intervals.append(interval) }
     }
-    func report(success: Bool, jobs: Int) -> BuildReport {
+    func report(jobs: Int, error: Error? = nil) -> BuildReport {
         let elapsed = milliseconds(start.duration(to: .now))
         let (tools, compilation) = snapshot()
+        let xbbID = try? executableID()
         return lock.withLock {
             BuildReport(
-                format: .v1, success: success, jobs: jobs, parallelTargets: parallelTargets, wallMs: elapsed,
+                format: .v1, success: error == nil, jobs: jobs, parallelTargets: parallelTargets, wallMs: elapsed,
                 targets: plan,
-                intervals: intervals.sorted { $0.target < $1.target }, tools: tools, compilation: compilation)
+                intervals: intervals.sorted { $0.target < $1.target }, tools: tools, compilation: compilation,
+                xbbID: xbbID, origin: error.flatMap(XBBSource.init))
         }
     }
     func snapshot() -> ([ToolEvent], [CompileEvent]) {

@@ -131,6 +131,12 @@ final class TuningTests: XCTestCase {
 
     func testOfflineReviewDetectsMissingEvidenceAndCorruption() throws {
         var report = try evidence()
+        report.samples[0].origin = XBBSource(rawValue: "Compiler:24")
+        XCTAssertThrowsError(try report.checked())
+        report.samples[0].origin = nil
+        report.origin = XBBSource(rawValue: "Tuner:9")
+        XCTAssertThrowsError(try report.checked())
+        report.origin = nil
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try mkdir(dir)
         defer { try? FileManager.default.removeItem(at: dir) }

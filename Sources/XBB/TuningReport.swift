@@ -28,6 +28,7 @@ struct TrialSample: Codable {
     let markerPresent: Bool?
     let failure: TrialFailure?
     var activity: BuildActivity?
+    var origin: XBBSource?
 }
 
 struct TrialResult: Codable, Equatable {
@@ -73,6 +74,7 @@ struct TuningReport: Codable {
     var results: [TrialResult] = []
     var selected = Schedule.baseline
     var complete = false
+    var origin: XBBSource?
 
     private var excluded: Set<Int> {
         Set(
@@ -90,6 +92,7 @@ struct TuningReport: Codable {
 
     private func valid(_ sample: TrialSample) -> Bool {
         guard (0...rounds).contains(sample.round), candidates.contains(sample.schedule),
+            sample.failure != nil || sample.origin == nil,
             (0.000001...604_800_000).contains(sample.wallMs)
         else { return false }
         return validEvents(sample.tools, sample.compilation, targets: targets.indices, wallMs: sample.wallMs)
@@ -99,6 +102,7 @@ struct TuningReport: Codable {
     /// fast target settings without measuring their contention together.
     mutating func evaluate() throws {
         guard schema == Self.schemaVersion || (schema == 1 && probeTarget == nil && probeKind == nil),
+            origin == nil || state == .workspaceFailed,
             (1...30).contains(rounds), candidates.first == .baseline,
             (2...11).contains(candidates.count), Set(candidates).count == candidates.count,
             candidates.allSatisfy({ (try? Schedule.parse($0.label)) == $0 && $0.supports(targets) }),
@@ -217,6 +221,7 @@ struct TuningReport: Codable {
                 "\(row.schedule.label) | \(ms(row.cleanMs)) | \(ms(row.incrementalMs)) | \(row.verdict.rawValue)")
         }
         lines.append("selected = " + selected.label)
+        if let origin { lines.append("Reported by \(origin.label)") }
         if samples.first?.activity != nil {
             lines.append("Load check kept \(usableRounds)/\(rounds) measured rounds.")
             for round in excluded.sorted() {
@@ -255,6 +260,7 @@ struct TuningReport: Codable {
                 lines.append(
                     "- \(candidate.label) failed at round \(failure.round), \(failure.step.rawValue) (\(cause.rawValue))."
                 )
+                if let origin = failure.origin { lines.append("  Reported by \(origin.label)") }
                 continue
             }
             for step in TrialStep.allCases {

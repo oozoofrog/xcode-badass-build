@@ -4,6 +4,23 @@ import XCTest
 @testable import XBB
 
 final class BuildTimelineTests: XCTestCase {
+    func testFailedReportsOnlyExposeWhereXBBRejectedAnInput() throws {
+        let secret = "SomeApp/Sensitive.swift:85"
+        let failure = BuildError(secret, file: "XBB/ScriptPhase.swift", line: 17)
+        let report = BuildTrace([], reporting: true).report(jobs: 3, error: failure)
+        let encoded = try JSONEncoder().encode(report)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains(secret))
+        let restored = try JSONDecoder().decode(BuildReport.self, from: encoded)
+        XCTAssertEqual(restored.xbbID, try executableID())
+        XCTAssertFalse(restored.success)
+        XCTAssertTrue(restored.review.contains("XBB ScriptPhase.swift:17"))
+        XCTAssertNil(XBBSource(BuildError(secret, file: "Other/Private.swift", line: 3)))
+        XCTAssertNil(XBBSource(CocoaError(.fileReadNoPermission)))
+        for value in [secret, "Tools:-1", "Tools:0", "Unit:41\nunexpected"] {
+            XCTAssertThrowsError(try JSONDecoder().decode(XBBSource.self, from: JSONEncoder().encode(value)))
+        }
+    }
+
     func testToolCoverageMergesNestedCallsAndSubtractsOtherCategories() throws {
         func call(_ name: String, _ start: Double, _ end: Double) -> ToolEvent {
             ToolEvent(target: nil, tool: name, startMs: start, elapsedMs: end - start, status: 0)

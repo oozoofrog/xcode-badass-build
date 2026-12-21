@@ -247,6 +247,7 @@ enum Tuner {
                         var elapsed: Double?
                         var marker: Bool?
                         var failure: TrialFailure?
+                        var origin: XBBSource?
                         do {
                             let app = try await build(trial)
                             elapsed = milliseconds(started.duration(to: .now))
@@ -258,6 +259,7 @@ enum Tuner {
                             elapsed = elapsed ?? milliseconds(started.duration(to: .now))
                             activity?.cancel()
                             failure = (error as? TrialFailure) ?? .buildFailed
+                            origin = XBBSource(error)
                             print("Trial error: \(error)")
                         }
                         let (events, compiles) = trace.snapshot()
@@ -267,7 +269,7 @@ enum Tuner {
                         let sample = TrialSample(
                             round: round, schedule: schedule, step: step, wallMs: elapsed!, tools: events,
                             compilation: compiles, markerPresent: marker, failure: failure,
-                            activity: await activity?.value)
+                            activity: await activity?.value, origin: origin)
                         report.samples.append(sample)
                         print(
                             "[tune] round \(round) \(schedule.label) \(step.rawValue) \(Int(sample.wallMs))ms \(failure?.rawValue ?? "verified")"
@@ -289,6 +291,7 @@ enum Tuner {
             }
         } catch {
             report.state = (error as? TrialFailure) == .changedInputs ? .changedInputs : .workspaceFailed
+            report.origin = XBBSource(error)
             try checkpoint()
             throw error
         }

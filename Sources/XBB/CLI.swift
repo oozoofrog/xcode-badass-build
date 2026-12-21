@@ -2,7 +2,14 @@ import Foundation
 
 struct BuildError: Error, CustomStringConvertible {
     let description: String
-    init(_ message: String) { description = message }
+    let file: String
+    let line: Int
+
+    init(_ message: String, file: String = #fileID, line: Int = #line) {
+        description = message
+        self.file = file
+        self.line = line
+    }
 }
 
 enum SDK: String, Codable {

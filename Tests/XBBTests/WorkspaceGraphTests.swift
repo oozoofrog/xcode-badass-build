@@ -38,6 +38,10 @@ final class WorkspaceGraphTests: XCTestCase {
         XCTAssertEqual(check.checks.map(\.status), [.unsupported, .configuration, .planned, .blocked])
         XCTAssertEqual(check.checks.map(\.stage), [.phase, .settings, nil, nil])
         XCTAssertEqual(check.checks.map(\.scripts), [0, 0, 1, 0])
+        XCTAssertEqual(check.xbbID, try executableID())
+        XCTAssertTrue(check.checks.prefix(2).allSatisfy { $0.origin?.rawValue.hasPrefix("Project:") == true })
+        XCTAssertTrue(check.checks.suffix(2).allSatisfy { $0.origin == nil })
+        XCTAssertTrue(check.review.contains("XBB Project.swift:"))
         XCTAssertEqual(
             check.checks.last?.blockedBy, check.checks.prefix(2).map(\.destination).sorted { $0.target < $1.target })
         XCTAssertEqual(check.review.components(separatedBy: "blocks 1").count, 3)

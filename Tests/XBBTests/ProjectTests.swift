@@ -178,7 +178,7 @@ final class ProjectTests: XCTestCase {
         try fixture(appPhases: "sources, resources, frameworks, script") { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
-                guard case ProjectError.unsupported(let detail) = error else {
+                guard case ProjectError.unsupported(let detail, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("PBXShellScriptBuildPhase (SwiftLint)"))
@@ -333,7 +333,9 @@ final class ProjectTests: XCTestCase {
         try fixture(libraryFields: "dependencies = (appDep);") { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
-                guard case ProjectError.invalid(let detail) = error else { return XCTFail("Unexpected error \(error)") }
+                guard case ProjectError.invalid(let detail, _, _) = error else {
+                    return XCTFail("Unexpected error \(error)")
+                }
                 XCTAssertTrue(detail.contains("cycle"))
             }
         }
@@ -417,7 +419,7 @@ final class ProjectTests: XCTestCase {
         ) { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
-                guard case ProjectError.unsupported(let detail) = error else {
+                guard case ProjectError.unsupported(let detail, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("Remote Swift package product External"))
@@ -434,7 +436,7 @@ final class ProjectTests: XCTestCase {
         ) { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
-                guard case ProjectError.unsupported(let detail) = error else {
+                guard case ProjectError.unsupported(let detail, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("Ambiguous"))

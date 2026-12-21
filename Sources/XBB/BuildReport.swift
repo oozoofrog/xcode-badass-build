@@ -39,6 +39,8 @@ struct BuildReport: Codable {
     let intervals: [Interval]
     let tools: [ToolEvent]
     let compilation: [CompileEvent]
+    var xbbID: String?
+    var origin: XBBSource?
 
     static func capture(_ request: Options, file: URL, body: (Options) async throws -> URL) async throws -> URL {
         let files = FileManager.default
@@ -57,13 +59,13 @@ struct BuildReport: Codable {
             product = try await body(options)
         } catch {
             do {
-                try trace.report(success: false, jobs: request.jobs).write(file)
+                try trace.report(jobs: request.jobs, error: error).write(file)
             } catch let reportError {
                 throw BuildError("\(error)\nUnable to save failed build report: \(reportError)")
             }
             throw error
         }
-        try trace.report(success: true, jobs: request.jobs).write(file)
+        try trace.report(jobs: request.jobs).write(file)
         return product
     }
 
@@ -82,7 +84,8 @@ struct BuildReport: Codable {
         let indices = report.targets.indices
         guard (1...1024).contains(report.jobs), (1...1024).contains(report.parallelTargets ?? report.jobs),
             (0...604_800_000).contains(report.wallMs),
-            !report.success || !indices.isEmpty,
+            !report.success || (!indices.isEmpty && report.origin == nil),
+            report.xbbID.map({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }) ?? true,
             report.targets.enumerated().allSatisfy({ index, target in
                 target.id == index && SDK(rawValue: target.sdk) != nil
                     && TargetSummary.kinds.contains(target.kind)
@@ -109,6 +112,7 @@ struct BuildReport: Codable {
             "Code reuse \(hits)/\(compilation.count), link-only \(relinks)",
         ]
         if let parallelTargets { lines.append("Maximum parallel targets  \(parallelTargets)") }
+        if let origin { lines.append("Reported by \(origin.label)") }
         if !success && targets.isEmpty { lines.append("Build stopped before the target plan was ready.") }
         let categories = ToolTime.measure(tools)
         if !categories.isEmpty {
@@ -157,6 +161,9 @@ struct BuildReport: Codable {
             Link-only  \(relinks) -> \(other.relinks)
             """
         let before = ToolTime.coverage(tools).mapValues { Int($0) }
+        if let xbbID, let next = other.xbbID {
+            result += "\nXBB binary " + (xbbID == next ? "unchanged" : "changed")
+        }
         let after = ToolTime.coverage(other.tools).mapValues { Int($0) }
         let names = Set(before.keys).union(after.keys)
         var changes: [(String, Int)] = names.map { name in

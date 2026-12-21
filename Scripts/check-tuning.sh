@@ -41,6 +41,8 @@ grep -Fq '[profile] unreadable' fallback.txt
 if "$xbb" tune "${base[@]}" --probe outside.swift --rounds 1 > failed.txt 2>&1; then exit 1; fi
 "$xbb" export "${base[@]}" --to "$scratch/failure"
 grep -q 'workspaceFailed' failure/report.json
+grep -q 'XBB TuningGraph.swift:' failure/review.md
+if grep -q 'outside.swift' failure/report.json failure/review.md; then exit 1; fi
 mv app disconnected
 mv state disconnected-state
 cd export

@@ -68,19 +68,19 @@ struct LocalProduct: Hashable, Sendable {
 }
 
 enum ProjectError: LocalizedError, CustomStringConvertible {
-    case invalid(String)
-    case unsupported(String)
-    case target(String)
-    case configuration(String)
+    case invalid(String, file: String = #fileID, line: Int = #line)
+    case unsupported(String, file: String = #fileID, line: Int = #line)
+    case target(String, file: String = #fileID, line: Int = #line)
+    case configuration(String, file: String = #fileID, line: Int = #line)
 
     var errorDescription: String? { description }
 
     var description: String {
         switch self {
-        case .invalid(let detail): "Invalid Xcode project: \(detail)"
-        case .unsupported(let detail): "Unsupported Xcode project feature: \(detail)"
-        case .target(let detail): "Xcode target selection failed: \(detail)"
-        case .configuration(let detail): "Xcode configuration selection failed: \(detail)"
+        case .invalid(let detail, _, _): "Invalid Xcode project: \(detail)"
+        case .unsupported(let detail, _, _): "Unsupported Xcode project feature: \(detail)"
+        case .target(let detail, _, _): "Xcode target selection failed: \(detail)"
+        case .configuration(let detail, _, _): "Xcode configuration selection failed: \(detail)"
         }
     }
 }
@@ -426,8 +426,9 @@ struct Project {
             url = path.map { base.appending(path: $0).standardizedFileURL } ?? base
         } catch let error as ProjectError {
             switch error {
-            case .unsupported(let detail):
-                throw ProjectError.unsupported("\(projectPath): xcconfig reference \(id): \(detail)")
+            case .unsupported(let detail, let file, let line):
+                throw ProjectError.unsupported(
+                    "\(projectPath): xcconfig reference \(id): \(detail)", file: file, line: line)
             default:
                 throw ProjectError.invalid("\(projectPath): xcconfig reference \(id): \(error)")
             }
