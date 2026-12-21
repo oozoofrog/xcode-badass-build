@@ -83,6 +83,10 @@ final class DriverTemplates: @unchecked Sendable {
             ]
             let imports = Set(compiler.importedFrameworks.map { $0.deletingLastPathComponent().path })
             let links = Set(target.linkedFrameworks.map { $0.deletingPathExtension().lastPathComponent })
+            if compiler.settings["VERSIONING_SYSTEM"] == "apple-generic" {
+                let clang = compiler.work.appending(path: "clang").path + "/"
+                fields += args.filter { $0.hasPrefix(clang) && $0.hasSuffix(".o") }
+            }
             for (flag, value) in zip(args, args.dropFirst()) {
                 if flag == "-emit-objc-header-path" {
                     guard value == base + "-Swift.h" else { return nil }

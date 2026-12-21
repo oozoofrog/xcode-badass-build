@@ -49,8 +49,9 @@ python3 -B Scripts/verify-workspace.py --tuist "$(command -v tuist)" \
 | 복사와 서명 | 리소스 번들, iOS 확장, Watch 앱과 WatchKit 확장을 대상 폴더에 넣는다. 앱에 포함한 동적 프레임워크는 서명된 복사본까지 확인한 뒤 재사용한다. |
 | 소스와 리소스 | 제외할 파일 패턴과 지원하는 플랫폼 필터를 반영한다. 소스 단계의 문서 카탈로그는 건너뛰고 에셋 카탈로그를 리소스로 처리한다. iOS의 Swift 앱, 확장, 프레임워크에서 지원하는 Siri 인텐트 정의를 코드로 변환한다. |
 | Swift 매크로 | macOS 호스트 도구와 그 정적 의존성을 먼저 빌드한다. 플러그인을 사용하는 타깃에 실행 파일을 전달하고 플러그인이 바뀌면 다시 컴파일한다. |
+| 제품 버전 | `VERSIONING_SYSTEM=apple-generic`이면 제품 이름과 `CURRENT_PROJECT_VERSION`으로 C 버전 문자열과 숫자 심벌을 만든다. 접두사와 접미사도 반영한다. |
 
-매크로는 프로젝트가 제공한 [SwiftCompilerPlugin](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPlugin/CompilerPlugin.swift)을 우선 사용한다. 모듈이 없으면 선택한 툴체인의 SwiftSyntax 라이브러리와 [호환 코드](../Sources/XBB/CompilerPlugin.swift.txt)를 사용한다. [컴파일러 메시지 형식](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPluginMessageHandling/PluginMessages.swift)이 바뀌면 재검증이 필요하다. 호스트의 동적 프레임워크 의존성, 원격 Swift 패키지 해석, Apple Generic 버전 심벌 생성과 기기 배포는 지원하지 않는다.
+매크로는 프로젝트가 제공한 [SwiftCompilerPlugin](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPlugin/CompilerPlugin.swift)을 우선 사용한다. 모듈이 없으면 선택한 툴체인의 SwiftSyntax 라이브러리와 [호환 코드](../Sources/XBB/CompilerPlugin.swift.txt)를 사용한다. [컴파일러 메시지 형식](https://github.com/swiftlang/swift-syntax/blob/main/Sources/SwiftCompilerPluginMessageHandling/PluginMessages.swift)이 바뀌면 재검증이 필요하다. 호스트의 동적 프레임워크 의존성, 원격 Swift 패키지 해석, 사용자 정의 `VERSION_INFO_STRING`과 임의의 C 선언, 기기 배포는 지원하지 않는다.
 
 ## 셸 단계와 실행 조건
 

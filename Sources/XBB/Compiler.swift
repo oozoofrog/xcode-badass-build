@@ -149,8 +149,8 @@ struct Compiler {
                 frameworks: [], usesCxx: false)
         }
         let swift = sources.filter { $0.pathExtension == "swift" }
-        let other = sources.filter { $0.pathExtension != "swift" }
         guard !sources.isEmpty else { throw BuildError("No sources for \(target.name)") }
+        let other = try sources.filter { $0.pathExtension != "swift" } + versionSources()
         guard Set(swift.map(\.lastPathComponent)).count == swift.count else {
             throw BuildError("Duplicate Swift filename in \(target.name)")
         }

@@ -307,6 +307,9 @@ extension WorkspaceGraph {
             }
             context?.stage = .compiler
             _ = try compiler.otherSwiftFlags()
+            if context != nil && !item.isResourceBundle {
+                _ = try VersionInfo.source(product: compiler.product, settings: settings)
+            }
             if blocked { return nil }
             context?.stage = .embed
             if target.isApplication {

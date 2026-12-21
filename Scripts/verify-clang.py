@@ -90,7 +90,8 @@ def cycle(root, engine, number, header, xbb, sdk):
             if (b"section-original" in image) == edit or (b"section-modified" in image) != edit:
                 raise RuntimeError(f"Stale header contents after {name}-{step}")
             symbols = set(subprocess.check_output(["nm", "-gjU", binary], text=True).splitlines())
-            if not {f"_part{i}" for i in range(COUNT)} <= symbols:
+            required = {f"_part{i}" for i in range(COUNT)} | {"_PartsVersionString", "_PartsVersionNumber"}
+            if not required <= symbols or b"@(#)PROGRAM:Parts  PROJECT:Parts-42.7\n" not in image:
                 raise RuntimeError(f"Missing symbols after {name}-{step}")
             if step == "clean" and number == 0:
                 subprocess.run(["xcrun", "swiftc", "-typecheck", "-sdk", sdk,
@@ -99,7 +100,8 @@ def cycle(root, engine, number, header, xbb, sdk):
                                input="import Parts\nlet _ = part0()\n")
             lines = path.read_text(errors="replace")
             count = lines.count("[clang] Parts ") if native else lines.count("\nCompileC ")
-            if native and step != "clean" and count != (0 if step == "unchanged" else CONSUMERS):
+            expected = {"clean": COUNT + 1, "unchanged": 0, "edit": CONSUMERS, "restore": CONSUMERS}
+            if native and count != expected[step]:
                 raise RuntimeError(f"Unexpected recompilation count {count}. See {path}")
             samples[step] = dict(started_at_unix=stamp, seconds=seconds, objects=count)
     finally:

@@ -37,7 +37,7 @@ def fixture(root):
         deps = ", ".join(f'.project(target: "{d}", path: "../{d}")' for d in dependencies)
         (directory / "Project.swift").write_text(f'''import ProjectDescription
 let settings = Settings.settings(base: ["EXCLUDED_SOURCE_FILE_NAMES": "*.ignore.swift",
-    "VERSIONING_SYSTEM": "", "SWIFT_INSTALL_OBJC_HEADER": "NO"],
+    "SWIFT_INSTALL_OBJC_HEADER": "YES"],
     configurations: [.debug(name: "{CONFIG}"), .release(name: "Release")])
 let project = Project(name: "{name}", settings: settings, targets: [
     .target(name: "{name}", destinations: .iOS, product: .{product}, bundleId: "org.example.{name}",

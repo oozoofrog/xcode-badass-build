@@ -4,6 +4,22 @@ import XCTest
 @testable import XBB
 
 final class FrameworkTests: XCTestCase {
+    func testAppleVersionSymbolsValidateInputAndSeparateNumericAndDisplayVersions() throws {
+        var settings = [
+            "VERSIONING_SYSTEM": "apple-generic", "CURRENT_PROJECT_VERSION": "03.040.005",
+            "VERSION_INFO_PREFIX": "Pre_", "VERSION_INFO_SUFFIX": "_End",
+            "PROJECT_NAME": "Example\"Project",
+        ]
+        let data = try XCTUnwrap(VersionInfo.source(product: "Name With Spaces", settings: settings))
+        let generated = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(generated.contains("Pre_Name_With_SpacesVersionNumber_End"))
+        XCTAssertTrue(generated.contains("= 03.40;"))
+        XCTAssertFalse(generated.contains("Example\"Project"))
+        settings["VERSION_INFO_PREFIX"] = "bad; injected"
+        XCTAssertThrowsError(try VersionInfo.source(product: "Example", settings: settings))
+        XCTAssertNil(try VersionInfo.source(product: "Example", settings: [:]))
+    }
+
     func testWideSearchPathExposesOnlyCurrentImportsAndRepairsChangedLinks() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "XBB imports \(UUID())")
@@ -70,6 +86,12 @@ final class FrameworkTests: XCTestCase {
                     XCTAssertTrue(files.fileExists(atPath: sidecars.appending(path: file).path))
                 }
                 if reason == "unchanged" { continue }
+                let binary = kit.appending(path: "SampleKit")
+                let symbols = try runner.execute("/usr/bin/nm", ["-gjU", binary.path], capture: true)
+                XCTAssertTrue(symbols.contains("_SampleKitVersionNumber"))
+                XCTAssertTrue(symbols.contains("_SampleKitVersionString"))
+                XCTAssertNotNil(
+                    try Data(contentsOf: binary).range(of: Data("@(#)PROGRAM:SampleKit  PROJECT:Kit-2.15.7\n".utf8)))
                 let objc = root.appending(path: "client.m")
                 try Data("@import SampleKit;\nint test(SampleBox *box) { return (int)[box \(method)]; }\n".utf8)
                     .write(to: objc)
@@ -131,6 +153,7 @@ final class FrameworkTests: XCTestCase {
             conf = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.SampleKit; IPHONEOS_DEPLOYMENT_TARGET = 16.0;
                 SWIFT_INSTALL_OBJC_HEADER = YES; DEFINES_MODULE = YES;
+                VERSIONING_SYSTEM = "apple-generic"; CURRENT_PROJECT_VERSION = "2.15.7";
                 MACH_O_TYPE = mh_dylib; DYLIB_CURRENT_VERSION = 2; DYLIB_COMPATIBILITY_VERSION = 1;
                 OTHER_LDFLAGS = ("$(inherited)", "-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)");
             }; };
