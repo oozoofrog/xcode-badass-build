@@ -133,6 +133,7 @@ extension Compiler {
         for root in libraries.compactMap(\.headers) {
             flags += ["-I", root.deletingLastPathComponent().path, "-I", root.path]
         }
+        for path in binaryImports.compactMap(\.headers) { flags += ["-I", path.path] }
         return flags
     }
 }

@@ -116,6 +116,7 @@ extension WorkspaceGraph {
             var dependencies = Set<Int>()
             var archives = Set<Int>()
             var imports = Set<URL>()
+            var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
             for edge in row.edges {
                 guard let next = edge.destination else {
@@ -136,6 +137,7 @@ extension WorkspaceGraph {
                         archives.formUnion(child.archives)
                     }
                     imports.formUnion(child.compiler.importedFrameworks)
+                    binaryImports.formUnion(child.compiler.binaryImports)
                 }
                 if edge.kind == "copy", child.output.pathExtension == "appex" {
                     guard child.compiler.tools.sdk == sdk else {
@@ -143,6 +145,8 @@ extension WorkspaceGraph {
                     }
                     let own = child.compiler.target.embeddedFrameworks.map(\.source)
                     required.formUnion(Set(child.compiler.importedFrameworks).subtracting(own))
+                    required.formUnion(
+                        Set(child.compiler.binaryImports.filter(\.dynamic).map(\.library)).subtracting(own))
                 }
             }
             let targets = try project.buildTargets(
@@ -177,8 +181,10 @@ extension WorkspaceGraph {
                 target: item, settings: settings, options: local, tools: platform,
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
+            compiler.inheritedBinaries = Array(binaryImports)
             if target.isApplication {
                 let embeds = Set(item.embeddedFrameworks.map(\.source))
+                imports.formUnion(compiler.binaryImports.filter(\.dynamic).map(\.library))
                 guard required.union(imports).isSubset(of: embeds),
                     try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
                         || imports.isEmpty

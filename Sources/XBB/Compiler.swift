@@ -9,6 +9,7 @@ struct Artifact {
     var sdkLibraries: [String] = []
     let usesCxx: Bool
     var headers: URL?
+    var binaryLinks: [BinarySlice] = []
 }
 
 struct Compiler {
@@ -64,6 +65,7 @@ struct Compiler {
     let triple: String
     var libraries: [Artifact]
     var importedFrameworks: [URL] = []
+    var inheritedBinaries: [BinarySlice] = []
 
     private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
 
@@ -161,7 +163,7 @@ struct Compiler {
         let inputs = try (swift + other).map { try fingerprint([$0]) }
         let previous = Record.read(state)
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
-        let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS"]
+        let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "LIBRARY_SEARCH_PATHS"]
         let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
         var flags = target.isApp ? try list("OTHER_LDFLAGS") : []
         // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
@@ -169,16 +171,18 @@ struct Compiler {
             flags = []
         }
         let linker = Self.linkerFlags(flags, swift: usesSwiftDriver)
-        let frameworkPaths =
-            try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
-            + importedFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] }
+        let binaries = binaryImports
+        let frameworkLinks = binaryLinks.filter(\.framework).map(\.library)
+        let allFrameworks = importedFrameworks + binaries.filter(\.framework).map(\.library)
+        let search = try unmanagedFrameworkPaths()
+        let frameworkPaths = allFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] } + search
         func importDigest() throws -> String? {
             try swift.isEmpty
                 ? "" : clangImportDigest(frameworks: frameworkPaths, swiftFlags: list("OTHER_SWIFT_FLAGS"))
         }
         let bridgeKey = try importDigest()
         let cacheable =
-            linker.selfContained && bridgeKey != nil
+            linker.selfContained && bridgeKey != nil && search.isEmpty
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         let batchCount: Int? =
@@ -210,12 +214,13 @@ struct Compiler {
             return Artifact(
                 binary: binary, module: module, signature: output, moduleKey: moduleKey,
                 frameworks: target.frameworks, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
-                headers: try moduleHeaders())
+                headers: try moduleHeaders(), binaryLinks: binaryLinks)
         }
         var link = frameworkPaths
         if target.isApp {
             link += libraries.reversed().map { $0.binary.path }
-            let local = target.linkedFrameworks.map { $0.deletingPathExtension().lastPathComponent }
+            link += binaryLinks.filter { !$0.framework }.map { $0.binary.path }
+            let local = (target.linkedFrameworks + frameworkLinks).map { $0.deletingPathExtension().lastPathComponent }
             let frameworks = Set(target.frameworks + libraries.flatMap(\.frameworks) + local)
             for framework in frameworks.sorted() { link += ["-framework", framework] }
             var sdkLibraries = Set(target.sdkLibraries + libraries.flatMap(\.sdkLibraries))
@@ -231,12 +236,16 @@ struct Compiler {
         }
         // Swift consumers import the serialized module, including inlinable bodies.
         // A change confined to the dynamic image only invalidates the link.
-        let frameworkInputs = importedFrameworks.flatMap { url -> [URL] in
+        let frameworkInputs = allFrameworks.flatMap { url -> [URL] in
             guard separateLink else { return [url] }
             return ["Modules", "Headers", "PrivateHeaders"].map { url.appending(path: $0) }
                 .filter { FileManager.default.fileExists(atPath: $0.path) }
         }
-        let interface = try digest([headerKey, fingerprint(frameworkInputs + libraries.compactMap(\.headers))])
+        let otherInputs =
+            binaries.compactMap(\.headers) + (separateLink ? [] : binaries.filter { !$0.framework }.map(\.binary))
+        let interface = try digest([
+            headerKey, fingerprint(frameworkInputs + libraries.compactMap(\.headers) + otherInputs),
+        ])
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         func compilationFlags() throws -> [String] {
             var args = try driverFlags + swiftFlags()
@@ -271,10 +280,13 @@ struct Compiler {
         }
         let clangObjects = try compileClang(other, frameworks: clangSearch, interface: interface)
         var linkKey: String?
-        if separateLink && target.isApp && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty)
+        if separateLink && target.isApp
+            && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty || !binaries.isEmpty)
         {
             let images = importedFrameworks.map { $0.appending(path: $0.deletingPathExtension().lastPathComponent) }
-            linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary) + images + clangObjects)])
+            linkKey = try digest([
+                digest(link), fingerprint(libraries.map(\.binary) + images + clangObjects + binaries.map(\.binary)),
+            ])
         }
         let plan = try digest([
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),

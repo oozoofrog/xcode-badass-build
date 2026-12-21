@@ -174,6 +174,7 @@ extension Compiler {
     }
 
     func assemble(product: String, output: URL, state: URL) async throws {
+        try validateBinaryLinks()
         try runScripts()
         if target.isResourceBundle {
             try assembleResourceBundle(output: output, state: state)

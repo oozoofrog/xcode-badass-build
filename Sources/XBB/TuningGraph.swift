@@ -138,7 +138,12 @@ struct TuningGraph {
     func inputDigest() throws -> String {
         var inputs = Set(targets.flatMap { $0.sources + $0.resources })
         for target in targets {
-            for key in ["INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS", "SWIFT_OBJC_BRIDGING_HEADER"] {
+            inputs.formUnion(target.headers.map(\.source))
+            inputs.formUnion(target.binaryLinks.map(\.container))
+            for key in [
+                "INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS", "SWIFT_OBJC_BRIDGING_HEADER",
+                "MODULEMAP_FILE", "MODULEMAP_PRIVATE_FILE",
+            ] {
                 if let value = target.settings[key], !value.isEmpty {
                     inputs.insert(URL(fileURLWithPath: value, relativeTo: root).standardizedFileURL)
                 }

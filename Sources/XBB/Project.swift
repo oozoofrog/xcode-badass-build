@@ -13,6 +13,7 @@ struct BuildTarget: Sendable {
     let frameworks: [String]
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
+    var binaryLinks: [BinarySlice] = []
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
@@ -270,7 +271,7 @@ struct Project {
                 unique(products, by: { $0 }).map { try localProduct($0, settings: settings) }, by: { $0 })
             if current.isResourceBundle {
                 guard inputs.sources.isEmpty, dependencies.isEmpty, packages.isEmpty, inputs.frameworks.isEmpty,
-                    inputs.sdkLibraries.isEmpty, inputs.linkedFrameworks.isEmpty,
+                    inputs.sdkLibraries.isEmpty, inputs.linkedFrameworks.isEmpty, inputs.binaryLinks.isEmpty,
                     (settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty
                 else { throw ProjectError.unsupported("Only resource-only bundles can be built") }
             }
@@ -288,6 +289,7 @@ struct Project {
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
                     linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
+                    binaryLinks: unique(inputs.binaryLinks, by: \.library),
                     embeddedFrameworks: inputs.embeddedFrameworks,
                     embeddedProducts: inputs.embeddedProducts,
                     scripts: inputs.scripts,
@@ -509,20 +511,30 @@ struct Project {
                     try object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
                 }
                 if files.isEmpty { continue }
-                let paths = files.compactMap { resolved[$0] }
+                var installOnly = Set<String>()
+                let paths: [URL] = try files.compactMap { id in
+                    if let product = resolved[id] { return product }
+                    let file = try object(id)
+                    guard let ref = try file.string("fileRef"),
+                        let slice = try binarySlice(object(ref), settings: settings)
+                    else { return nil }
+                    if !slice.dynamic { installOnly.insert(id) }
+                    return slice.library
+                }
                 let folder = try phase.string("dstSubfolderSpec")
                 let path = try phase.string("dstPath") ?? ""
                 guard paths.count == files.count else {
                     throw ProjectError.unsupported("Unresolved PBXCopyFilesBuildPhase in \(target.name)")
                 }
-                // The generator emits an install-only Dependencies phase to order resource bundles.
+                // Tuist also orders bundled resources and static XCFrameworks via install-only phases.
                 if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
-                    try phase.string("buildActionMask") == "8", folder == "16", path.isEmpty,
-                    paths.allSatisfy({ $0.pathExtension == "bundle" })
+                    try phase.string("buildActionMask") == "8", path.isEmpty,
+                    (folder == "16" && paths.allSatisfy({ $0.pathExtension == "bundle" }))
+                        || installOnly.count == files.count
                 {
                     continue
                 }
-                guard target.isApplication || target.isAppExtension,
+                guard installOnly.isEmpty, target.isApplication || target.isAppExtension,
                     try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
                     try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0"
                 else { throw ProjectError.unsupported("Unsupported workspace embed phase in \(target.name)") }
@@ -538,7 +550,9 @@ struct Project {
                         !result.embeddedProducts.contains(source)
                     else { throw ProjectError.unsupported("Filtered or duplicate embed in \(target.name)") }
                     switch (folder, source.pathExtension) {
-                    case ("10", "framework") where path.isEmpty && flags.contains("CodeSignOnCopy"):
+                    case ("10", let type)
+                    where ["framework", "dylib"].contains(type)
+                        && path.isEmpty && flags.contains("CodeSignOnCopy"):
                         result.embeddedFrameworks.append(
                             EmbeddedFramework(source: source, removeHeaders: flags.contains("RemoveHeadersOnCopy")))
                     case ("13", "appex") where target.isApplication && path.isEmpty:
@@ -665,6 +679,8 @@ struct Project {
                                 "Linked target \(library.name) has product type \(library.productType)")
                         }
                         result.linkedTargets.append(owner)
+                    } else if let slice = try binarySlice(ref, settings: settings) {
+                        result.binaryLinks.append(slice)
                     } else {
                         switch try SDKLink.resolve(ref, sdk: settings["PLATFORM_NAME"] ?? "") {
                         case .framework(let name): result.frameworks.append(name)
@@ -1031,6 +1047,7 @@ private struct BuildInputs {
     var frameworks: [String] = []
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
+    var binaryLinks: [BinarySlice] = []
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
