@@ -80,6 +80,11 @@ enum Tuner {
                 return folder.boolValue ? path.appendingPathComponent("report.json") : path
             }
             let file = try resolve(path)
+            if let check = try? JSONDecoder().decode(WorkspacePreflight.self, from: Data(contentsOf: file)) {
+                guard options.comparison == nil else { throw BuildError("Preflight has no build timings to compare") }
+                print(check.review)
+                return
+            }
             if let report = try BuildReport.readIfPresent(file) {
                 if let other = options.comparison {
                     guard let newer = try BuildReport.readIfPresent(resolve(other)) else {

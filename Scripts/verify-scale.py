@@ -303,8 +303,8 @@ def fixture(root, lint=None):
 
 
 def inspect(xbb, workspace, lint):
-    data = subprocess.check_output([xbb, "inspect", "--workspace", workspace, "--configuration", CONFIG,
-                                    "--target", APP, "--summary-only"])
+    command = [xbb, "inspect", "--workspace", workspace, "--configuration", CONFIG, "--target", APP, "--summary-only"]
+    data = subprocess.check_output(command)
     summary = json.loads(data)["summary"]
     if (summary["targets"] != 322 or summary["workspaceProjects"] != PROJECTS
             or summary["reachableProjects"] != PROJECTS or summary["products"] != collections.Counter(KIND.values())):
@@ -320,6 +320,13 @@ def inspect(xbb, workspace, lint):
     for key in ("settingsError", "ambiguousDependency", "unresolvedDependency", "unsupportedProduct", "unsupportedLink"):
         if key in summary["features"]:
             raise RuntimeError(f"Unexpected {key} in {summary}")
+    plan = subprocess.check_output(command + ["--preflight"])
+    checks = json.loads(plan)["checks"]
+    if (len(checks) != 322 or any(c["status"] != "planned" or "detail" in c or "name" in c for c in checks)
+            or sum(c["scripts"] for c in checks) != (137 if lint else 0)
+            or collections.Counter(c["sdk"] for c in checks) != {"iphonesimulator": 319, "macosx": 2, "watchsimulator": 1}):
+        raise RuntimeError("Unexpected workspace preflight or unredacted details")
+    (workspace.parent / "preflight.json").write_bytes(plan)
     return summary
 
 

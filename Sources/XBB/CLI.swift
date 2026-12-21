@@ -5,7 +5,7 @@ struct BuildError: Error, CustomStringConvertible {
     init(_ message: String) { description = message }
 }
 
-enum SDK: String {
+enum SDK: String, Codable {
     case macosx, iphonesimulator, watchsimulator, appletvsimulator, xrsimulator
 
     var platform: (deployment: String, os: String) {
@@ -38,7 +38,7 @@ struct Options {
         xbb build   [--no-profile] [--mode auto|whole|incremental] [--jobs N] [--allow-scripts] [--report NEW_FILE]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
-                    [--summary-only]
+                    [--summary-only] [--preflight]
         xbb build   --workspace App.xcworkspace --target Name --sdk iphonesimulator
         xbb tune    --workspace App.xcworkspace --target Name --sdk iphonesimulator [--allow-scripts]
                     [--candidates targets-6,targets-12,whole]
@@ -58,6 +58,7 @@ struct Options {
     let command: Command
     let inventory: Bool
     let summaryOnly: Bool
+    let preflight: Bool
     var project: URL
     var target: String?
     let configuration: String
@@ -93,7 +94,10 @@ struct Options {
         case .rebuild: allowed = ["--project", "--target", "--sdk", "--build-dir", "--xcode-log", "--verbose"]
         case .inspect:
             if args.contains("--workspace") {
-                allowed = ["--workspace", "--inventory", "--summary-only", "--target", "--sdk", "--configuration"]
+                allowed = [
+                    "--workspace", "--inventory", "--summary-only", "--preflight", "--target", "--sdk",
+                    "--configuration",
+                ]
             } else if args.contains("--inventory") {
                 allowed = ["--inventory", "--project", "--target"]
             } else {
@@ -108,7 +112,9 @@ struct Options {
             guard allowed.contains(key), flags[key] == nil else {
                 throw BuildError("Unknown or repeated option \(key)\n\(Self.usage)")
             }
-            if ["--verbose", "--no-profile", "--inventory", "--summary-only", "--allow-scripts"].contains(key) {
+            if ["--verbose", "--no-profile", "--inventory", "--summary-only", "--preflight", "--allow-scripts"]
+                .contains(key)
+            {
                 flags[key] = "true"
                 continue
             }
@@ -124,6 +130,8 @@ struct Options {
         if workspace != nil && flags["--project"] != nil { throw BuildError("Choose --workspace or --project") }
         inventory = flags["--inventory"] != nil || (action == .inspect && workspace != nil)
         summaryOnly = flags["--summary-only"] != nil
+        preflight = flags["--preflight"] != nil
+        if preflight, flags["--target"] == nil { throw BuildError("Choose a workspace target with --target") }
         allowScripts = flags["--allow-scripts"] != nil
         rounds = runs
         probe = flags["--probe"]
@@ -224,6 +232,12 @@ enum CLI {
                 let data: Data
                 if options.project.pathExtension == "xcworkspace" {
                     let graph = try WorkspaceGraph(options.project)
+                    if options.preflight {
+                        let check = try graph.preflight(options)
+                        print(String(decoding: try encoder.encode(check), as: UTF8.self))
+                        if !check.ready { exit(1) }
+                        return
+                    }
                     data = try encoder.encode(
                         graph.report(
                             target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue,

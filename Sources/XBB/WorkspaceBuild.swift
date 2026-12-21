@@ -137,15 +137,19 @@ extension WorkspaceGraph {
 
     /// Resolve the complete plan before invoking the first compiler. A dependency may
     /// produce distinct modules for a phone app, its watch companion and a host tool.
-    func plan(root: Int, options: Options, tools: Toolchain, directory: URL, state: URL) throws -> [Job] {
+    func plan(
+        root: Int, options: Options, tools: Toolchain, directory: URL, state: URL,
+        observe: ((Int, SDK, Job?, Error?) -> Void)? = nil
+    ) throws -> [Job] {
         let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
         var jobs = [Job]()
         var planned = [Destination: Int]()
         var active = Set<Destination>()
+        var rejected = Set<Destination>()
         var names = Set<String>()
         var platforms = [tools.sdk: tools]
         let buildVersion = try tools.xcodeBuildVersion()
-        func visit(_ id: Int, for sdk: SDK) throws -> Job {
+        func visit(_ id: Int, for sdk: SDK) throws -> Job? {
             let key = nodes[id]
             let project = projects[key.project]
             let target = try project.object(key.id)
@@ -154,10 +158,24 @@ extension WorkspaceGraph {
                 ? .macosx : ((id != root && target.isApplication) || target.isWatchExtension ? .watchsimulator : sdk)
             let destination = Destination(target: id, sdk: sdk)
             if let index = planned[destination] { return jobs[index] }
+            if rejected.contains(destination) { return nil }
             guard active.insert(destination).inserted else {
                 throw ProjectError.invalid("Dependency cycle at \(target.name)")
             }
             defer { active.remove(destination) }
+            do {
+                let job = try prepare(id, sdk: sdk, project: project, target: target)
+                if let job { planned[destination] = job.id } else { rejected.insert(destination) }
+                observe?(id, sdk, job, nil)
+                return job
+            } catch {
+                guard let observe else { throw error }
+                rejected.insert(destination)
+                observe(id, sdk, nil, error)
+                return nil
+            }
+        }
+        func prepare(_ id: Int, sdk: SDK, project: Project, target: PBXObject) throws -> Job? {
             guard target.isBundle || target.isHostTool || (id != root && target.isStaticLibrary) else {
                 throw ProjectError.unsupported("Workspace product \(target.productType) in \(target.name)")
             }
@@ -180,12 +198,25 @@ extension WorkspaceGraph {
                 if let old = plugins[module], old != url { throw BuildError("Conflicting macro \(module)") }
                 plugins[module] = url
             }
+            var blocked = false
+            var missing: ProjectError?
             for edge in row.edges {
                 guard let next = edge.destination else {
-                    throw ProjectError.target(
+                    let error = ProjectError.target(
                         "\(edge.issue ?? "Unknown") dependency \(edge.reference) in \(target.name)")
+                    guard observe != nil else { throw error }
+                    missing = missing ?? error
+                    continue
                 }
-                let child = try visit(next, for: sdk)
+                guard let child = try visit(next, for: sdk) else {
+                    // Preflight still checks this target's own settings and
+                    // phases. No job can be emitted with an unresolved input.
+                    blocked = true
+                    if edge.kind != "plugin" {
+                        resolved[edge.objectID] = directory.appendingPathComponent(edge.reference)
+                    }
+                    continue
+                }
                 guard edge.kind == "explicit" || edge.reference == child.output.lastPathComponent else {
                     throw ProjectError.invalid("Product name mismatch at \(edge.reference)")
                 }
@@ -223,16 +254,18 @@ extension WorkspaceGraph {
                         Set(child.compiler.binaryImports.filter(\.dynamic).map(\.library)).subtracting(own))
                 }
             }
+            if let missing { throw missing }
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
                 sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspaceProducts: resolved,
-                scriptRoot: options.allowScripts ? base.appending(path: "scripts") : nil)
+                scriptRoot: options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil)
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
                 item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty
             else { throw ProjectError.unsupported("Expected workspace code or resources in \(target.name)") }
             if target.isStaticLibrary, !item.resources.isEmpty {
                 throw BuildError("Static library resources require a bundle target")
             }
+            if blocked { return nil }
             var settings = item.settings
             if target.isHostTool {
                 if (Int((settings["MACOSX_DEPLOYMENT_TARGET"] ?? "").split(separator: ".").first ?? "") ?? 0) < 14 {
@@ -280,7 +313,6 @@ extension WorkspaceGraph {
             let job = Job(
                 id: jobs.count, node: id, dependencies: dependencies, archives: archives.sorted(), compiler: compiler,
                 output: folder.appending(path: wrapper))
-            planned[destination] = job.id
             jobs.append(job)
             return job
         }

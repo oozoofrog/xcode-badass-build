@@ -4,6 +4,48 @@ import XCTest
 @testable import XBB
 
 final class WorkspaceGraphTests: XCTestCase {
+    func testPreflightChecksIndependentBranchesWithoutRunningScripts() throws {
+        let host = project(
+            "Client", "Client.app", type: "application", phases: "link,src,resources",
+            objects: """
+                link = { isa = PBXFrameworksBuildPhase; files = (a,b); };
+                resources = { isa = PBXResourcesBuildPhase; files = (c); };
+                a = { isa = PBXBuildFile; fileRef = x; };
+                b = { isa = PBXBuildFile; fileRef = y; };
+                c = { isa = PBXBuildFile; fileRef = z; };
+                x = { isa = PBXFileReference; path = One.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                y = { isa = PBXFileReference; path = Two.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                z = { isa = PBXFileReference; path = Ready.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+                src = { isa = PBXSourcesBuildPhase; files = (entry); };
+                entry = { isa = PBXBuildFile; fileRef = main; };
+                main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+                """)
+        let invalid = project(
+            "One", "One.framework", phases: "bad",
+            objects: "bad = { isa = PBXUnsupportedBuildPhase; files = (); };")
+        let missing = project("Two", "Two.framework").replacingOccurrences(of: "name = Debug;", with: "name = Release;")
+        let ready = project(
+            "Ready", "Ready.bundle", type: "bundle", phases: "script",
+            objects: #"script = { isa = PBXShellScriptBuildPhase; name = Phase; shellScript = "touch unexpected"; };"#)
+        let graph = try workspace(["Client": host, "One": invalid, "Two": missing, "Assets": ready])
+        let root = graph.projects[0].root
+        try Data("print(0)".utf8).write(to: root.appending(path: "main.swift"))
+        let args = ["inspect", "--workspace", root.appending(path: "Example.xcworkspace").path, "--preflight"]
+        XCTAssertThrowsError(try Options(args))
+        let options = try Options(args + ["--target", "Client", "--summary-only"])
+        let check = try graph.preflight(options)
+        XCTAssertFalse(check.ready)
+        XCTAssertEqual(check.checks.map(\.status), [.unsupported, .configuration, .planned, .blocked])
+        XCTAssertEqual(check.checks.map(\.scripts), [0, 0, 1, 0])
+        let report = try JSONEncoder().encode(check)
+        for word in ["Client", "One.framework", "Two", "PBXUnsupported", root.path] {
+            XCTAssertFalse(String(decoding: report, as: UTF8.self).contains(word))
+        }
+        XCTAssertTrue(try JSONDecoder().decode(WorkspacePreflight.self, from: report).review.contains("planned 1/4"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: options.output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "unexpected").path))
+    }
+
     func testOnlyKnownEmbedDestinationsAreAccepted() throws {
         let app = project(
             "Client", "Client.app", type: "application", phases: "extensions, watches",
