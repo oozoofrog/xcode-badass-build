@@ -1,0 +1,203 @@
+// Host entry point for toolchains that ship SwiftSyntax without SwiftCompilerPlugin.
+import Foundation
+import SwiftDiagnostics
+import SwiftIfConfig
+import SwiftParser
+import SwiftSyntax
+import SwiftSyntaxBuilder
+import SwiftSyntaxMacroExpansion
+import SwiftSyntaxMacros
+
+public protocol CompilerPlugin {
+    init()
+    var providingMacros: [Macro.Type] { get }
+}
+
+private typealias JSON = [String: Any]
+
+private struct Request: Decodable {
+    struct Reference: Decodable { let moduleName: String, typeName: String }
+    struct Fragment: Decodable {
+        struct Location: Decodable {
+            let fileID: String, fileName: String, offset: Int, line: Int, column: Int
+        }
+        let source: String, kind: String, location: Location
+        func parse<T: SyntaxParseable>(_ type: T.Type) -> T {
+            var parser = Parser(source)
+            return type.parse(from: &parser)
+        }
+        var node: Syntax {
+            switch kind {
+            case "attribute": return Syntax(parse(AttributeSyntax.self))
+            case "expression": return Syntax(parse(ExprSyntax.self))
+            case "type": return Syntax(parse(TypeSyntax.self))
+            case "statement": return Syntax(parse(StmtSyntax.self))
+            default: return Syntax(parse(DeclSyntax.self))
+            }
+        }
+    }
+    let macro: Reference
+    let macroRole: String?
+    let discriminator: String
+    let syntax, attributeSyntax, declSyntax, parentDeclSyntax, extendedType,
+        conformanceList: Fragment?
+    let lexicalContext: [Fragment]?
+    let staticBuildConfiguration: String?
+
+    var role: MacroRole? {
+        switch macroRole {
+        case "expression": return .expression
+        case "declaration": return .declaration
+        case "accessor": return .accessor
+        case "memberAttribute", "member-attribute": return .memberAttribute
+        case "member": return .member
+        case "peer": return .peer
+        case "conformance": return .conformance
+        case "codeItem", "code-item": return .codeItem
+        case "extension": return .extension
+        case "body": return .body
+        default: return nil
+        }
+    }
+
+    func expand(_ macros: [Macro.Type]) throws -> JSON {
+        let name = macro.moduleName + "." + macro.typeName
+        guard let type = macros.first(where: { String(reflecting: $0) == name }),
+            let role, syntax != nil || attributeSyntax != nil
+        else {
+            return failure("Unknown macro or role for \(name)")
+        }
+        let config = try staticBuildConfiguration.map {
+            try JSONDecoder().decode(StaticBuildConfiguration.self, from: Data($0.utf8))
+        }
+        let context = Context(self, config)
+        let expansion: String?
+        if let syntax,
+            let node = context.parse(syntax).asProtocol(FreestandingMacroExpansionSyntax.self)
+        {
+            expansion = expandFreestandingMacro(
+                definition: type, macroRole: role, node: node, in: context)
+        } else if let attributeSyntax, let declSyntax,
+            let attr = context.parse(attributeSyntax).as(AttributeSyntax.self)
+        {
+            let parent = parentDeclSyntax.flatMap { context.parse($0).as(DeclSyntax.self) }
+            let extended = extendedType.flatMap { context.parse($0).as(TypeSyntax.self) }
+            let inherited = conformanceList.flatMap { fragment in
+                DeclSyntax(stringLiteral: "struct X: " + fragment.source + " {}")
+                    .as(StructDeclSyntax.self)?.inheritanceClause?.inheritedTypes
+            }
+            expansion = expandAttachedMacro(
+                definition: type, macroRole: role, attributeNode: attr, node: context.parse(declSyntax),
+                parentDeclNode: parent, extendedType: extended, conformanceList: inherited, in: context)
+        } else {
+            return failure("Could not parse \(name)")
+        }
+        var result: JSON = ["diagnostics": context.messages]
+        if let expansion { result["expandedSource"] = expansion }
+        if expansion == nil && context.messages.isEmpty {
+            return failure("Macro expansion failed for \(name)")
+        }
+        return result
+    }
+
+    func failure(_ message: String) -> JSON {
+        let location = (syntax ?? attributeSyntax)?.location
+        return ["diagnostics": [diagnostic(message, "error", location, 0)]]
+    }
+}
+
+private func diagnostic(
+    _ message: String, _ severity: String, _ location: Request.Fragment.Location?, _ offset: Int
+) -> JSON {
+    [
+        "message": message, "severity": severity,
+        "position": ["fileName": location?.fileName ?? "", "offset": (location?.offset ?? 0) + offset]
+            as JSON,
+        "highlights": [], "notes": [], "fixIts": [],
+    ]
+}
+
+private final class Context: MacroExpansionContext {
+    let basic: BasicMacroExpansionContext
+    var files = [SyntaxIdentifier: Request.Fragment.Location]()
+    var lexicalContext = [Syntax]()
+    var messages = [JSON]()
+    var buildConfiguration: (any BuildConfiguration)? { basic.buildConfiguration }
+    init(_ req: Request, _ config: StaticBuildConfiguration?) {
+        basic = BasicMacroExpansionContext(
+            expansionDiscriminator: req.discriminator, buildConfiguration: config)
+        lexicalContext = (req.lexicalContext ?? []).map(parse)
+    }
+    func parse(_ fragment: Request.Fragment) -> Syntax {
+        let tree = fragment.node
+        files[tree.id] = fragment.location
+        return tree
+    }
+    func makeUniqueName(_ name: String) -> TokenSyntax { basic.makeUniqueName(name) }
+    func diagnose(_ value: Diagnostic) {
+        let at = files[value.node.root.id]
+        messages.append(
+            diagnostic(
+                value.message, String(describing: value.diagMessage.severity), at, value.position.utf8Offset
+            ))
+    }
+    func location(
+        of node: some SyntaxProtocol, at position: PositionInSyntaxNode,
+        filePathMode: SourceLocationFilePathMode
+    ) -> AbstractSourceLocation? {
+        guard let base = files[node.root.id] else { return nil }
+        let point: AbsolutePosition
+        switch position {
+        case .beforeLeadingTrivia: point = node.position
+        case .afterLeadingTrivia: point = node.positionAfterSkippingLeadingTrivia
+        case .beforeTrailingTrivia: point = node.endPositionBeforeTrailingTrivia
+        case .afterTrailingTrivia: point = node.endPosition
+        @unknown default: return nil
+        }
+        let file = filePathMode == .fileID ? base.fileID : base.fileName
+        let local = SourceLocationConverter(fileName: file, tree: node.root).location(for: point)
+        let line = base.line + local.line - 1
+        let column = local.line == 1 ? base.column + local.column - 1 : local.column
+        return AbstractSourceLocation(
+            file: "\(literal: file)", line: "\(literal: line)", column: "\(literal: column)")
+    }
+}
+
+extension CompilerPlugin {
+    public static func main() throws {
+        let input = FileHandle.standardInput
+        let output = FileHandle(fileDescriptor: dup(STDOUT_FILENO), closeOnDealloc: true)
+        dup2(STDERR_FILENO, STDOUT_FILENO)
+        func receive(_ length: Int) throws -> Data {
+            var data = Data()
+            while data.count < length, let bytes = try input.read(upToCount: length - data.count),
+                !bytes.isEmpty
+            {
+                data.append(bytes)
+            }
+            return data
+        }
+        let types = Self().providingMacros
+        while true {
+            let prefix = try receive(8)
+            if prefix.isEmpty { return }
+            guard prefix.count == 8 else { throw CocoaError(.fileReadCorruptFile) }
+            let n = prefix.withUnsafeBytes { $0.loadUnaligned(as: UInt64.self).littleEndian }
+            guard n <= 256 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+            let data = try receive(Int(n))
+            let reply: JSON
+            if let request = try? JSONDecoder().decode([String: Request].self, from: data).values.first {
+                do { reply = ["expandMacroResult": try request.expand(types)] } catch {
+                    reply = ["expandMacroResult": request.failure(String(describing: error))]
+                }
+            } else if (try JSONSerialization.jsonObject(with: data) as? JSON)?["getCapability"] != nil {
+                reply = ["getCapabilityResult": ["capability": ["protocolVersion": 7]]]
+            } else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let result = try JSONSerialization.data(withJSONObject: reply)
+            var size = UInt64(result.count).littleEndian
+            try output.write(contentsOf: Data(bytes: &size, count: 8) + result)
+        }
+    }
+}

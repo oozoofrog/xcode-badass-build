@@ -56,6 +56,7 @@ struct WorkspaceGraph {
     private var targetIDs = [Key: Int]()
     private var productIDs = [Key: Int]()
     private var byProduct = [String: [Int]]()
+    private var hostProducts = [String: [Int]]()
 
     init(_ workspace: URL) throws {
         let files = workspace.pathExtension == "xcodeproj" ? [workspace] : try WorkspaceFiles.projects(in: workspace)
@@ -79,6 +80,7 @@ struct WorkspaceGraph {
             let file = try graph.object(ref)
             if let name = try file.string("path") ?? file.string("name") {
                 byProduct[name, default: []].append(index)
+                if target.isHostTool { hostProducts[name, default: []].append(index) }
             }
         }
     }
@@ -224,19 +226,29 @@ struct WorkspaceGraph {
             }
         }
         row.count("packageProduct", packages.count)
-        if planning { return row }
+        if planning && hostProducts.isEmpty { return row }
         do {
             let settings = try graph.buildSettings(
                 graph.config(for: graph.project, named: configuration), graph.config(for: target, named: configuration),
-                target: target, configuration: configuration, sdk: sdk, sdkRoot: nil, sdkVersion: nil)
+                target: target, configuration: configuration, sdk: target.isHostTool ? "macosx" : sdk, sdkRoot: nil,
+                sdkVersion: nil)
+            let flags = try PluginFlags(words(settings["OTHER_SWIFT_FLAGS"] ?? ""))
+            for ref in flags.references {
+                row.count("macroReference")
+                if let matches = hostProducts[ref.product] {
+                    record("plugin", target.id, ref.product, matches)
+                }
+            }
             for setting in ["EXCLUDED_SOURCE_FILE_NAMES", "INCLUDED_SOURCE_FILE_NAMES"]
             where !(settings[setting] ?? "").isEmpty {
                 row.count(setting)
             }
         } catch {
+            if planning { throw error }
             row.count("settingsError")
             row.diagnostics.append(String(describing: error))
         }
+        if planning { return row }
         // Reuse the exact native loader. Do not execute manifests, scripts or toolchain processes.
         if target.isBundle {
             do {
@@ -253,7 +265,7 @@ struct WorkspaceGraph {
                 let message = String(describing: error)
                 if !row.diagnostics.contains(message) { row.diagnostics.append(message) }
             }
-        } else if !target.isStaticLibrary {
+        } else if !target.isStaticLibrary && !target.isHostTool {
             row.count("unsupportedProduct")
         }
         return row
@@ -276,7 +288,7 @@ struct WorkspaceGraph {
             // Only fixed categories and counts are included in the shareable summary.
             let types = [
                 "framework", "application", "app-extension", "application.watchapp2", "watchkit2-extension",
-                "bundle", "tool.host-build", "library.static",
+                "bundle", "tool", "tool.host-build", "library.static",
             ]
             let type = types.first { "com.apple.product-type." + $0 == row.productType } ?? "other"
             summary.products[type, default: 0] += 1

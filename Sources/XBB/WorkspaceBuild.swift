@@ -5,12 +5,13 @@ extension WorkspaceGraph {
         guard let name = options.target else { throw BuildError("Select a workspace target") }
         let root = try select(name)
         let row = try inspect(root, configuration: options.configuration, sdk: options.sdk.rawValue, planning: true)
-        if row.edges.isEmpty {
+        let selected = try projects[nodes[root].project].object(nodes[root].id)
+        if row.edges.isEmpty && !selected.isHostTool {
             var single = options
             single.project = projects[nodes[root].project].file
             return try await buildSingle(single)
         }
-        guard [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
+        guard selected.isHostTool || [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
             throw BuildError("Workspace dependencies require the iOS or watchOS simulator")
         }
         try mkdir(options.output)
@@ -61,6 +62,10 @@ extension WorkspaceGraph {
                         try mkdir(task.work)
                         if !task.target.isApp { return (job.id, try task.buildArchive()) }
                         try mkdir(job.output.deletingLastPathComponent())
+                        if task.target.isHostTool {
+                            try task.buildHost(output: job.output, state: state)
+                            return (job.id, nil)
+                        }
                         try await task.assemble(product: task.product, output: job.output, state: state)
                         return (job.id, nil)
                     }
@@ -97,15 +102,20 @@ extension WorkspaceGraph {
             let key = nodes[id]
             let project = projects[key.project]
             let target = try project.object(key.id)
-            let sdk: SDK = (id != root && target.isApplication) || target.isWatchExtension ? .watchsimulator : sdk
+            let sdk: SDK =
+                target.isHostTool
+                ? .macosx : ((id != root && target.isApplication) || target.isWatchExtension ? .watchsimulator : sdk)
             let destination = Destination(target: id, sdk: sdk)
             if let index = planned[destination] { return jobs[index] }
             guard active.insert(destination).inserted else {
                 throw ProjectError.invalid("Dependency cycle at \(target.name)")
             }
             defer { active.remove(destination) }
-            guard target.isBundle || (id != root && target.isStaticLibrary) else {
+            guard target.isBundle || target.isHostTool || (id != root && target.isStaticLibrary) else {
                 throw ProjectError.unsupported("Workspace product \(target.productType) in \(target.name)")
+            }
+            if sdk == .macosx, target.isFramework {
+                throw ProjectError.unsupported("Macro host dependency \(target.name) must be a static library")
             }
             let runner = Runner(
                 directory: project.root, verbose: options.verbose, trace: options.trace, owner: target.name)
@@ -118,6 +128,11 @@ extension WorkspaceGraph {
             var imports = Set<URL>()
             var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
+            var plugins = [String: URL]()
+            func register(_ module: String, _ url: URL) throws {
+                if let old = plugins[module], old != url { throw BuildError("Conflicting macro \(module)") }
+                plugins[module] = url
+            }
             for edge in row.edges {
                 guard let next = edge.destination else {
                     throw ProjectError.target(
@@ -127,9 +142,21 @@ extension WorkspaceGraph {
                 guard edge.kind == "explicit" || edge.reference == child.output.lastPathComponent else {
                     throw ProjectError.invalid("Product name mismatch at \(edge.reference)")
                 }
-                resolved[edge.objectID] = child.output
                 dependencies.insert(child.id)
+                if edge.kind != "plugin" { resolved[edge.objectID] = child.output }
+                if child.compiler.target.isHostTool {
+                    guard edge.kind == "explicit" || edge.kind == "plugin" else {
+                        throw BuildError("Host tools cannot be linked or embedded in \(target.name)")
+                    }
+                    let host = try projects[nodes[next].project].object(nodes[next].id)
+                    if edge.kind == "plugin" || host.productType.hasSuffix(".host-build") {
+                        try register(
+                            child.compiler.settings["PRODUCT_MODULE_NAME"] ?? child.compiler.product, child.output)
+                    }
+                    continue
+                }
                 if edge.kind == "link" {
+                    for (module, url) in child.compiler.plugins { try register(module, url) }
                     if child.compiler.target.isFramework {
                         imports.insert(child.output)
                     } else if !child.compiler.target.isApp {
@@ -160,6 +187,11 @@ extension WorkspaceGraph {
                 throw BuildError("Static library resources require a bundle target")
             }
             var settings = item.settings
+            if target.isHostTool {
+                if (Int((settings["MACOSX_DEPLOYMENT_TARGET"] ?? "").split(separator: ".").first ?? "") ?? 0) < 14 {
+                    settings["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+                }
+            }
             if target.isAppExtension
                 || (target.isApplication && !target.isWatchContainer
                     && item.sources.contains(where: { $0.pathExtension == "swift" })
@@ -182,6 +214,8 @@ extension WorkspaceGraph {
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
             compiler.inheritedBinaries = Array(binaryImports)
+            compiler.plugins = plugins
+            _ = try compiler.otherSwiftFlags()
             if target.isApplication {
                 let embeds = Set(item.embeddedFrameworks.map(\.source))
                 imports.formUnion(compiler.binaryImports.filter(\.dynamic).map(\.library))
@@ -191,7 +225,9 @@ extension WorkspaceGraph {
                 else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
             }
             _ = try component(compiler.product)
-            let wrapper = target.isStaticLibrary ? "lib\(compiler.product).a" : compiler.wrapper
+            let wrapper =
+                target.isHostTool
+                ? compiler.product : (target.isStaticLibrary ? "lib\(compiler.product).a" : compiler.wrapper)
             guard names.insert(sdk.rawValue + "/" + wrapper.lowercased()).inserted else {
                 throw ProjectError.target("Duplicate workspace product \(wrapper)")
             }

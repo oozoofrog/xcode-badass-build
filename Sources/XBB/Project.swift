@@ -22,6 +22,7 @@ struct BuildTarget: Sendable {
     var dependencies: [String]
     var packages: [LocalProduct]
     let isApp: Bool
+    var isHostTool = false
 
     var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
@@ -199,7 +200,9 @@ struct Project {
             throw ProjectError.target("Could not select \(requested). Application targets: \(available)")
         }
         guard
-            target.isApplication || (workspaceProducts != nil && target.isStaticLibrary)
+            target.isApplication
+                || (workspaceProducts != nil
+                    && (target.isStaticLibrary || target.isHostTool))
                 || ((target.isAppExtension || target.isFramework || target.isResourceBundle)
                     && (sdk == "iphonesimulator" || sdk == "watchsimulator"))
         else {
@@ -297,7 +300,7 @@ struct Project {
                     clangFlags: inputs.clangFlags,
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
-                    isApp: id == target.id && !current.isStaticLibrary
+                    isApp: id == target.id && !current.isStaticLibrary, isHostTool: current.isHostTool
                 ))
             active.remove(id)
             complete.insert(id)
@@ -1067,6 +1070,10 @@ struct PBXObject {
     }
     var name: String { (fields["name"] as? String) ?? id }
     var productType: String { (fields["productType"] as? String) ?? "(none)" }
+    var isHostTool: Bool {
+        isa == "PBXNativeTarget"
+            && ["com.apple.product-type.tool", "com.apple.product-type.tool.host-build"].contains(productType)
+    }
     var isWatchContainer: Bool { productType == "com.apple.product-type.application.watchapp2" }
     var isWatchExtension: Bool { productType == "com.apple.product-type.watchkit2-extension" }
     var isApplication: Bool {
@@ -1184,8 +1191,8 @@ struct BuildSettings {
             "SDKROOT": sdk,
             "PRODUCT_NAME": "$(TARGET_NAME)",
             "PRODUCT_MODULE_NAME": "$(PRODUCT_NAME:c99extidentifier)",
-            "EXECUTABLE_NAME": target.isBundle ? "$(PRODUCT_NAME)" : "lib$(PRODUCT_NAME).a",
-            "FULL_PRODUCT_NAME": target.isBundle ? "$(PRODUCT_NAME).$(WRAPPER_EXTENSION)" : "lib$(PRODUCT_NAME).a",
+            "EXECUTABLE_NAME": target.isBundle || target.isHostTool ? "$(PRODUCT_NAME)" : "lib$(PRODUCT_NAME).a",
+            "FULL_PRODUCT_NAME": target.isBundle ? "$(PRODUCT_NAME).$(WRAPPER_EXTENSION)" : "$(EXECUTABLE_NAME)",
             "WRAPPER_EXTENSION": target.wrapperExtension,
         ]
         for (key, value) in defaults {

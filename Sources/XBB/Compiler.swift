@@ -66,6 +66,8 @@ struct Compiler {
     var libraries: [Artifact]
     var importedFrameworks: [URL] = []
     var inheritedBinaries: [BinarySlice] = []
+    var plugins = [String: URL]()
+    var pluginSupport: URL?
 
     private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
 
@@ -119,7 +121,7 @@ struct Compiler {
         }
         for flag in try clangIncludes() { args += ["-Xcc", flag] }
         args += try searchPaths("SWIFT_INCLUDE_PATHS", "-I")
-        args += try list("OTHER_SWIFT_FLAGS")
+        args += try otherSwiftFlags() + pluginFlags()
         return args
     }
 
@@ -178,7 +180,7 @@ struct Compiler {
         let frameworkPaths = allFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] } + search
         func importDigest() throws -> String? {
             try swift.isEmpty
-                ? "" : clangImportDigest(frameworks: frameworkPaths, swiftFlags: list("OTHER_SWIFT_FLAGS"))
+                ? "" : clangImportDigest(frameworks: frameworkPaths, swiftFlags: otherSwiftFlags())
         }
         let bridgeKey = try importDigest()
         let cacheable =
@@ -218,6 +220,10 @@ struct Compiler {
         }
         var link = frameworkPaths
         if target.isApp {
+            if target.isHostTool {
+                link += ["-L", syntaxHost.path, "-Xlinker", "-rpath", "-Xlinker", syntaxHost.path]
+                if let pluginSupport { link.append(pluginSupport.path) }
+            }
             link += libraries.reversed().map { $0.binary.path }
             link += binaryLinks.filter { !$0.framework }.map { $0.binary.path }
             let local = (target.linkedFrameworks + frameworkLinks).map { $0.deletingPathExtension().lastPathComponent }
@@ -260,6 +266,10 @@ struct Compiler {
             for library in libraries {
                 if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
             }
+            if target.isHostTool {
+                if let pluginSupport { args += ["-I", pluginSupport.deletingLastPathComponent().path] }
+                args += ["-I", syntaxHost.path]
+            }
             if !target.isApp || target.isFramework || !swift.contains(where: { $0.lastPathComponent == "main.swift" }) {
                 args.append("-parse-as-library")
             }
@@ -288,7 +298,10 @@ struct Compiler {
                 digest(link), fingerprint(libraries.map(\.binary) + images + clangObjects + binaries.map(\.binary)),
             ])
         }
+        let pluginInputs = plugins.values.sorted { $0.path < $1.path } + [pluginSupport].compactMap { $0 }
+        let pluginKey = try fingerprint(pluginInputs)
         let plan = try digest([
+            pluginKey, digest(pluginFlags()),
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
             String(batchCount ?? 0),
@@ -418,7 +431,7 @@ struct Compiler {
         }
         let signature = try fingerprint(paths)
         guard try (swift + other).map({ try fingerprint([$0]) }) == inputs,
-            try importDigest() == bridgeKey
+            try importDigest() == bridgeKey, try fingerprint(pluginInputs) == pluginKey
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
