@@ -63,11 +63,15 @@ struct TrialVerifier {
                 })
             else { throw TrialFailure.missingExecutable }
             let image = product.appendingPathComponent(isMac ? "Contents/MacOS/" + executable : executable)
-            guard manager.isExecutableFile(atPath: image.path) else { throw TrialFailure.missingExecutable }
+            if target.isStaticFramework {
+                guard try !BinarySlice.isDynamic(image) else { throw TrialFailure.bundleMismatch }
+            } else if !manager.isExecutableFile(atPath: image.path) {
+                throw TrialFailure.missingExecutable
+            }
             if rootProbe ? product == app : product.lastPathComponent == wrapper {
                 try checkMarker(in: image)
             }
-            if target.settings["CODE_SIGNING_ALLOWED"] != "NO" {
+            if !target.isStaticFramework && target.settings["CODE_SIGNING_ALLOWED"] != "NO" {
                 let flags = graph.isWorkspace && product == app ? ["--deep"] : []
                 do {
                     try graph.runner.run("/usr/bin/codesign", ["--verify", "--strict"] + flags + [product.path])

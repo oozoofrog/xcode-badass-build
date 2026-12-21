@@ -60,6 +60,8 @@ struct BuildTarget: Sendable {
 
     var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
+    var isStaticFramework: Bool { isFramework && settings["MACH_O_TYPE"] == "staticlib" }
+    var emitsArchive: Bool { !isApp || isStaticFramework }
     var reportKind: String {
         if settings["XBB_WATCH_CONTAINER"] == "YES" { return "container" }
         if isHostTool { return "tool" }

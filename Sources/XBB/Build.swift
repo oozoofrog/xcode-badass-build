@@ -255,14 +255,14 @@ extension Compiler {
             guard let value = settings[key], !value.isEmpty else { return nil }
             return URL(fileURLWithPath: value, relativeTo: runner.directory).standardizedFileURL
         }
-        let signProduct = frameworkClients == nil
+        let standalone = frameworkClients == nil
         let shared = (frameworkClients ?? 0) > 1
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
-            fingerprint(metadata + target.embeddedProducts), digest(embeds), String(signProduct), String(shared),
+            fingerprint(metadata + target.embeddedProducts), digest(embeds), String(standalone), String(shared),
         ])
         if !hasPostScripts, let previous, previous.matches(package, [output]),
-            signProduct || previous.framework?.product == previous.output
+            standalone || previous.framework?.product == previous.output
         {
             print("[up to date] \(product)")
             return previous.framework
@@ -289,14 +289,16 @@ extension Compiler {
             copies = try await embedFrameworks(
                 in: staged, previous: output, keys: embeds, receipts: previous?.embeds ?? [:])
         }
-        try bundle(at: staged).finish(executable: built.code.binary, signProduct: signProduct) {
+        try bundle(at: staged).finish(
+            executable: built.code.binary, signProduct: standalone && !target.isStaticFramework
+        ) {
             for child in target.embeddedProducts {
                 let folder = staged.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
                 try mkdir(folder)
                 try FileManager.default.copyItem(at: child, to: folder.appending(path: child.lastPathComponent))
             }
             if target.isFramework {
-                try installFrameworkModule(built.code.module, in: staged, replacing: output, standalone: signProduct)
+                try installFrameworkModule(built.code.module, in: staged, replacing: output, standalone: standalone)
             }
             if settings["XBB_INTENTS"] == "YES" {
                 try prepareIntents(in: staged, built: built, children: target.embeddedProducts)
@@ -306,7 +308,7 @@ extension Compiler {
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(staged, as: output, owner: owner)
         var record = try Record(input: package, output: fingerprint([output]), embeds: copies)
-        if !signProduct {
+        if !standalone {
             record.framework = try frameworkSignature(at: output, signature: record.output, shared: shared)
         }
         try record.write(to: receipt)

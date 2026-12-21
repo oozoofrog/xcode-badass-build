@@ -159,7 +159,8 @@ struct Compiler {
             settings["PRODUCT_MODULE_NAME"]
                 ?? product.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_"))
         let dir = work.appendingPathComponent("objects")
-        let binary = dir.appendingPathComponent(target.isApp ? "executable" : "lib\(name).a")
+        let archive = target.emitsArchive
+        let binary = dir.appendingPathComponent(archive ? "lib\(name).a" : "executable")
         let module = swift.isEmpty ? nil : dir.appendingPathComponent("\(name).swiftmodule")
         let usesCxx =
             other.contains { ["mm", "cpp", "cc", "cxx"].contains($0.pathExtension) }
@@ -172,7 +173,7 @@ struct Compiler {
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "LIBRARY_SEARCH_PATHS"]
         let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
-        var flags = target.isApp ? try list("OTHER_LDFLAGS") : []
+        var flags = archive ? [] : try list("OTHER_LDFLAGS")
         // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
         if flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
             flags = []
@@ -239,7 +240,7 @@ struct Compiler {
                 headers: try moduleHeaders(), binaryLinks: binaryLinks)
         }
         var link = frameworkPaths
-        if target.isApp {
+        if !archive {
             if target.isHostTool {
                 link += ["-L", syntaxHost.path, "-Xlinker", "-rpath", "-Xlinker", syntaxHost.path]
                 if let pluginSupport { link.append(pluginSupport.path) }
@@ -311,7 +312,7 @@ struct Compiler {
         }
         let clangObjects = try await compileClang(other, frameworks: clangSearch, interface: interface, maps: maps)
         var linkKey: String?
-        if separateLink && target.isApp
+        if separateLink && !archive
             && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty || !binaries.isEmpty)
         {
             linkKey = try digest([
@@ -329,7 +330,7 @@ struct Compiler {
             target.sdkLinkDigest(), interface, linkKey == nil ? fingerprint(clangObjects) : "",
             digest(separateLink ? imports : libraries.map(\.signature)),
             linkKey == nil ? digest(link) : "",
-            String(whole), String(target.isApp), String(trackModule),
+            String(whole), String(!archive), String(trackModule),
         ])
         let key = try digest([plan] + inputs.prefix(linkKey == nil ? inputs.count : swift.count))
         let paths = [dir]
@@ -366,7 +367,7 @@ struct Compiler {
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
         let objects = try driverInputs(
-            clangObjects, list: dir.appending(path: "clang-objects.rsp"), archive: swift.isEmpty && !target.isApp)
+            clangObjects, list: dir.appending(path: "clang-objects.rsp"), archive: swift.isEmpty && archive)
         // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
         var imageFlags =
             module.map {
@@ -376,7 +377,7 @@ struct Compiler {
                     "-Xclang-linker", "-isysroot", "-Xclang-linker", tools.root,
                 ]
             } ?? []
-        if module != nil, target.isApp {
+        if module != nil, !archive {
             if settings["WRAPPER_EXTENSION"] == "appex" {
                 let watch = settings["XBB_WATCH_EXTENSION"] == "YES"
                 imageFlags += [
@@ -405,11 +406,7 @@ struct Compiler {
             if let header = try swiftHeader(in: dir) {
                 args += ["-emit-objc-header", "-emit-objc-header-path", header.path]
             }
-            if target.isApp {
-                args += imageFlags
-            } else {
-                args += ["-emit-library", "-static"]
-            }
+            args += archive ? ["-emit-library", "-static"] : imageFlags
             var outputs = [String: [String: String]]()
             if whole {
                 args += ["-whole-module-optimization", "-no-emit-module-separately-wmo"]
@@ -458,14 +455,14 @@ struct Compiler {
                 try await job.run(
                     driver: tools.bin.appending(path: "swiftc").path, runner: runner, compile: args,
                     emit: flags + sourceArgs, reuse: reuseGraph)
-            } else if whole && cacheable && target.isApp && swift.count <= 128
+            } else if whole && cacheable && !archive && swift.count <= 128
                 && !args.contains(where: { $0.hasPrefix("@/") })
             {
                 try runWholeApp(args, sources: swift, binary: binary, module: module)
             } else {
                 try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
             }
-        } else if target.isApp {
+        } else if !archive {
             let driver = usesSwiftDriver ? "swiftc" : "clang"
             let sdkFlag = driver == "clang" ? "-isysroot" : "-sdk"
             let args = [sdkFlag, tools.root, "-target", triple, "-o", binary.path] + objects + link

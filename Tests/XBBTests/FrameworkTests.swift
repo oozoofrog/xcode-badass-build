@@ -153,13 +153,54 @@ final class FrameworkTests: XCTestCase {
         }
     }
 
-    func testFrameworkRejectsStaticAndDistributionBuilds() throws {
+    @MainActor func testStaticFrameworkExportsAUsableArchiveAndSwiftModule() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "XBB static \(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appending(path: "Kit.xcodeproj")
+        try mkdir(project)
+        let text = Self.project.replacingOccurrences(of: "mh_dylib", with: "staticlib")
+        try Data(text.utf8).write(to: project.appending(path: "project.pbxproj"))
+        let runner = Runner(directory: root, verbose: false)
+        let sdk = SDK.iphonesimulator
+        let path = try runner.execute("/usr/bin/xcrun", ["--sdk", sdk.rawValue, "--show-sdk-path"], capture: true)
+        let client = root.appending(path: "main.swift")
+        try Data("import SampleKit\nprint(message())\n".utf8).write(to: client)
+        let output = root.appending(path: "products")
+        for mode in ["whole", "incremental"] {
+            let options = try Options([
+                "build", "--project", project.path, "--target", "SampleKit", "--build-dir", output.path,
+                "--sdk", sdk.rawValue, "--mode", mode,
+            ])
+            for marker in ["original", "modified"] {
+                try Data("public func message() -> String { \"static-kit-\(marker)\" }\n".utf8)
+                    .write(to: root.appending(path: "API.swift"))
+                let kit = try await build(options)
+                let binary = kit.appending(path: "SampleKit")
+                XCTAssertFalse(try BinarySlice.isDynamic(binary))
+                XCTAssertTrue(
+                    FileManager.default.fileExists(atPath: kit.appending(path: "Headers/SampleKit-Swift.h").path))
+                let image = root.appending(path: "client")
+                try runner.run(
+                    "/usr/bin/xcrun",
+                    [
+                        "swiftc", "-sdk", path, "-target", sdk.triple("16.0"),
+                        "-Xclang-linker", "-isysroot", "-Xclang-linker", path,
+                        "-F", output.path, "-framework", "SampleKit", client.path, "-o", image.path,
+                    ])
+                let linked = try runner.execute("/usr/bin/otool", ["-L", image.path], capture: true)
+                XCTAssertFalse(linked.contains("SampleKit.framework"))
+                XCTAssertNotNil(try Data(contentsOf: image).range(of: Data("static-kit-\(marker)".utf8)))
+            }
+        }
+    }
+
+    func testFrameworkRejectsUnknownLinkageAndDistributionBuilds() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "XBB validation \(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let project = root.appending(path: "Kit.xcodeproj")
         try mkdir(project)
         for (text, message) in [
-            (Self.project.replacingOccurrences(of: "mh_dylib", with: "staticlib"), "MACH_O_TYPE"),
+            (Self.project.replacingOccurrences(of: "mh_dylib", with: "mh_bundle"), "MACH_O_TYPE"),
             (
                 Self.project.replacingOccurrences(
                     of: "MACH_O_TYPE = mh_dylib", with: "BUILD_LIBRARY_FOR_DISTRIBUTION = YES"),

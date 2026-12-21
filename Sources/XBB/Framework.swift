@@ -1,8 +1,8 @@
 import Foundation
 
 /// Workspaces validate a product once before releasing any of its consumers.
-/// Imports see the headers and serialized modules, the linker sees the dylib
-/// interface, and embedding still depends on every byte of the product.
+/// Imports see the headers and serialized modules. Linking consumes either
+/// the dylib interface or the entire archive. Embedding needs the full product.
 struct FrameworkSignature: Codable, Sendable {
     let module: String
     let link: String
@@ -24,11 +24,15 @@ extension Project {
         else {
             throw ProjectError.unsupported("Framework module, executable and product must have the same name")
         }
-        let expected = [
-            "MACH_O_TYPE": "mh_dylib", "PRODUCT_BUNDLE_PACKAGE_TYPE": "FMWK",
-            "DYLIB_INSTALL_NAME_BASE": "@rpath", "LD_DYLIB_INSTALL_NAME": "@rpath/\(product).framework/\(product)",
+        var expected = [
+            "PRODUCT_BUNDLE_PACKAGE_TYPE": "FMWK",
             "CODE_SIGN_ENTITLEMENTS": "", "BUILD_LIBRARY_FOR_DISTRIBUTION": "NO",
         ]
+        if settings["MACH_O_TYPE"] != "staticlib" {
+            expected["MACH_O_TYPE"] = "mh_dylib"
+            expected["DYLIB_INSTALL_NAME_BASE"] = "@rpath"
+            expected["LD_DYLIB_INSTALL_NAME"] = "@rpath/\(product).framework/\(product)"
+        }
         for key in expected.keys.sorted() where settings[key] != nil && settings[key] != expected[key] {
             throw ProjectError.unsupported("Framework setting \(key) in \(product)")
         }
@@ -44,7 +48,7 @@ extension Compiler {
         let link: String
         // Pay for a text stub only on a shared edge. Older toolchains and
         // unfamiliar formats conservatively invalidate on any image change.
-        if shared, FileManager.default.isExecutableFile(atPath: tapi.path),
+        if shared, !target.isStaticFramework, FileManager.default.isExecutableFile(atPath: tapi.path),
             let stub = try? runner.execute(tapi.path, ["stubify", image.path, "-o", "-"], capture: true),
             let document = try? JSONSerialization.jsonObject(with: Data(stub.utf8)) as? [String: Any],
             document["tapi_tbd_version"] as? Int == 5, let library = document["main_library"] as? [String: Any],
