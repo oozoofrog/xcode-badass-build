@@ -270,6 +270,26 @@ def main():
     run(root, "recover", *command)
     if banner.read_text() != "Updated banner":
         raise RuntimeError("Stale resource after script input edit")
+    # A changed framework can be copied and signed while the app compiles.
+    # Neither those copies nor a partial host may replace the old application.
+    header, host = root / "Internal.h", root / "Host.swift"
+    header_text, host_text = header.read_text(), host.read_text()
+    try:
+        header.write_text(header_text.replace("-original", "-modified"))
+        host.write_text(host_text + '\n#error("intentional host failure")\n')
+        if "intentional host failure" not in run(root, "failed-host", *command, fails=True):
+            raise RuntimeError("Expected host compilation failure")
+        verify(root)
+        if any((root / "products/.xbb-state").rglob("stage/Frameworks")):
+            raise RuntimeError("Unpublished framework copies survived a failed build")
+        host.write_text(host_text)
+        run(root, "recovered-host", *command)
+        verify(root, "private-header")
+    finally:
+        header.write_text(header_text)
+        host.write_text(host_text)
+    run(root, "restored-header", *command)
+    verify(root)
     for source, marker in [("Watch.swift", "watch-companion"), ("Glance.swift", "notification-extension"),
                            ("StaticKit.swift", "archive-message"), ("Internal.h", "private-header"),
                            ("Support.h", "public-header"), ("BridgeValue.h", "bridged-value")]:

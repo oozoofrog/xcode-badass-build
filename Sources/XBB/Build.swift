@@ -196,33 +196,66 @@ extension Compiler {
             try assembleResourceBundle(output: output, state: state)
             return nil
         }
-        let built = try await prepareBundle()
+        let receipt = work.appendingPathComponent("product.json")
+        let previous = Record.read(receipt)
+        let embeds = try embedInputs()
+        let stage = work.appendingPathComponent("stage")
+        let files = FileManager.default
+        var staging = false
+        defer { if staging { try? files.removeItem(at: stage) } }
+        let built: PreparedBundle
+        let preparedCopies: [String: EmbedReceipt]?
+        // Changed framework inputs already require a new bundle. Stage their
+        // signed copies while the host compiles, away from the live product.
+        if options.jobs > 1 && embeds.contains(where: { previous?.embeds?[$0.key]?.input != $0.value }) {
+            try resetDirectory(stage)
+            staging = true
+            async let compilation = prepareBundle()
+            preparedCopies = try await embedFrameworks(
+                in: stage, previous: output, keys: embeds, receipts: previous?.embeds ?? [:])
+            built = try await compilation
+        } else {
+            preparedCopies = nil
+            built = try await prepareBundle()
+        }
         let metadata = ["INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"].compactMap { key -> URL? in
             guard let value = settings[key], !value.isEmpty else { return nil }
             return URL(fileURLWithPath: value, relativeTo: runner.directory).standardizedFileURL
         }
-        let embeds = try embedInputs()
         let signProduct = frameworkClients == nil
         let shared = (frameworkClients ?? 0) > 1
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
             fingerprint(metadata + target.embeddedProducts), digest(embeds), String(signProduct), String(shared),
         ])
-        let receipt = work.appendingPathComponent("product.json")
-        let previous = Record.read(receipt)
         if !hasPostScripts, let previous, previous.matches(package, [output]),
             signProduct || previous.framework?.product == previous.output
         {
             print("[up to date] \(product)")
             return previous.framework
         }
-        let stage = work.appendingPathComponent("stage")
-        try resetDirectory(stage)
-        defer { try? FileManager.default.removeItem(at: stage) }
+        if !staging {
+            try resetDirectory(stage)
+            staging = true
+        }
         let staged = stage.appendingPathComponent(output.lastPathComponent)
-        try FileManager.default.copyItem(at: template, to: staged)
-        let copies = try await embedFrameworks(
-            in: staged, previous: output, keys: embeds, receipts: previous?.embeds ?? [:])
+        try files.copyItem(at: template, to: staged)
+        let copies: [String: EmbedReceipt]?
+        if let preparedCopies {
+            let source = stage.appending(path: "Frameworks")
+            let destination = staged.appending(path: "Frameworks")
+            if files.fileExists(atPath: destination.path) {
+                for name in preparedCopies.keys {
+                    try files.moveItem(at: source.appending(path: name), to: destination.appending(path: name))
+                }
+            } else {
+                try files.moveItem(at: source, to: destination)
+            }
+            copies = preparedCopies
+        } else {
+            copies = try await embedFrameworks(
+                in: staged, previous: output, keys: embeds, receipts: previous?.embeds ?? [:])
+        }
         try bundle(at: staged).finish(executable: built.code.binary, signProduct: signProduct) {
             for child in target.embeddedProducts {
                 let folder = staged.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
