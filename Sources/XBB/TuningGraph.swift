@@ -202,7 +202,7 @@ struct TuningGraph {
             inputs.formUnion(target.binaryLinks.map(\.container))
             for key in [
                 "INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS", "SWIFT_OBJC_BRIDGING_HEADER",
-                "MODULEMAP_FILE", "MODULEMAP_PRIVATE_FILE",
+                "MODULEMAP_FILE", "MODULEMAP_PRIVATE_FILE", "GCC_PREFIX_HEADER",
             ] {
                 if let value = target.settings[key], !value.isEmpty {
                     inputs.insert(URL(fileURLWithPath: value, relativeTo: base).standardizedFileURL)

@@ -76,12 +76,19 @@ extension Compiler {
         return try? fingerprint(paths)
     }
 
-    func compileClang(_ sources: [URL], frameworks: [String], interface: String) throws -> [URL] {
+    func compileClang(_ sources: [URL], frameworks: [String], interface: String) async throws -> [URL] {
         guard !sources.isEmpty else { return [] }
         let directory = work.appending(path: "clang")
         try mkdir(directory)
-        let base = try clangIncludes() + frameworks
-        return try sources.map { source in
+        let prefix = settings["GCC_PREFIX_HEADER"] ?? ""
+        let base = try clangIncludes() + frameworks + (prefix.isEmpty ? [] : ["-include", prefix])
+        // Plain C includes are tracked by -MMD. Preserve the header layout so
+        // adding an earlier match still invalidates an old dependency list.
+        let textual =
+            settings["CLANG_ENABLE_MODULES"] != "YES" && !target.headers.isEmpty
+            && importedFrameworks.isEmpty && libraries.isEmpty && binaryImports.isEmpty
+        let imports = try textual ? digest(target.headers.map { [$0.source.path, $0.visibility.rawValue] }) : interface
+        @Sendable func compile(_ source: URL) throws -> URL {
             let file = directory.appending(path: try digest(source.path))
             let object = file.appendingPathExtension("o")
             let stamp = file.appendingPathExtension("json")
@@ -112,7 +119,7 @@ extension Compiler {
                     $0.hasPrefix("-D") || $0.hasPrefix("-W") || $0 == "-fno-objc-arc" || $0 == "-fobjc-arc"
                 }
             if track { args += ["-MMD", "-MF", depfile.path, "-MT", "xbb"] }
-            let key = try digest([tools.identity, driver.path, digest(args), interface])
+            let key = try digest([tools.identity, driver.path, digest(args), imports])
             func signature() throws -> String {
                 let paths = try Self.dependencies(
                     String(contentsOf: depfile, encoding: .utf8), relativeTo: runner.directory)
@@ -134,6 +141,35 @@ extension Compiler {
                 try Record(input: current, output: fingerprint([object, depfile])).write(to: stamp)
             }
             return object
+        }
+        // Keep the command order deterministic for libtool and the linker.
+        // No target can enqueue its entire source tree or outlive a failed build.
+        return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+            var objects = sources
+            var next = 0
+            func submit(_ index: Int) {
+                group.addTask {
+                    try Task.checkCancellation()
+                    let object: URL = try await withCheckedThrowingContinuation { continuation in
+                        options.clangQueue.addOperation {
+                            continuation.resume(with: Result { try compile(sources[index]) })
+                        }
+                    }
+                    return (index, object)
+                }
+            }
+            while next < min(options.jobs, sources.count) {
+                submit(next)
+                next += 1
+            }
+            while let (index, object) = try await group.next() {
+                objects[index] = object
+                if next < sources.count {
+                    submit(next)
+                    next += 1
+                }
+            }
+            return objects
         }
     }
 }

@@ -315,7 +315,7 @@ struct Compiler {
                 name: name, sources: swift, flags: compilationFlags() + frameworkPaths,
                 key: cacheable ? key : nil)
         }
-        let clangObjects = try compileClang(other, frameworks: clangSearch, interface: interface)
+        let clangObjects = try await compileClang(other, frameworks: clangSearch, interface: interface)
         var linkKey: String?
         if separateLink && target.isApp
             && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty || !binaries.isEmpty)
@@ -371,7 +371,8 @@ struct Compiler {
         }
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
-        let objects = clangObjects.map(\.path)
+        let objects = try driverInputs(
+            clangObjects, list: dir.appending(path: "clang-objects.rsp"), archive: swift.isEmpty && !target.isApp)
         // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
         let imageFlags =
             module.map {
@@ -491,9 +492,16 @@ struct Compiler {
         return try artifact(signature)
     }
 
-    func driverInputs(_ files: [URL], list: URL) throws -> [String] {
+    func driverInputs(_ files: [URL], list: URL, archive: Bool = false) throws -> [String] {
         let paths = files.map(\.path)
         guard paths.reduce(0, { $0 + $1.utf8.count }) > 96 * 1024 else { return paths }
+        if archive {
+            guard paths.allSatisfy({ !$0.contains(where: \.isNewline) }) else {
+                throw BuildError("Invalid newline in archive input")
+            }
+            try Data((paths.joined(separator: "\n") + "\n").utf8).write(to: list, options: .atomic)
+            return ["-filelist", list.path]
+        }
         let contents = paths.map {
             "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }.joined(separator: "\n")

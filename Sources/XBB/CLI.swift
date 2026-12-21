@@ -66,6 +66,8 @@ struct Options {
     var sdk: SDK
     let mode: Mode
     let jobs: Int
+    // All target-specific copies of one build request share this limit.
+    let clangQueue = OperationQueue()
     let verbose: Bool
     let stateDirectory: URL
     let rounds: Int
@@ -166,6 +168,7 @@ struct Options {
         sdk = platform
         mode = method
         jobs = count
+        clangQueue.maxConcurrentOperationCount = count
         verbose = flags["--verbose"] != nil
         target = flags["--target"]
         configuration = try component(flags["--configuration"] ?? "Debug")
