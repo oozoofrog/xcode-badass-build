@@ -4,6 +4,41 @@ import XCTest
 @testable import XBB
 
 final class XCConfigTests: XCTestCase {
+    func testNestedSettingNamesUseTheSelectedValueAndEmptySelectorDefault() throws {
+        try fixture(files: [
+            "Config/Project.xcconfig": """
+            DROP_ = Default.framework
+            DROP_ON = Feature.framework
+            DROP_OFF =
+            KEY = DROP
+            EXCLUDED_SOURCE_FILE_NAMES = *.ignore.swift
+            """,
+            "Target.xcconfig": """
+            EXCLUDED_SOURCE_FILE_NAMES = $(inherited) $(DROP_$(BUILD_FLAVOR))
+            DEFAULT = ${${KEY}_$(MISSING):upper}
+            HOST = $(HOST_PLATFORM)
+            """,
+        ]) { project in
+            let values = try settings(project, sdk: "iphonesimulator")
+            XCTAssertEqual(values["EXCLUDED_SOURCE_FILE_NAMES"], "*.ignore.swift Default.framework")
+            XCTAssertEqual(values["DEFAULT"], "DEFAULT.FRAMEWORK")
+            XCTAssertEqual(values["HOST"], "macosx")
+            XCTAssertEqual(BuildSettings.substitute("$(DROP_$(KEY))", values: ["KEY": "ON", "DROP_ON": "yes"]), "yes")
+            XCTAssertEqual(BuildSettings.substitute("$(MISSING)", values: values), "$(MISSING)")
+        }
+    }
+
+    func testNestedVariableCyclesRemainErrors() throws {
+        try fixture(files: [
+            "Config/Project.xcconfig": "FLAG = ON",
+            "Target.xcconfig": "VALUE_ON = $(VALUE_$(FLAG))",
+        ]) { project in
+            XCTAssertThrowsError(try settings(project)) { error in
+                guard case ProjectError.invalid = error else { return XCTFail("Unexpected error \(error)") }
+            }
+        }
+    }
+
     func testBareVersionSettingsResolveAcrossLayers() throws {
         try fixture(files: [
             "Config/Project.xcconfig": "MARKETING_VERSION = $VERSION_SHORT\nCURRENT_PROJECT_VERSION = $VERSION_LONG",

@@ -9,7 +9,7 @@ func build(_ request: Options) async throws -> URL {
 
 private func performBuild(_ request: Options) async throws -> URL {
     if request.project.pathExtension == "xcworkspace" {
-        return try await WorkspaceGraph(request.project).buildWorkspace(request)
+        return try await WorkspaceGraph(request.project, overrides: request.overrides).buildWorkspace(request)
     }
     do {
         return try await buildSingle(request)
@@ -18,7 +18,7 @@ private func performBuild(_ request: Options) async throws -> URL {
         guard [.iphonesimulator, .watchsimulator].contains(request.sdk),
             FileManager.default.fileExists(atPath: request.project.appending(path: "project.pbxproj").path)
         else { throw error }
-        let graph = try WorkspaceGraph(request.project)
+        let graph = try WorkspaceGraph(request.project, overrides: request.overrides)
         var options = request
         if options.target == nil {
             let apps = graph.projects[0].targets.filter(\.isApplication)

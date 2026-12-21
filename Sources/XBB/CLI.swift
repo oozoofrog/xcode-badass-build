@@ -41,7 +41,7 @@ struct Options {
     static let usage = """
         xbb build|inspect|tune|profile|export [--project App.xcodeproj] [--target Name]
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
-                  [--build-dir DIR] [--state-dir DIR] [--verbose]
+                  [--build-dir DIR] [--state-dir DIR] [--verbose] [SETTING=value ...]
         xbb build   [--no-profile] [--mode auto|whole|incremental|balanced] [--jobs N] [--allow-scripts] [--report NEW_FILE]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
@@ -57,6 +57,7 @@ struct Options {
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
 
         Select a workspace target explicitly. A project defaults to its only app.
+        For project.pbxproj builds, pass build settings such as BUILD_FLAVOR=ON after the command.
         Defaults to Debug, iphonesimulator for workspaces or macosx for projects, and .xbb/<configuration>-<sdk>.
         Tune measures fresh builds and reversible edits on isolated copies. A short trial
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
@@ -74,6 +75,7 @@ struct Options {
     var project: URL
     var target: String?
     let configuration: String
+    let overrides: [String: String]
     var output: URL
     var sdk: SDK
     let mode: Mode
@@ -99,6 +101,7 @@ struct Options {
         command = action
         var it = args.dropFirst().makeIterator()
         var flags: [String: String] = [:]
+        var settings: [String: String] = [:]
         var allowed: Set<String> = [
             "--project", "--target", "--configuration", "--sdk", "--build-dir", "--state-dir", "--verbose",
         ]
@@ -126,6 +129,16 @@ struct Options {
         case .review: allowed = ["--report", "--compare"]
         }
         while let key = it.next() {
+            if !key.hasPrefix("-"), let separator = key.firstIndex(of: "=") {
+                let name = String(key[..<separator])
+                guard action != .review, action != .rebuild,
+                    name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil,
+                    !name.hasPrefix("XBB_"), !["SDKROOT", "PLATFORM_NAME", "HOST_PLATFORM"].contains(name),
+                    settings[name] == nil
+                else { throw BuildError("Invalid or repeated build setting \(name)") }
+                settings[name] = String(key[key.index(after: separator)...])
+                continue
+            }
             guard allowed.contains(key), flags[key] == nil else {
                 throw BuildError("Unknown or repeated option \(key)\n\(Self.usage)")
             }
@@ -148,6 +161,10 @@ struct Options {
         let workspace = flags["--workspace"].map { URL(fileURLWithPath: $0).standardizedFileURL }
         if workspace != nil && flags["--project"] != nil { throw BuildError("Choose --workspace or --project") }
         inventory = flags["--inventory"] != nil || (action == .inspect && workspace != nil)
+        if inventory && workspace == nil && !settings.isEmpty {
+            throw BuildError("Project inventory reads declarations without build settings")
+        }
+        overrides = settings
         preflight = flags["--preflight"] != nil
         if action == .inspect, flags["--to"] != nil, !preflight {
             throw BuildError("Use --preflight when exporting workspace checks")
@@ -208,7 +225,7 @@ struct Options {
                 project = workspace
             } else {
                 guard let target else { throw BuildError("Select a workspace target with --target") }
-                let graph = try WorkspaceGraph(workspace)
+                let graph = try WorkspaceGraph(workspace, overrides: settings)
                 let index = try graph.select(target)
                 let node = graph.nodes[index]
                 let owner = graph.projects[node.project]
@@ -272,7 +289,7 @@ enum CLI {
                         if !check.ready { exit(1) }
                         return
                     }
-                    let graph = try WorkspaceGraph(options.project)
+                    let graph = try WorkspaceGraph(options.project, overrides: options.overrides)
                     data = try encoder.encode(
                         graph.report(
                             target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue,

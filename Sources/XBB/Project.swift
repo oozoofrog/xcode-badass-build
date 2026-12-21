@@ -5,6 +5,15 @@ struct EmbeddedFramework: Hashable, Sendable {
     let removeHeaders: Bool
 }
 
+/// Build file IDs belong to a single PBX target and SDK. Explicit dependencies
+/// are independent of the file references used to link or copy their products.
+struct WorkspaceInputs {
+    var products = [String: URL]()
+    var excluded = Set<String>()
+    var settings: [String: String]?
+    var filter: SourceFileFilter?
+}
+
 /// A Copy Files phase can put a second, unprocessed copy of a resource in
 /// another folder. Its destination is relative to the bundle's resources.
 struct ResourceCopy: Hashable, Sendable {
@@ -89,6 +98,7 @@ struct Project {
     let file: URL
     let root: URL
     let project: PBXObject
+    private let overrides: [String: String]
     private let objects: [String: PBXObject]
     private let parents: [String: [String]]
     let targets: [PBXObject]
@@ -100,15 +110,17 @@ struct Project {
         sdk: String,
         sdkRoot: String? = nil,
         sdkVersion: String? = nil,
-        scriptRoot: URL? = nil
+        scriptRoot: URL? = nil,
+        overrides: [String: String] = [:]
     ) throws -> [BuildTarget] {
-        try Project(url).buildTargets(
+        try Project(url, overrides: overrides).buildTargets(
             named: target, configuration: configuration, sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion,
             scriptRoot: scriptRoot
         )
     }
 
-    init(_ url: URL) throws {
+    init(_ url: URL, overrides: [String: String] = [:]) throws {
+        self.overrides = overrides
         guard url.isFileURL, url.pathExtension == "xcodeproj" else {
             throw ProjectError.invalid("Expected a file URL for an .xcodeproj directory, got \(url)")
         }
@@ -222,7 +234,7 @@ struct Project {
         sdk: String,
         sdkRoot: String?,
         sdkVersion: String?,
-        workspaceProducts: [String: URL]? = nil,
+        workspace: WorkspaceInputs? = nil,
         scriptRoot: URL? = nil, context: PlanContext? = nil
     ) throws -> [BuildTarget] {
         let applications = targets.filter { $0.isApplication }
@@ -234,7 +246,7 @@ struct Project {
         }
         guard
             target.isApplication
-                || (workspaceProducts != nil
+                || (workspace != nil
                     && (target.isStaticLibrary || target.isHostTool))
                 || ((target.isAppExtension || target.isFramework || target.isResourceBundle)
                     && (sdk == "iphonesimulator" || sdk == "watchsimulator"))
@@ -277,11 +289,13 @@ struct Project {
             }
 
             let targetConfig = try config(for: current, named: configuration)
-            var settings = try buildSettings(
-                projectConfig, targetConfig, target: current, configuration: configuration,
-                sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
-            )
-            let resolved = id == target.id ? workspaceProducts ?? [:] : [:]
+            let planned = id == target.id ? workspace : nil
+            var settings =
+                try planned?.settings
+                ?? buildSettings(
+                    projectConfig, targetConfig, target: current, configuration: configuration,
+                    sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion
+                )
             if let scriptRoot,
                 try current.ids("buildPhases").contains(where: { try object($0).isa == "PBXShellScriptBuildPhase" })
             {
@@ -290,13 +304,13 @@ struct Project {
             }
             let inputs = try buildInputs(
                 current, settings: settings, productOwners: productOwners,
-                resolved: resolved, allowScripts: scriptRoot != nil, context: context)
+                workspace: planned ?? WorkspaceInputs(), allowScripts: scriptRoot != nil, context: context)
             context?.stage = .dependencies
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
             for id in try current.ids("dependencies") {
                 let dependency = try object(id, kind: "PBXTargetDependency")
-                guard resolved[id] == nil, try dependency.applies(to: sdk) else { continue }
+                guard planned?.products[id] == nil, try dependency.applies(to: sdk) else { continue }
                 if let product = try dependency.string("productRef") {
                     products.append(product)
                 } else {
@@ -377,6 +391,7 @@ struct Project {
             try resolver.apply(baseSettings(for: config), sdk: sdk)
             try resolver.apply(config.dictionary("buildSettings"), sdk: sdk)
         }
+        for (key, value) in overrides { resolver.assign(.scalar(value), to: key) }
         if target.isApplication || target.isAppExtension {
             let declared = try resolver.resolve()["SDKROOT"]
             if (sdk == "watchsimulator" && ["iphoneos", "iphonesimulator"].contains(declared))
@@ -516,13 +531,14 @@ struct Project {
     }
 
     private func buildInputs(
-        _ target: PBXObject, settings: [String: String], productOwners: [String: String], resolved: [String: URL],
+        _ target: PBXObject, settings: [String: String], productOwners: [String: String], workspace: WorkspaceInputs,
         allowScripts: Bool, context: PlanContext?
     ) throws
         -> BuildInputs
     {
         var result = BuildInputs()
-        let filter = try SourceFileFilter(settings: settings, target: target.name)
+        let resolved = workspace.products
+        let filter = try workspace.filter ?? SourceFileFilter(settings: settings, target: target.name)
         var phaseKinds: [String: String] = [:]
         let acceptsIntents =
             (target.isApplication || target.isAppExtension || target.isFramework)
@@ -550,7 +566,8 @@ struct Project {
             }
             if phase.isa == "PBXCopyFilesBuildPhase" {
                 let files = try phase.ids("files").filter {
-                    try object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
+                    try !workspace.excluded.contains($0)
+                        && object($0, kind: "PBXBuildFile").applies(to: settings["PLATFORM_NAME"] ?? "")
                 }
                 if files.isEmpty { continue }
                 if try phase.string("dstSubfolderSpec") == "7" {
@@ -637,7 +654,7 @@ struct Project {
                 let label = try phase.string("name").map { " (\($0))" } ?? ""
                 throw ProjectError.unsupported("Build phase \(phase.isa)\(label) in \(target.name)")
             }
-            for buildFileID in files {
+            for buildFileID in files where !workspace.excluded.contains(buildFileID) {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
                 guard try buildFile.applies(to: settings["PLATFORM_NAME"] ?? "") else { continue }
                 if let url = resolved[buildFileID] {
@@ -1279,6 +1296,7 @@ struct BuildSettings {
             "SOURCE_ROOT": root.path,
             "TARGET_NAME": target.name,
             "CONFIGURATION": configuration,
+            "HOST_PLATFORM": "macosx",
             "PLATFORM_NAME": sdk,
             "EFFECTIVE_PLATFORM_NAME": sdk == "macosx" ? "" : "-" + sdk,
             "SDKROOT": sdk,
@@ -1433,25 +1451,42 @@ struct BuildSettings {
         return word
     }
 
-    private static let variablePattern = try! NSRegularExpression(
-        pattern: #"\$\(([^()]+)\)|\$\{([^{}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)"#)
-
     private static func replaceVariables(in expression: String, lookup: (String) throws -> String?) rethrows -> String {
-        let matches = variablePattern.matches(in: expression, range: NSRange(expression.startIndex..., in: expression))
+        guard expression.contains("$") else { return expression }
+        var input = expression[...]
+        var stack = [(prefix: String, start: String.Index, close: Character)]()
         var result = ""
-        var start = expression.startIndex
-        for match in matches {
-            guard let full = Range(match.range, in: expression),
-                let token = (1..<match.numberOfRanges).lazy.compactMap({ Range(match.range(at: $0), in: expression) })
-                    .first
-            else {
+        while let c = input.first {
+            let start = input.startIndex
+            input.removeFirst()
+            let token: String
+            let reference: String.Index
+            if c == stack.last?.close, let outer = stack.popLast() {
+                token = result
+                result = outer.prefix
+                reference = outer.start
+            } else if c == "$", let next = input.first, next == "(" || next == "{" {
+                stack.append((result, start, next == "(" ? ")" : "}"))
+                result = ""
+                input.removeFirst()
+                continue
+            } else if c == "$", let key = input.prefixMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) {
+                token = String(key.output)
+                reference = start
+                input = input[key.range.upperBound...]
+            } else {
+                result.append(c)
                 continue
             }
-            result += expression[start..<full.lowerBound]
-            result += try lookup(String(expression[token])) ?? String(expression[full])
-            start = full.upperBound
+            if let value = try lookup(token) {
+                result += value
+            } else if stack.isEmpty || token.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil {
+                // A missing selector inside $(NAME_$(SELECTOR)) selects NAME_.
+                // Keep unresolved outer references visible to input validation.
+                result += expression[reference..<input.startIndex]
+            }
         }
-        result += expression[start...]
+        if let outer = stack.first { return outer.prefix + expression[outer.start...] }
         return result
     }
 

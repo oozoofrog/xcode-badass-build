@@ -58,10 +58,10 @@ struct WorkspaceGraph {
     private var byProduct = [String: [Int]]()
     private var hostProducts = [String: [Int]]()
 
-    init(_ workspace: URL) throws {
+    init(_ workspace: URL, overrides: [String: String] = [:]) throws {
         let files = workspace.pathExtension == "xcodeproj" ? [workspace] : try WorkspaceFiles.projects(in: workspace)
         guard !files.isEmpty else { throw ProjectError.invalid("Workspace has no Xcode projects") }
-        let projects = try files.map(Project.init)
+        let projects = try files.map { try Project($0, overrides: overrides) }
         self.projects = projects
         byPath = Dictionary(uniqueKeysWithValues: files.enumerated().map { ($1.path, $0) })
         nodes = projects.enumerated().flatMap { i, graph in
@@ -124,7 +124,8 @@ struct WorkspaceGraph {
     }
 
     func inspect(
-        _ index: Int, configuration: String, sdk: String, planning: Bool = false, context: PlanContext? = nil
+        _ index: Int, configuration: String, sdk: String, planning: Bool = false, context: PlanContext? = nil,
+        settings: [String: String]? = nil
     ) throws -> Row {
         let key = nodes[index]
         let graph = projects[key.project]
@@ -253,12 +254,15 @@ struct WorkspaceGraph {
             }
         }
         row.count("packageProduct", packages.count)
-        if planning && hostProducts.isEmpty { return row }
+        if planning && (hostProducts.isEmpty || (settings == nil && context?.settingsError != nil)) { return row }
         do {
-            let settings = try graph.buildSettings(
-                graph.config(for: graph.project, named: configuration), graph.config(for: target, named: configuration),
-                target: target, configuration: configuration, sdk: sdk, sdkRoot: nil,
-                sdkVersion: nil)
+            let settings =
+                try settings
+                ?? graph.buildSettings(
+                    graph.config(for: graph.project, named: configuration),
+                    graph.config(for: target, named: configuration),
+                    target: target, configuration: configuration, sdk: sdk, sdkRoot: nil,
+                    sdkVersion: nil)
             let flags = try PluginFlags(words(settings["OTHER_SWIFT_FLAGS"] ?? ""))
             for ref in flags.references {
                 row.count("macroReference")
@@ -273,7 +277,7 @@ struct WorkspaceGraph {
         } catch {
             if planning {
                 guard let context else { throw error }
-                context.settingsError = error
+                context.settingsError = context.settingsError ?? error
                 return row
             }
             row.count("settingsError")

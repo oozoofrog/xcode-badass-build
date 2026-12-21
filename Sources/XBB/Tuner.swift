@@ -24,10 +24,12 @@ struct ActiveProfile: Codable {
 
 enum Tuner {
     private static func storage(_ options: Options, target: String) throws -> URL {
-        let key = try digest([
+        var identity = [
             options.project.resolvingSymlinksInPath().path, target, options.configuration,
             options.sdk.rawValue,
-        ])
+        ]
+        if !options.overrides.isEmpty { identity.append(try digest(options.overrides)) }
+        let key = try digest(identity)
         return options.stateDirectory.appendingPathComponent(key)
     }
 

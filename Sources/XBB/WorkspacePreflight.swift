@@ -73,7 +73,7 @@ struct WorkspacePreflight: Codable {
         let report: Self
         var workspace: WorkspaceGraph?
         do {
-            let graph = try WorkspaceGraph(options.project)
+            let graph = try WorkspaceGraph(options.project, overrides: options.overrides)
             workspace = graph
             report = try graph.preflight(options)
         } catch {

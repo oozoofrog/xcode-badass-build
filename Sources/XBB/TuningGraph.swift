@@ -63,19 +63,21 @@ struct TuningGraph {
             if let workspaceJobs {
                 plan = workspaceJobs
             } else {
-                let graph = try WorkspaceGraph(project)
+                let graph = try WorkspaceGraph(project, overrides: options.overrides)
                 plan = try graph.plan(
                     root: graph.select(name), options: options, tools: tools, directory: scratch, state: scratch)
             }
             targets = plan.map(\.compiler.target)
         } else if modern {
+            guard options.overrides.isEmpty else { throw BuildError("Setting overrides require project.pbxproj") }
             targets = try ModernProject.load(
                 project, target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue)
         } else {
             let raw = try Project.load(
                 project, target: options.target, configuration: options.configuration,
                 sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
-                scriptRoot: options.allowScripts ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil)
+                scriptRoot: options.allowScripts ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil,
+                overrides: options.overrides)
             let packages = LocalPackages(
                 tools: tools, runner: runner, scratch: scratch, configuration: options.configuration,
                 minimumOS: raw.last?.settings[options.sdk.platform.deployment] ?? tools.version)

@@ -197,10 +197,24 @@ extension WorkspaceGraph {
             context?.stage = .sdk
             if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: tools.bin, runner: runner) }
             guard let platform = platforms[sdk] else { throw BuildError("Missing SDK") }
+            context?.stage = .settings
+            var inputs = WorkspaceInputs()
+            do {
+                let settings = try project.buildSettings(
+                    project.config(for: project.project, named: options.configuration),
+                    project.config(for: target, named: options.configuration),
+                    target: target, configuration: options.configuration, sdk: sdk.rawValue,
+                    sdkRoot: platform.root, sdkVersion: platform.version)
+                inputs.settings = settings
+                inputs.filter = try SourceFileFilter(settings: settings, target: target.name)
+            } catch {
+                guard let context else { throw error }
+                context.settingsError = error
+            }
             context?.stage = .dependencies
             let row = try inspect(
-                id, configuration: options.configuration, sdk: sdk.rawValue, planning: true, context: context)
-            var resolved = [String: URL]()
+                id, configuration: options.configuration, sdk: sdk.rawValue, planning: true, context: context,
+                settings: inputs.settings)
             var dependencies = Set<Int>()
             var archives = Set<Int>()
             var imports = Set<URL>()
@@ -214,6 +228,10 @@ extension WorkspaceGraph {
             var blocked = false
             var dependencyError = context?.dependencyError
             for edge in row.edges {
+                if edge.kind != "explicit", edge.kind != "plugin", inputs.filter?.excludes(edge.reference) == true {
+                    inputs.excluded.insert(edge.objectID)
+                    continue
+                }
                 guard let next = edge.destination else {
                     let error = ProjectError.target(
                         "\(edge.issue ?? "Unknown") dependency \(edge.reference) in \(target.name)")
@@ -226,7 +244,7 @@ extension WorkspaceGraph {
                     // phases. No job can be emitted with an unresolved input.
                     blocked = true
                     if edge.kind != "plugin" {
-                        resolved[edge.objectID] = directory.appendingPathComponent(edge.reference)
+                        inputs.products[edge.objectID] = directory.appendingPathComponent(edge.reference)
                     }
                     continue
                 }
@@ -234,7 +252,7 @@ extension WorkspaceGraph {
                     throw ProjectError.invalid("Product name mismatch at \(edge.reference)")
                 }
                 dependencies.insert(child.id)
-                if edge.kind != "plugin" { resolved[edge.objectID] = child.output }
+                if edge.kind != "plugin" { inputs.products[edge.objectID] = child.output }
                 if child.compiler.target.isHostTool {
                     guard edge.kind == "explicit" || edge.kind == "plugin" else {
                         throw BuildError("Host tools cannot be linked or embedded in \(target.name)")
@@ -272,7 +290,7 @@ extension WorkspaceGraph {
             if let error = context?.settingsError { throw error }
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
-                sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspaceProducts: resolved,
+                sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspace: inputs,
                 scriptRoot: options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil,
                 context: context)
             context?.stage = .product

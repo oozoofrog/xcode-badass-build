@@ -4,6 +4,56 @@ import XCTest
 @testable import XBB
 
 final class WorkspaceGraphTests: XCTestCase {
+    func testNestedExclusionsRemoveImplicitLinksAndEmbedsButKeepExplicitDependencies() throws {
+        let sources = """
+            sources = { isa = PBXSourcesBuildPhase; files = (source); };
+            source = { isa = PBXBuildFile; fileRef = input; };
+            input = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+            """
+        let app = project(
+            "Client", "Client.app", type: "application", phases: "sources,link,copy", dependencies: "order",
+            objects: sources + link("Feature.framework") + """
+                order = { isa = PBXTargetDependency; targetProxy = proxy; };
+                proxy = { isa = PBXContainerItemProxy; containerPortal = projectRef; proxyType = 1;
+                    remoteGlobalIDString = target; };
+                projectRef = { isa = PBXFileReference; path = Data.xcodeproj; sourceTree = SOURCE_ROOT; };
+                copy = { isa = PBXCopyFilesBuildPhase; dstSubfolderSpec = 10; files = (embed); };
+                embed = { isa = PBXBuildFile; fileRef = ref; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
+                """
+        ).replacingOccurrences(
+            of: "name = Debug;",
+            with: """
+                name = Debug; buildSettings = {
+                    LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+                    EXCLUDED_SOURCE_FILE_NAMES = ("$(inherited)", "$(DROP_$(BUILD_FLAVOR))");
+                    DROP_ON = "Feature.framework"; DROP_OFF = ""; DROP_ = "";
+                };
+                """)
+        let graph = try workspace([
+            "Client": app, "Data": project("Data", "Data.bundle", type: "bundle"),
+            "Feature": project("Feature", "Feature.framework", phases: "sources", objects: sources),
+        ])
+        let root = graph.projects[0].root
+        try Data("print(0)".utf8).write(to: root.appending(path: "main.swift"))
+        let args = [
+            "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path,
+            "--target", "Client", "--preflight",
+        ]
+        for overrides in [
+            [], ["BUILD_FLAVOR=OFF"], ["BUILD_FLAVOR="], ["BUILD_FLAVOR=ON"],
+            ["BUILD_FLAVOR=ON", "INCLUDED_SOURCE_FILE_NAMES=Feature.framework"],
+        ] {
+            let check = try WorkspacePreflight.inspect(Options(args + overrides))
+            XCTAssertTrue(check.ready, check.review)
+            let linked = overrides != ["BUILD_FLAVOR=ON"]
+            XCTAssertEqual(
+                check.checks.compactMap(\.name), linked ? ["Data", "Feature", "Client"] : ["Data", "Client"])
+        }
+        for invalid in [["BUILD_FLAVOR=ON", "BUILD_FLAVOR=OFF"], ["--unknown=ON"], ["=ON"], ["BAD-NAME=ON"]] {
+            XCTAssertThrowsError(try Options(args + invalid))
+        }
+    }
+
     func testOneStepExportRedactsInventoryAndFailuresEvenBeforeTargetSelection() throws {
         let client = project(
             "SecretClient", "SecretClient.app", type: "application", phases: "script,bad",
@@ -211,7 +261,7 @@ final class WorkspaceGraphTests: XCTestCase {
             let client = try workspace(["Client": text]).projects[0]
             let targets = try client.buildTargets(
                 named: "Client", configuration: "Debug", sdk: "iphonesimulator", sdkRoot: nil,
-                sdkVersion: nil, workspaceProducts: products)
+                sdkVersion: nil, workspace: WorkspaceInputs(products: products))
             return try XCTUnwrap(targets.first).embeddedProducts
         }
         XCTAssertEqual(try load(app, ["a": ext, "b": watch]), [ext, watch])
