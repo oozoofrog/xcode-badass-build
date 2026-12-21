@@ -58,14 +58,18 @@ final class FrameworkTests: XCTestCase {
         }
     }
 
-    func testFrameworkRejectsStaticAndMixedTargets() throws {
+    func testFrameworkRejectsStaticAndDistributionBuilds() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "XBB validation \(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let project = root.appending(path: "Kit.xcodeproj")
         try mkdir(project)
         for (text, message) in [
             (Self.project.replacingOccurrences(of: "mh_dylib", with: "staticlib"), "MACH_O_TYPE"),
-            (Self.project.replacingOccurrences(of: "API.swift", with: "API.m"), "Swift-only"),
+            (
+                Self.project.replacingOccurrences(
+                    of: "MACH_O_TYPE = mh_dylib", with: "BUILD_LIBRARY_FOR_DISTRIBUTION = YES"),
+                "BUILD_LIBRARY_FOR_DISTRIBUTION"
+            ),
         ] {
             try Data(text.utf8).write(to: project.appending(path: "project.pbxproj"))
             XCTAssertThrowsError(

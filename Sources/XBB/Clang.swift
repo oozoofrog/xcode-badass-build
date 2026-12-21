@@ -1,0 +1,139 @@
+import Foundation
+
+extension Compiler {
+    /// Clang -MMD escapes spaces, # and $ in Make syntax. No shell interprets the depfile.
+    static func dependencies(_ text: String, relativeTo base: URL) throws -> [URL] {
+        let line = text.replacingOccurrences(of: "\\\n", with: " ")
+        guard line.hasPrefix("xbb:") else { throw BuildError("Missing Clang dependency rule") }
+        var result = [URL]()
+        var path = ""
+        var escape = false
+        for char in line.dropFirst(4) + " " {
+            if escape {
+                path.append(char)
+                escape = false
+            } else if char == "\\" {
+                escape = true
+            } else if char.isWhitespace {
+                if !path.isEmpty {
+                    result.append(
+                        URL(fileURLWithPath: path.replacingOccurrences(of: "$$", with: "$"), relativeTo: base)
+                            .standardizedFileURL)
+                    path = ""
+                }
+            } else {
+                path.append(char)
+            }
+        }
+        guard !result.isEmpty, path.isEmpty else { throw BuildError("Invalid Clang dependency rule") }
+        return result
+    }
+
+    func clangImportDigest(frameworks: [String], swiftFlags: [String]) throws -> String? {
+        var flags = swiftFlags.makeIterator()
+        var defines = [String]()
+        var imports = [String]()
+        var maps = [String]()
+        while let flag = flags.next() {
+            guard flag == "-Xcc" else {
+                defines.append(flag)
+                continue
+            }
+            guard let map = flags.next(), map.hasPrefix("-fmodule-map-file=") else { return nil }
+            let path = String(map.dropFirst("-fmodule-map-file=".count))
+            let url = URL(fileURLWithPath: path, relativeTo: runner.directory)
+            guard let body = try? String(contentsOf: url, encoding: .utf8),
+                let first = body.firstMatch(of: /\bmodule\s+([a-zA-Z_][a-zA-Z_0-9]*)\s*[\{\[]/)
+            else { return nil }
+            maps.append(map)
+            imports.append("@import \(first.1);")
+        }
+        guard Self.onlySwiftDefines(defines) else { return nil }
+        let path = settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? ""
+        guard !path.isEmpty || !maps.isEmpty else { return "" }
+        let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
+        if maps.isEmpty, let text = try? String(contentsOf: header, encoding: .utf8), Self.selfContainedBridge(text) {
+            return try digest(text)
+        }
+        // Ask Clang for the full set of includes, including conditional headers and
+        // Tuist module maps supplied to Swift through -Xcc outside PBXHeadersBuildPhase.
+        var args = [
+            "-target", triple, "-isysroot", tools.root, "-MM", "-MT", "xbb", "-x", "objective-c",
+            "-fmodules", "-fmodules-validate-input-files-content",
+        ]
+        args += try clangIncludes() + frameworks + maps
+        if imports.isEmpty {
+            args.append(header.path)
+        } else {
+            let file = work.appending(path: "imports.m")
+            let data = Data(imports.joined(separator: "\n").utf8)
+            if (try? Data(contentsOf: file)) != data { try data.write(to: file, options: .atomic) }
+            if !path.isEmpty { args += ["-include", header.path] }
+            args.append(file.path)
+        }
+        let output = try? runner.execute(tools.bin.appending(path: "clang").path, args, capture: true)
+        guard let output, let paths = try? Self.dependencies(output, relativeTo: runner.directory) else { return nil }
+        return try? fingerprint(paths)
+    }
+
+    func compileClang(_ sources: [URL], frameworks: [String], interface: String) throws -> [URL] {
+        guard !sources.isEmpty else { return [] }
+        let directory = work.appending(path: "clang")
+        try mkdir(directory)
+        let base = try clangIncludes() + frameworks
+        return try sources.map { source in
+            let file = directory.appending(path: try digest(source.path))
+            let object = file.appendingPathExtension("o")
+            let stamp = file.appendingPathExtension("json")
+            let depfile = file.appendingPathExtension("d")
+            let ext = source.pathExtension
+            let cxx = ["mm", "cpp", "cc", "cxx"].contains(ext)
+            let driver = tools.bin.appending(path: cxx ? "clang++" : "clang")
+            var args = ["-target", triple, "-isysroot", tools.root, "-c", source.path, "-o", object.path]
+            if settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" { args.append("-g") }
+            if let opt = settings["GCC_OPTIMIZATION_LEVEL"] { args.append("-O" + opt) }
+            if settings["CLANG_ENABLE_MODULES"] == "YES" {
+                args += ["-fmodules", "-fmodules-validate-input-files-content"]
+            }
+            if ["m", "mm"].contains(ext), settings["CLANG_ENABLE_OBJC_ARC"] == "YES" { args.append("-fobjc-arc") }
+            if settings["APPLICATION_EXTENSION_API_ONLY"] == "YES" { args.append("-fapplication-extension") }
+            if let standard = settings[cxx ? "CLANG_CXX_LANGUAGE_STANDARD" : "GCC_C_LANGUAGE_STANDARD"],
+                !["s", "S"].contains(ext), standard != "compiler-default"
+            {
+                args.append("-std=" + standard)
+            }
+            let extra =
+                try list(cxx && settings["OTHER_CPLUSPLUSFLAGS"] != nil ? "OTHER_CPLUSPLUSFLAGS" : "OTHER_CFLAGS")
+                + (target.clangFlags[source.path] ?? [])
+            args += base + extra
+            let track =
+                ext != "s"
+                && extra.allSatisfy {
+                    $0.hasPrefix("-D") || $0.hasPrefix("-W") || $0 == "-fno-objc-arc" || $0 == "-fobjc-arc"
+                }
+            if track { args += ["-MMD", "-MF", depfile.path, "-MT", "xbb"] }
+            let key = try digest([tools.identity, driver.path, digest(args), interface])
+            func signature() throws -> String {
+                let paths = try Self.dependencies(
+                    String(contentsOf: depfile, encoding: .utf8), relativeTo: runner.directory)
+                guard paths.contains(where: { $0.path == source.path }) else {
+                    throw BuildError("Missing Clang source dependency")
+                }
+                return try digest([key, fingerprint(paths)])
+            }
+            if track, let record = Record.read(stamp), let current = try? signature(),
+                record.matches(current, [object, depfile])
+            {
+                if runner.verbose { print("[reuse clang] \(source.lastPathComponent)") }
+                return object
+            }
+            if FileManager.default.fileExists(atPath: stamp.path) { try FileManager.default.removeItem(at: stamp) }
+            print("[clang] \(target.name) \(source.lastPathComponent)")
+            try runner.run(driver.path, args)
+            if track, let current = try? signature() {
+                try Record(input: current, output: fingerprint([object, depfile])).write(to: stamp)
+            }
+            return object
+        }
+    }
+}

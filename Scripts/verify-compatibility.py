@@ -22,7 +22,16 @@ let project = Project(name: "Suite", targets: [
                     """#, name: "Install Banner"),
                 .post(script: "exit 99", name: "Install only", runForInstallBuildsOnly: true)
             ],
-            dependencies: [.target(name: "Glance"), .target(name: "Watch"), .target(name: "StaticKit")]),
+            dependencies: [.target(name: "Glance"), .target(name: "Watch"), .target(name: "StaticKit"),
+                           .target(name: "MixedKit")],
+            settings: .settings(base: ["SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/Bridge.h"])),
+    .target(name: "CStuff", destinations: .iOS, product: .framework, bundleId: "org.example.CStuff",
+            deploymentTargets: .iOS("17.0"), sources: ["Library.m"],
+            headers: .headers(public: ["Library.h"], private: ["Private.h"])),
+    .target(name: "MixedKit", destinations: .iOS, product: .framework, bundleId: "org.example.MixedKit",
+            deploymentTargets: .iOS("17.0"), sources: ["Mixed.swift", "Support.c", "Callback.m"],
+            headers: .headers(public: ["Support.h"]), dependencies: [.target(name: "CStuff")],
+            settings: .settings(base: ["MODULEMAP_FILE": "$(SRCROOT)/Mixed.modulemap", "SWIFT_INSTALL_OBJC_HEADER": "YES"])),
     .target(name: "Glance", destinations: .iOS, product: .appExtension, bundleId: "org.example.Messages.glance",
             deploymentTargets: .iOS("17.0"),
             infoPlist: .extendingDefault(with: ["NSExtension": .dictionary([
@@ -42,11 +51,32 @@ SOURCES = {
     "Tuist.swift": "import ProjectDescription\nlet tuist = Tuist()\n",
     "Project.swift": PROJECT,
     "Banner.txt": "First banner",
+    "Library.h": "const char *message(void);\n",
+    "Private.h": '#include "Internal.h"\n',
+    "Internal.h": '#define MESSAGE "private-header-original"\n',
+    "Library.m": '''#import <CStuff/Library.h>
+#import "Private.h"
+const char *message(void) { return MESSAGE; }
+''',
+    "Support.h": 'static inline const char *token(void) { return "public-header-original"; }\nint value(void);\n',
+    "Support.c": '#include "Support.h"\nint value(void) { return 4; }\n',
+    "Mixed.modulemap": 'module MixedKit { header "Support.h" export * }\n',
+    "Callback.m": '#import <MixedKit/MixedKit-Swift.h>\nNSString *callback(void) { return [Text get]; }\n',
+    "Mixed.swift": """import Foundation
+import CStuff
+
+@objc public final class Text: NSObject {
+    @objc public static func get() -> String { String(cString: message()) + String(MixedKit.value()) }
+}
+""",
+    "Bridge.h": '#include "BridgeValue.h"\n',
+    "BridgeValue.h": 'static inline const char *bridge(void) { return "bridged-value-original"; }\n',
     "Host.swift": """import UIKit
 import StaticKit
+import MixedKit
 
 @main final class AppDelegate: UIResponder, UIApplicationDelegate {
-    let text = greeting()
+    let text = greeting() + Text.get() + String(cString: token()) + String(cString: bridge())
 }
 """,
     "Glance.swift": """import UserNotifications
@@ -80,6 +110,7 @@ def verify(root, edited=""):
         (app, "Messages", "iPhoneSimulator", "archive-message"),
         (app / "PlugIns/Glance.appex", "Glance", "iPhoneSimulator", "notification-extension"),
         (app / "Watch/Watch.app", "Watch", "WatchSimulator", "watch-companion"),
+        (app / "Frameworks/CStuff.framework", "CStuff", "iPhoneSimulator", "private-header"),
     ]:
         info = plistlib.loads((folder / "Info.plist").read_bytes())
         if info["CFBundleSupportedPlatforms"] != [platform] or info["CFBundleExecutable"] != binary:
@@ -92,6 +123,15 @@ def verify(root, edited=""):
         commands = subprocess.check_output(["xcrun", "vtool", "-show-build", folder / binary], text=True)
         if ("WATCHOSSIMULATOR" if platform == "WatchSimulator" else "IOSSIMULATOR") not in commands:
             raise RuntimeError(f"Incorrect simulator platform in {folder}")
+    image = (app / "Messages").read_bytes()
+    for name in ("public-header", "bridged-value"):
+        if ((name + "-original").encode() in image, (name + "-modified").encode() in image) != (
+                edited != name, edited == name):
+            raise RuntimeError(f"Stale Swift import of {name}")
+    for name in ("CStuff", "MixedKit"):
+        if any((app / f"Frameworks/{name}.framework" / item).exists()
+               for item in ("Modules", "Headers", "PrivateHeaders")):
+            raise RuntimeError(f"Development headers in embedded {name}")
     subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
 
 
@@ -115,7 +155,7 @@ def main():
     run(root, "clean", *command)
     verify(root)
     log = run(root, "noop", *command)
-    if (log.count("[reuse code]") != 4 or log.count("[up to date]") != 2
+    if (log.count("[reuse code]") != 6 or log.count("[up to date]") != 4 or "[clang]" in log
             or "[script] Messages SwiftLint" not in log or "[reuse script] Messages Generate" not in log):
         raise RuntimeError(f"Unexpected rebuild, see {root / 'noop.log'}")
     banner = root / "products/Messages.app/Banner.txt"
@@ -129,17 +169,20 @@ def main():
     run(root, "recover", *command)
     if banner.read_text() != "Updated banner":
         raise RuntimeError("Stale resource after script input edit")
-    for source, marker in [("Watch", "watch-companion"), ("Glance", "notification-extension"),
-                           ("StaticKit", "archive-message")]:
-        path = root / (source + ".swift")
+    for source, marker in [("Watch.swift", "watch-companion"), ("Glance.swift", "notification-extension"),
+                           ("StaticKit.swift", "archive-message"), ("Internal.h", "private-header"),
+                           ("Support.h", "public-header"), ("BridgeValue.h", "bridged-value")]:
+        path = root / source
         original = path.read_text()
         path.write_text(original.replace("-original", "-modified"))
-        run(root, "edit-" + source, *command)
+        log = run(root, "edit-" + source, *command)
+        if source == "Internal.h" and "[relink] MixedKit" not in log:
+            raise RuntimeError("Expected a link-only update of the mixed framework")
         verify(root, marker)
         path.write_text(original)
         run(root, "restore-" + source, *command)
         verify(root)
-    print(f"Verified iOS, extension, watchOS, archive, scripts, signatures and edit/restore builds in {root}")
+    print(f"Verified iOS, watchOS, extension, archive, scripts, C/ObjC, Swift imports and edits in {root}")
 
 
 if __name__ == "__main__":

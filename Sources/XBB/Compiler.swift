@@ -8,6 +8,7 @@ struct Artifact {
     let frameworks: [String]
     var sdkLibraries: [String] = []
     let usesCxx: Bool
+    var headers: URL?
 }
 
 struct Compiler {
@@ -66,7 +67,7 @@ struct Compiler {
 
     private var schedule: Schedule { options.schedule.forTarget(target.name, selected: options.scheduledTarget) }
 
-    private func list(_ key: String) throws -> [String] {
+    func list(_ key: String) throws -> [String] {
         try words(settings[key] ?? "")
     }
 
@@ -120,34 +121,10 @@ struct Compiler {
         return args
     }
 
-    private func clangIncludes() throws -> [String] {
+    func clangIncludes() throws -> [String] {
         var result = try searchPaths("HEADER_SEARCH_PATHS", "-I")
         result += try list("GCC_PREPROCESSOR_DEFINITIONS").map { "-D" + $0 }
-        return result
-    }
-
-    private func compileClang(_ sources: [URL], into directory: URL, frameworks: [String]) throws -> [URL] {
-        var objects = [URL]()
-        for (index, source) in sources.enumerated() {
-            let object = directory.appendingPathComponent("clang-\(index).o")
-            let ext = source.pathExtension
-            let cxx = ["mm", "cpp", "cc", "cxx"].contains(ext)
-            var args = ["-target", triple, "-isysroot", tools.root, "-c", source.path, "-o", object.path]
-            if settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" { args.append("-g") }
-            if let opt = settings["GCC_OPTIMIZATION_LEVEL"] { args.append("-O" + opt) }
-            if settings["CLANG_ENABLE_MODULES"] == "YES" { args.append("-fmodules") }
-            if ["m", "mm"].contains(ext), settings["CLANG_ENABLE_OBJC_ARC"] == "YES" { args.append("-fobjc-arc") }
-            if let standard = settings[cxx ? "CLANG_CXX_LANGUAGE_STANDARD" : "GCC_C_LANGUAGE_STANDARD"],
-                !["s", "S"].contains(ext), standard != "compiler-default"
-            {
-                args.append("-std=" + standard)
-            }
-            args += try clangIncludes() + frameworks
-            args += try list(cxx && settings["OTHER_CPLUSPLUSFLAGS"] != nil ? "OTHER_CPLUSPLUSFLAGS" : "OTHER_CFLAGS")
-            try runner.run(tools.bin.appendingPathComponent(cxx ? "clang++" : "clang").path, args)
-            objects.append(object)
-        }
-        return objects
+        return try result + headerFlags()
     }
 
     func compile(generated: [URL]) throws -> Artifact {
@@ -180,29 +157,28 @@ struct Compiler {
             || libraries.contains(where: \.usesCxx)
         let state = work.appendingPathComponent("compile.json")
         let shape = work.appendingPathComponent("plan")
-        let inputs = try sources.map { try fingerprint([$0]) }
+        let headerKey = try prepareHeaders()
+        let inputs = try (swift + other).map { try fingerprint([$0]) }
         let previous = Record.read(state)
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS"]
         let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
         var flags = target.isApp ? try list("OTHER_LDFLAGS") : []
         // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
-        if !swift.isEmpty, flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
+        if flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
             flags = []
         }
         let linker = Self.linkerFlags(flags, swift: usesSwiftDriver)
-        func bridgeDigest() throws -> String? {
-            guard !swift.isEmpty, let path = settings["SWIFT_OBJC_BRIDGING_HEADER"], !path.isEmpty else { return "" }
-            let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
-            guard let text = try? String(contentsOf: header, encoding: .utf8), Self.selfContainedBridge(text) else {
-                return nil
-            }
-            return try digest(text)
+        let frameworkPaths =
+            try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
+            + importedFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] }
+        func importDigest() throws -> String? {
+            try swift.isEmpty
+                ? "" : clangImportDigest(frameworks: frameworkPaths, swiftFlags: list("OTHER_SWIFT_FLAGS"))
         }
-        let bridgeKey = try bridgeDigest()
-        let definesOnly = try Self.onlySwiftDefines(list("OTHER_SWIFT_FLAGS"))
+        let bridgeKey = try importDigest()
         let cacheable =
-            other.isEmpty && definesOnly && linker.selfContained && bridgeKey != nil
+            linker.selfContained && bridgeKey != nil
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         let batchCount: Int? =
@@ -224,19 +200,18 @@ struct Compiler {
         // serialized modules, including inlinable bodies, of the entire dependency closure.
         let imports = libraries.compactMap(\.moduleKey)
         let separateLink =
-            cacheable && imports.count == libraries.count
+            !swift.isEmpty && cacheable && imports.count == libraries.count
             && settings["XBB_INTENTS"] != "YES" && settings["WRAPPER_EXTENSION"] != "appex"
             && (settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? "").isEmpty
         func artifact(_ signature: String) throws -> Artifact {
             var moduleKey: String?
             if separateLink, !target.isApp, let module { moduleKey = try fingerprint([module]) }
+            let output = try headerKey.isEmpty ? signature : digest([signature, headerKey])
             return Artifact(
-                binary: binary, module: module, signature: signature, moduleKey: moduleKey,
-                frameworks: target.frameworks, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx)
+                binary: binary, module: module, signature: output, moduleKey: moduleKey,
+                frameworks: target.frameworks, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
+                headers: try moduleHeaders())
         }
-        let frameworkPaths =
-            try searchPaths("FRAMEWORK_SEARCH_PATHS", "-F")
-            + importedFrameworks.flatMap { ["-F", $0.deletingLastPathComponent().path] }
         var link = frameworkPaths
         if target.isApp {
             link += libraries.reversed().map { $0.binary.path }
@@ -248,28 +223,69 @@ struct Compiler {
             link += sdkLibraries.sorted().map { "-l" + $0 }
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
             link += linker.arguments
-            if target.isFramework { link += frameworkLinkFlags }
+            if target.isFramework {
+                if swift.isEmpty { link.append(usesSwiftDriver ? "-emit-library" : "-dynamiclib") }
+                link += frameworkLinkFlags
+            }
             for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
-        }
-        var linkKey: String?
-        if separateLink && target.isApp && (!libraries.isEmpty || !importedFrameworks.isEmpty) {
-            let images = importedFrameworks.map { $0.appending(path: $0.deletingPathExtension().lastPathComponent) }
-            linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary) + images)])
         }
         // Swift consumers import the serialized module, including inlinable bodies.
         // A change confined to the dynamic image only invalidates the link.
-        let frameworkInputs =
-            separateLink ? importedFrameworks.map { $0.appending(path: "Modules") } : importedFrameworks
+        let frameworkInputs = importedFrameworks.flatMap { url -> [URL] in
+            guard separateLink else { return [url] }
+            return ["Modules", "Headers", "PrivateHeaders"].map { url.appending(path: $0) }
+                .filter { FileManager.default.fileExists(atPath: $0.path) }
+        }
+        let interface = try digest([headerKey, fingerprint(frameworkInputs + libraries.compactMap(\.headers))])
+        let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
+        func compilationFlags() throws -> [String] {
+            var args = try driverFlags + swiftFlags()
+            if bridgeKey != "" || !importedFrameworks.isEmpty || !target.headers.isEmpty {
+                args += ["-Xcc", "-fmodules-validate-input-files-content"]
+            }
+            if let root = try moduleHeaders(), target.isFramework,
+                FileManager.default.fileExists(atPath: root.appending(path: "Modules/module.modulemap").path)
+            {
+                args.append("-import-underlying-module")
+            }
+            for library in libraries {
+                if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
+            }
+            if !target.isApp || target.isFramework || !swift.contains(where: { $0.lastPathComponent == "main.swift" }) {
+                args.append("-parse-as-library")
+            }
+            if target.isFramework, settings["APPLICATION_EXTENSION_API_ONLY"] == "YES" {
+                args.append("-application-extension")
+            }
+            return args
+        }
+        var clangSearch = frameworkPaths
+        if !swift.isEmpty, other.contains(where: { ["m", "mm"].contains($0.pathExtension) }) {
+            let key = try digest([
+                interface, bridgeKey ?? "", digest(Array(inputs.prefix(swift.count))),
+                digest(libraries.map(\.signature)),
+            ])
+            clangSearch += try prepareSwiftHeader(
+                name: name, sources: swift, flags: compilationFlags() + frameworkPaths,
+                key: cacheable ? key : nil)
+        }
+        let clangObjects = try compileClang(other, frameworks: clangSearch, interface: interface)
+        var linkKey: String?
+        if separateLink && target.isApp && (!libraries.isEmpty || !importedFrameworks.isEmpty || !clangObjects.isEmpty)
+        {
+            let images = importedFrameworks.map { $0.appending(path: $0.deletingPathExtension().lastPathComponent) }
+            linkKey = try digest([digest(link), fingerprint(libraries.map(\.binary) + images + clangObjects)])
+        }
         let plan = try digest([
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
             String(options.jobs),
             String(batchCount ?? 0),
-            target.sdkLinkDigest(), fingerprint(frameworkInputs),
+            target.sdkLinkDigest(), interface, linkKey == nil ? fingerprint(clangObjects) : "",
             digest(separateLink ? imports : libraries.map(\.signature)),
             linkKey == nil ? digest(link) : "",
             String(whole), String(target.isApp),
         ])
-        let key = try digest([plan] + inputs)
+        let key = try digest([plan] + inputs.prefix(linkKey == nil ? inputs.count : swift.count))
         let paths = [dir]
         let healthy = cacheable && previous != nil && (try? fingerprint(paths)) == previous?.output
         let sameCompilation = healthy && previous?.input == key
@@ -303,9 +319,7 @@ struct Compiler {
         }
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
-        let clangObjects = try compileClang(other, into: dir, frameworks: frameworkPaths)
         let objects = clangObjects.map(\.path)
-        let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
         let imageFlags =
             module.map {
@@ -319,24 +333,17 @@ struct Compiler {
             let names = whole ? ["module.o"] : swift.indices.map { "swift-\($0).o" }
             let files = names.map { dir.appendingPathComponent($0) }
             let inputs = try driverInputs(files, list: dir.appendingPathComponent("objects.rsp"))
-            let args = driverFlags + [optimization] + imageFlags + ["-o", binary.path] + inputs + link
+            let args = driverFlags + [optimization] + imageFlags + ["-o", binary.path] + inputs + objects + link
             print("[relink] \(target.name)")
             try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
         } else if let module {
             print("[swift \(whole ? "whole" : "incremental")] \(target.name) (\(swift.count) files)")
-            var args = driverFlags + ["-emit-module", "-emit-module-path", module.path]
-            args += try swiftFlags()
-            for library in libraries {
-                if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
-            }
-            if !target.isApp || target.isFramework || !swift.contains(where: { $0.lastPathComponent == "main.swift" }) {
-                args.append("-parse-as-library")
+            var args = try compilationFlags() + ["-emit-module", "-emit-module-path", module.path]
+            if let header = try swiftHeader(in: dir) {
+                args += ["-emit-objc-header", "-emit-objc-header-path", header.path]
             }
             if target.isApp {
                 args += imageFlags
-                if target.isFramework, settings["APPLICATION_EXTENSION_API_ONLY"] == "YES" {
-                    args.append("-application-extension")
-                }
             } else {
                 args += ["-emit-library", "-static"]
             }
@@ -398,7 +405,9 @@ struct Compiler {
             trace(reason, whole ? Array(swift.indices) : before.indices.filter { before[$0] != after[$0] })
         }
         let signature = try fingerprint(paths)
-        guard try sources.map({ try fingerprint([$0]) }) == inputs, try bridgeDigest() == bridgeKey else {
+        guard try (swift + other).map({ try fingerprint([$0]) }) == inputs,
+            try importDigest() == bridgeKey
+        else {
             throw BuildError("Sources changed during compilation. Retry the build.")
         }
         try Record(input: key, output: signature, sourceKeys: inputs, linkKey: linkKey).write(to: state)
@@ -406,7 +415,7 @@ struct Compiler {
         return try artifact(signature)
     }
 
-    private func driverInputs(_ files: [URL], list: URL) throws -> [String] {
+    func driverInputs(_ files: [URL], list: URL) throws -> [String] {
         let paths = files.map(\.path)
         guard paths.reduce(0, { $0 + $1.utf8.count }) > 96 * 1024 else { return paths }
         let contents = paths.map {

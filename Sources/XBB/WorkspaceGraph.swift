@@ -243,7 +243,9 @@ struct WorkspaceGraph {
                 let plan = try graph.buildTargets(
                     named: target.name, configuration: configuration, sdk: sdk,
                     sdkRoot: nil, sdkVersion: nil)
-                if let root = plan.last, root.isFramework, row.edges.isEmpty, packages.isEmpty {
+                if let root = plan.last, root.isFramework, row.edges.isEmpty, packages.isEmpty,
+                    root.sources.allSatisfy({ $0.pathExtension == "swift" })
+                {
                     row.standaloneSwiftFiles = root.sources.count
                 }
             } catch {

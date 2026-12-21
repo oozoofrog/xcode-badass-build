@@ -16,6 +16,8 @@ struct BuildTarget: Sendable {
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
+    var headers: [Header] = []
+    var clangFlags: [String: [String]] = [:]
     var dependencies: [String]
     var packages: [LocalProduct]
     let isApp: Bool
@@ -289,6 +291,8 @@ struct Project {
                     embeddedFrameworks: inputs.embeddedFrameworks,
                     embeddedProducts: inputs.embeddedProducts,
                     scripts: inputs.scripts,
+                    headers: inputs.headers,
+                    clangFlags: inputs.clangFlags,
                     dependencies: try dependencies.map { try object($0).name },
                     packages: packages,
                     isApp: id == target.id && !current.isStaticLibrary
@@ -478,7 +482,7 @@ struct Project {
         let filter = try SourceFileFilter(settings: settings, target: target.name)
         var phaseKinds: [String: String] = [:]
         let acceptsIntents =
-            (target.isApplication || target.isAppExtension)
+            (target.isApplication || target.isAppExtension || target.isFramework)
             && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
         for phaseID in try target.ids("buildPhases") {
             let phase = try object(phaseID)
@@ -558,8 +562,7 @@ struct Project {
             switch phase.isa {
             case "PBXSourcesBuildPhase", "PBXResourcesBuildPhase", "PBXFrameworksBuildPhase":
                 break
-            case "PBXHeadersBuildPhase" where files.isEmpty:
-                continue
+            case "PBXHeadersBuildPhase" where !target.isResourceBundle || files.isEmpty: break
             default:
                 let label = try phase.string("name").map { " (\($0))" } ?? ""
                 throw ProjectError.unsupported("Build phase \(phase.isa)\(label) in \(target.name)")
@@ -588,7 +591,19 @@ struct Project {
                 }
                 let attributes = try buildFile.dictionary("settings")
                 let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
-                if attributes.keys.contains(where: { perFileSettings.hasContent($0) }) {
+                if phase.isa == "PBXHeadersBuildPhase" {
+                    guard let input, attributes.keys.allSatisfy({ $0 == "ATTRIBUTES" }) else {
+                        throw ProjectError.unsupported("Header reference in \(target.name)")
+                    }
+                    result.headers.append(try Header(input, attributes: perFileSettings.ids("ATTRIBUTES")))
+                    continue
+                }
+                if phase.isa == "PBXSourcesBuildPhase", let input, input.pathExtension != "swift",
+                    Self.sourceExtensions.contains(input.pathExtension), attributes.count == 1,
+                    let raw = try perFileSettings.string("COMPILER_FLAGS")
+                {
+                    result.clangFlags[input.path] = try words(BuildSettings.substitute(raw, values: settings))
+                } else if attributes.keys.contains(where: { perFileSettings.hasContent($0) }) {
                     guard acceptsIntents, phase.isa == "PBXSourcesBuildPhase", attributes.count == 1,
                         attributes["ATTRIBUTES"] as? [String] == ["codegen"],
                         let ref = reference,
@@ -674,6 +689,8 @@ struct Project {
             )
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
+            result.headers.append(contentsOf: inferred.headers)
+            result.clangFlags.merge(inferred.clangFlags) { _, new in new }
         }
         if target.isAppExtension, !result.sources.contains(where: { $0.pathExtension == "swift" }) {
             throw ProjectError.unsupported("App extension \(target.name) requires Swift sources")
@@ -726,18 +743,44 @@ struct Project {
         filter: SourceFileFilter
     ) throws -> BuildInputs {
         var exceptions: Set<String> = []
+        var headerAttributes = [String: String]()
+        var perFileFlags = [String: [String]]()
+        var platforms = [String: [String]]()
         for id in try group.ids("exceptions") {
             let exception = try object(id)
             switch exception.isa {
             case "PBXFileSystemSynchronizedBuildFileExceptionSet":
                 guard try exception.requiredString("target") == target.id else { continue }
-                let supported = Set(["isa", "target", "membershipExceptions"])
+                let supported = Set([
+                    "isa", "target", "membershipExceptions", "publicHeaders", "privateHeaders",
+                    "additionalCompilerFlagsByRelativePath", "platformFiltersByRelativePath",
+                ])
                 if let field = exception.fields.keys.sorted().first(where: {
                     !supported.contains($0) && exception.hasContent($0)
                 }) {
                     throw ProjectError.unsupported("Synchronized file exception \(field) in \(target.name)")
                 }
                 exceptions.formUnion(try exception.ids("membershipExceptions"))
+                for (key, visibility) in [("publicHeaders", "Public"), ("privateHeaders", "Private")] {
+                    for path in try exception.ids(key) {
+                        guard headerAttributes.updateValue(visibility, forKey: path) == nil else {
+                            throw ProjectError.invalid("Conflicting header visibility for \(path)")
+                        }
+                    }
+                }
+                for (path, raw) in try exception.dictionary("additionalCompilerFlagsByRelativePath") {
+                    let ext = (path as NSString).pathExtension
+                    guard let flags = raw as? String, Self.sourceExtensions.contains(ext), ext != "swift" else {
+                        throw ProjectError.unsupported("additionalCompilerFlagsByRelativePath for \(path)")
+                    }
+                    perFileFlags[path] = try words(BuildSettings.substitute(flags, values: settings))
+                }
+                for (path, raw) in try exception.dictionary("platformFiltersByRelativePath") {
+                    guard let filters = raw as? [String] else {
+                        throw ProjectError.unsupported("platformFiltersByRelativePath for \(path)")
+                    }
+                    platforms[path] = filters
+                }
             case "PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet":
                 if phaseKinds[try exception.requiredString("buildPhase")] != nil {
                     throw ProjectError.unsupported("Synchronized build phase membership exceptions in \(target.name)")
@@ -798,6 +841,12 @@ struct Project {
                         path: entry.lastPathComponent,
                         directoryHint: entry.hasDirectoryPath ? .isDirectory : .notDirectory)
                 let path = String(url.path.dropFirst(folder.path.count + 1))
+                if let filters = platforms[path],
+                    try !PBXObject(id: path, fields: ["platformFilters": filters]).applies(
+                        to: settings["PLATFORM_NAME"] ?? "")
+                {
+                    continue
+                }
                 guard !excluded.contains(path), url.path != infoPlistPath, url.path != entitlementsPath else {
                     continue
                 }
@@ -821,6 +870,13 @@ struct Project {
                         throw ProjectError.invalid("Synchronized folder reference \(path) is not a directory")
                     }
                     result.resources.append(url)
+                } else if let visibility = headerAttributes[path] {
+                    result.headers.append(try Header(url, attributes: [visibility]))
+                } else if fileExtension == "intentdefinition",
+                    target.isApplication || target.isAppExtension || target.isFramework,
+                    settings["PLATFORM_NAME"] == "iphonesimulator"
+                {
+                    result.sources.append(url)
                 } else if Self.sourceExtensions.contains(url.pathExtension) || Metal.isSource(url) {
                     if let type, !type.hasPrefix("sourcecode.") {
                         throw ProjectError.unsupported("Explicit synchronized file type \(type) for \(path)")
@@ -831,6 +887,7 @@ struct Project {
                     if Metal.isSource(url) {
                         result.resources.append(url)
                     } else {
+                        result.clangFlags[url.path] = perFileFlags[path]
                         result.sources.append(url)
                     }
                 } else if Self.nonBuildExtensions.contains(fileExtension) {
@@ -977,6 +1034,8 @@ private struct BuildInputs {
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
+    var headers: [Header] = []
+    var clangFlags: [String: [String]] = [:]
     var linkedTargets: [String] = []
     var linkedProducts: [String] = []
 }

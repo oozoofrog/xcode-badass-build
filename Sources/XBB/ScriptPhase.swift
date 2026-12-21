@@ -97,7 +97,7 @@ extension Compiler {
                 binary: product, module: artifact.module,
                 signature: digest([artifact.signature, fingerprint([product])]),
                 moduleKey: artifact.moduleKey, frameworks: artifact.frameworks,
-                sdkLibraries: artifact.sdkLibraries, usesCxx: artifact.usesCxx)
+                sdkLibraries: artifact.sdkLibraries, usesCxx: artifact.usesCxx, headers: artifact.headers)
         }
         return artifact
     }

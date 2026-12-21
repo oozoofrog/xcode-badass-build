@@ -7,8 +7,8 @@ extension Project {
         guard dependencies.isEmpty, packages.isEmpty else {
             throw ProjectError.unsupported("Framework builds require a standalone target")
         }
-        guard !sources.isEmpty, sources.allSatisfy({ $0.pathExtension == "swift" }) else {
-            throw ProjectError.unsupported("Framework builds require Swift-only sources")
+        guard !sources.isEmpty else {
+            throw ProjectError.unsupported("Framework builds require source files")
         }
         guard let product = settings["PRODUCT_NAME"], !product.isEmpty,
             settings["PRODUCT_MODULE_NAME"] == product, settings["EXECUTABLE_NAME"] == product
@@ -18,8 +18,7 @@ extension Project {
         let expected = [
             "MACH_O_TYPE": "mh_dylib", "PRODUCT_BUNDLE_PACKAGE_TYPE": "FMWK",
             "DYLIB_INSTALL_NAME_BASE": "@rpath", "LD_DYLIB_INSTALL_NAME": "@rpath/\(product).framework/\(product)",
-            "SWIFT_OBJC_BRIDGING_HEADER": "", "MODULEMAP_FILE": "", "CODE_SIGN_ENTITLEMENTS": "",
-            "BUILD_LIBRARY_FOR_DISTRIBUTION": "NO", "SWIFT_INSTALL_OBJC_HEADER": "NO",
+            "CODE_SIGN_ENTITLEMENTS": "", "BUILD_LIBRARY_FOR_DISTRIBUTION": "NO",
         ]
         for key in expected.keys.sorted() where settings[key] != nil && settings[key] != expected[key] {
             throw ProjectError.unsupported("Framework setting \(key) in \(product)")
@@ -42,7 +41,17 @@ extension Compiler {
 
     /// Swift framework clients look up the unversioned target triple inside the module directory.
     func installFrameworkModule(_ module: URL?, in bundle: URL) throws {
-        guard let module else { throw BuildError("Missing Swift module for \(product)") }
+        if let headers = try moduleHeaders() {
+            for entry in try FileManager.default.contentsOfDirectory(at: headers, includingPropertiesForKeys: nil) {
+                try FileManager.default.copyItem(at: entry, to: bundle.appending(path: entry.lastPathComponent))
+            }
+        }
+        guard let module else { return }
+        if let header = try swiftHeader(in: module.deletingLastPathComponent()) {
+            let destination = bundle.appending(path: "Headers")
+            try mkdir(destination)
+            try FileManager.default.copyItem(at: header, to: destination.appending(path: header.lastPathComponent))
+        }
         let folder = bundle.appending(path: "Modules/\(module.lastPathComponent)")
         try mkdir(folder)
         let base = folder.appending(path: tools.sdk.triple(""))
