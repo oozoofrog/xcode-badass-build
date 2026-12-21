@@ -4,6 +4,24 @@ import XCTest
 @testable import XBB
 
 final class TuningTests: XCTestCase {
+    @MainActor func testMissingExportExplainsHowToSelectTheTuningRun() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appending(path: "shared")
+        let options = try Options([
+            "export", "--project", root.appending(path: "App.xcodeproj").path, "--target", "App",
+            "--state-dir", root.path, "--to", destination.path, "BUILD_FLAVOR=private-value",
+        ])
+        do {
+            try await Tuner.run(options)
+            XCTFail("Exported a missing report")
+        } catch let error as BuildError {
+            XCTAssertTrue(error.description.contains("SETTING=value"))
+            XCTAssertFalse(error.description.contains("private-value"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        }
+    }
+
     func testComparisonInputIncludesOverridesRegardlessOfArgumentOrder() throws {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appending(path: "../../Fixtures/WeatherDesk/WeatherDesk.xcodeproj").standardizedFileURL

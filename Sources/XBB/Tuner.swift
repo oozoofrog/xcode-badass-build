@@ -125,6 +125,11 @@ enum Tuner {
         let store = try storage(options, target: target)
         let last = store.appendingPathComponent("latest.json")
         if options.command == .export, let destination = options.transfer {
+            guard files.fileExists(atPath: last.path) else {
+                throw BuildError(
+                    "No tuning report found. Use the same target, configuration, SDK and SETTING=value arguments as xbb tune."
+                )
+            }
             let report = try TuningReport.read(last)
             try exportReview(report, review: report.review, to: destination)
             print("Exported \(destination.path)")
