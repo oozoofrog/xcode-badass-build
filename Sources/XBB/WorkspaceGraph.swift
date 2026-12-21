@@ -156,13 +156,25 @@ struct WorkspaceGraph {
                 row.count("platformFilter")
             }
         }
+        func include(_ object: PBXObject) throws -> Bool {
+            guard planning else { return true }
+            do {
+                return try object.applies(to: sdk)
+            } catch {
+                // Only preflight can continue. Do not guess the destination
+                // of this edge or produce a build job for its owner.
+                guard let context else { throw error }
+                context.dependencyError = context.dependencyError ?? error
+                return false
+            }
+        }
         platform(target)
         row.count("customBuildRule", try target.ids("buildRules").count)
         row.count("synchronizedGroup", try target.ids("fileSystemSynchronizedGroups").count)
         var packages = Set(try target.ids("packageProductDependencies"))
         for id in try target.ids("dependencies") {
             let dep = try graph.object(id, kind: "PBXTargetDependency")
-            if planning, try !dep.applies(to: sdk) { continue }
+            guard try include(dep) else { continue }
             platform(dep)
             if let package = try dep.string("productRef") {
                 packages.insert(package)
@@ -207,7 +219,7 @@ struct WorkspaceGraph {
             }
             for file in files {
                 let buildFile = try graph.object(file, kind: "PBXBuildFile")
-                if planning, try !buildFile.applies(to: sdk) { continue }
+                guard try include(buildFile) else { continue }
                 platform(buildFile)
                 if buildFile.hasContent("settings") { row.count("fileSettings." + kind) }
                 if let package = try buildFile.string("productRef") {

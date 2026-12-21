@@ -212,13 +212,13 @@ extension WorkspaceGraph {
                 plugins[module] = url
             }
             var blocked = false
-            var missing: ProjectError?
+            var dependencyError = context?.dependencyError
             for edge in row.edges {
                 guard let next = edge.destination else {
                     let error = ProjectError.target(
                         "\(edge.issue ?? "Unknown") dependency \(edge.reference) in \(target.name)")
                     guard observe != nil else { throw error }
-                    missing = missing ?? error
+                    dependencyError = dependencyError ?? error
                     continue
                 }
                 guard let child = try visit(next, for: sdk, parent: context) else {
@@ -267,7 +267,7 @@ extension WorkspaceGraph {
                         Set(child.compiler.binaryImports.filter(\.dynamic).map(\.library)).subtracting(own))
                 }
             }
-            if let missing { throw missing }
+            if let dependencyError { throw dependencyError }
             context?.stage = .settings
             if let error = context?.settingsError { throw error }
             let targets = try project.buildTargets(

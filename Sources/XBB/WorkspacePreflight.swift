@@ -22,7 +22,8 @@ final class PlanContext {
     var stage = Stage.product
     // Distinct failing target/SDK pairs, even when several paths lead to one failure.
     var blockers = Set<WorkspaceGraph.Destination>()
-    // An invalid macro setting must not hide independent PBX edges.
+    // Defer these errors until the remaining independent edges have been visited.
+    var dependencyError: Error?
     var settingsError: Error?
 }
 
@@ -91,14 +92,10 @@ struct WorkspacePreflight: Codable {
                 sdk: options.sdk.rawValue, summaryOnly: true
             ).summary
             var text = "# XBB workspace preflight\n\n"
-            if let summary {
-                text +=
-                    "The declared graph reaches \(summary.targets) targets in \(summary.reachableProjects) projects. "
-                text += "See inventory.json for counts before platform filters.\n\n"
-            }
             text += "~~~\n\(report.review)\n~~~\n\n"
             text += "Run `xbb review --report .` to review the checks offline. "
             text += "Use the matching XBB revision for source lines. Blocked targets can share several causes.\n"
+            if let summary { text += summary.markdown }
             try exportReview(report, review: text, inventory: summary, to: destination)
         }
         return report
@@ -183,6 +180,35 @@ struct WorkspacePreflight: Codable {
             lines.append("  \(issue)  \(before[issue]?.count ?? 0) -> \(after[issue]?.count ?? 0)")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+extension WorkspaceGraph.Summary {
+    fileprivate var markdown: String {
+        var text = """
+
+            ## Declared graph
+
+            The selected target reaches \(targets) targets in \(reachableProjects) of \(workspaceProjects) projects.
+            Counts include declarations before platform filters. A target can contribute to several rows.
+            See `inventory.json` for the same counts.
+
+            | Product | Targets |
+            | --- | ---: |
+
+            """
+        for (kind, count) in products.sorted(by: { $0.key < $1.key }) {
+            text += "| `\(kind)` | \(count) |\n"
+        }
+        text += "\n| Feature | Targets | Occurrences |\n| --- | ---: | ---: |\n"
+        for (kind, count) in features.sorted(by: { $0.key < $1.key }) {
+            text += "| `\(kind)` | \(count.targets) | \(count.occurrences) |\n"
+        }
+        if features["standalonePlanRejected"] != nil {
+            text += "\n`standalonePlanRejected` counts targets that could not be planned in isolation. "
+            text += "Their dependencies may resolve in the full workspace.\n"
+        }
+        return text
     }
 }
 

@@ -37,6 +37,10 @@ final class WorkspaceGraphTests: XCTestCase {
         let inventory = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
         XCTAssertNotNil(inventory["summary"])
         XCTAssertNil(inventory["targets"])
+        let review = try String(contentsOf: destination.appending(path: "review.md"), encoding: .utf8)
+        XCTAssertTrue(review.contains("| `application` | 1 |"))
+        XCTAssertTrue(review.contains("| `script` | 1 | 1 |"))
+        XCTAssertTrue(review.contains("| `otherPhase` | 1 | 1 |"))
         try files.removeItem(at: directory)
         let early = root.appending(path: "Early")
         let args = command + ["--preflight"]
@@ -49,6 +53,8 @@ final class WorkspaceGraphTests: XCTestCase {
         XCTAssertEqual(decoded.setupFailure?.status, .invalid)
         XCTAssertNil(decoded.setupFailure?.detail)
         XCTAssertFalse(files.fileExists(atPath: early.appending(path: "inventory.json").path))
+        XCTAssertFalse(
+            try String(contentsOf: early.appending(path: "review.md"), encoding: .utf8).contains("| Product"))
         XCTAssertTrue(decoded.review.contains("XBB WorkspaceFiles.swift:"))
         XCTAssertTrue(decoded.compare(to: check).contains("before target planning"))
     }
@@ -121,6 +127,36 @@ final class WorkspaceGraphTests: XCTestCase {
         XCTAssertThrowsError(try WorkspacePreflight.readIfPresent(file), "A planned target cannot be a failure")
         XCTAssertFalse(FileManager.default.fileExists(atPath: options.output.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "unexpected").path))
+    }
+
+    func testInvalidPlatformFilterDoesNotHideIndependentProductsOrChooseAnUnknownPlatform() throws {
+        for dependency in [true, false] {
+            let host = project(
+                "Client", "Client.app", type: "application", phases: "resources",
+                dependencies: dependency ? "dep" : "",
+                objects: """
+                    dep = { isa = PBXTargetDependency; target = target; platformFilter = unknown; };
+                    resources = { isa = PBXResourcesBuildPhase; files = (\(dependency ? "" : "bad,") good); };
+                    bad = { isa = PBXBuildFile; fileRef = unsafe; platformFilter = unknown; };
+                    good = { isa = PBXBuildFile; fileRef = safe; };
+                    unsafe = { isa = PBXFileReference; path = Unknown.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+                    safe = { isa = PBXFileReference; path = Ready.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+                    """)
+            let graph = try workspace([
+                "Client": host, "Unknown": project("Unknown", "Unknown.bundle", type: "bundle"),
+                "Ready": project("Ready", "Ready.bundle", type: "bundle"),
+            ])
+            let file = graph.projects[0].root.appending(path: "Example.xcworkspace")
+            let options = try Options(["inspect", "--workspace", file.path, "--target", "Client", "--preflight"])
+            let checks = try graph.preflight(options).checks
+            XCTAssertEqual(checks.compactMap(\.name), ["Ready", "Client"])
+            XCTAssertEqual(checks.map(\.status), [.planned, .unsupported])
+            XCTAssertEqual(checks.last?.stage, .dependencies)
+            XCTAssertTrue(checks.last?.detail?.contains("Platform filter") == true)
+            XCTAssertThrowsError(
+                try graph.inspect(
+                    try graph.select("Client"), configuration: "Debug", sdk: "iphonesimulator", planning: true))
+        }
     }
 
     func testPreflightFollowsDeclaredEdgesEvenWhenTheParentCannotResolveMacroSettings() throws {

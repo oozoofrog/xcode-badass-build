@@ -102,9 +102,13 @@ python3 -B Scripts/verify-integrations.py --xbb .build/release/xbb \
 run="$HOME/Builds/review-$(date +%s)"
 python3 -B Scripts/verify-review.py --xbb .build/release/xbb --output "$run"
 review="$run/review"
+.build/release/xbb review --report "$review/setup.json"
+.build/release/xbb review --report "$review/filter.json" --compare "$review/plan"
 .build/release/xbb review --report "$review/blocked.json" --compare "$review/preflight.json"
 .build/release/xbb review --report "$review"
 .build/release/xbb review --report "$review/clean.json" --compare "$review/edit.json"
 ```
+
+`setup.json`은 워크스페이스가 없는 경우다. `filter.json`은 앱의 첫 소스에 알 수 없는 플랫폼 필터를 붙인 경우다. 이때 앱의 계획만 실패하고 다른 321개 타깃은 검사해야 한다. `blocked.json`은 두 공유 프레임워크에 오류를 넣은 경우다. `plan`에는 정상 워크스페이스에서 `--preflight --to`로 내보낸 제품 및 설정 집계와 전체 검사 결과가 있다.
 
 외부 검토에는 `review` 폴더의 파일만 사용한다. 그 밖의 폴더에는 생성한 프로젝트, 빌드 산출물과 경로가 포함된 로컬 로그가 남는다.
