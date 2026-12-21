@@ -85,7 +85,7 @@ final class WorkspaceGraphTests: XCTestCase {
         }
     }
 
-    func testNestedExclusionsRemoveImplicitLinksAndEmbedsButKeepExplicitDependencies() throws {
+    @MainActor func testNestedExclusionsRemoveImplicitLinksAndEmbedsButKeepExplicitDependencies() async throws {
         let sources = """
             sources = { isa = PBXSourcesBuildPhase; files = (source); };
             source = { isa = PBXBuildFile; fileRef = input; };
@@ -112,26 +112,38 @@ final class WorkspaceGraphTests: XCTestCase {
                 """)
         let graph = try workspace([
             "Client": app, "Data": project("Data", "Data.bundle", type: "bundle"),
-            "Feature": project("Feature", "Feature.framework", phases: "sources", objects: sources),
+            "Feature": project(
+                "Feature", "Feature.framework", phases: "sources",
+                objects: sources.replacingOccurrences(of: "main.swift", with: "Feature.swift")),
         ])
         let root = graph.projects[0].root
         try Data("print(0)".utf8).write(to: root.appending(path: "main.swift"))
+        try Data("public func feature() {}".utf8).write(to: root.appending(path: "Feature.swift"))
+        let runner = Runner(directory: root, verbose: false)
         let args = [
-            "inspect", "--workspace", root.appending(path: "Example.xcworkspace").path,
-            "--target", "Client", "--preflight",
+            "--workspace", root.appending(path: "Example.xcworkspace").path, "--target", "Client",
+            "--sdk", "iphonesimulator", "PRODUCT_BUNDLE_IDENTIFIER=org.example.$(PRODUCT_NAME:rfc1034identifier)",
         ]
         for overrides in [
-            [], ["BUILD_FLAVOR=OFF"], ["BUILD_FLAVOR="], ["BUILD_FLAVOR=ON"],
+            [], ["BUILD_FLAVOR=ON"], ["BUILD_FLAVOR=OFF"], ["BUILD_FLAVOR=ON"], ["BUILD_FLAVOR="],
             ["BUILD_FLAVOR=ON", "INCLUDED_SOURCE_FILE_NAMES=Feature.framework"],
         ] {
-            let check = try WorkspacePreflight.inspect(Options(args + overrides))
+            let check = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + args + overrides))
             XCTAssertTrue(check.ready, check.review)
             let linked = overrides != ["BUILD_FLAVOR=ON"]
             XCTAssertEqual(
                 check.checks.compactMap(\.name), linked ? ["Data", "Feature", "Client"] : ["Data", "Client"])
+            let app = try await build(Options(["build", "--no-profile"] + args + overrides))
+            let image = app.appending(path: "Client")
+            let imports = try runner.execute("/usr/bin/otool", ["-L", image.path], capture: true)
+            XCTAssertEqual(imports.contains("@rpath/Feature.framework/Feature"), linked)
+            XCTAssertEqual(
+                FileManager.default.fileExists(atPath: app.appending(path: "Frameworks/Feature.framework").path), linked
+            )
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
         }
         for invalid in [["BUILD_FLAVOR=ON", "BUILD_FLAVOR=OFF"], ["--unknown=ON"], ["=ON"], ["BAD-NAME=ON"]] {
-            XCTAssertThrowsError(try Options(args + invalid))
+            XCTAssertThrowsError(try Options(["inspect"] + args + invalid))
         }
     }
 
