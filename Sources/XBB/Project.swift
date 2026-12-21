@@ -10,6 +10,7 @@ struct BuildTarget: Sendable {
     let packages: [LocalProduct]
     let isApp: Bool
 
+    var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }
     var intentDefinitions: [URL] { sources.filter { $0.pathExtension == "intentdefinition" } }
 }
 
@@ -179,7 +180,7 @@ struct Project {
             let requested = name.map { "\"\($0)\"" } ?? "the application"
             throw ProjectError.target("Could not select \(requested). Application targets: \(available)")
         }
-        guard target.isApplication || (target.isAppExtension && sdk == "iphonesimulator") else {
+        guard target.isApplication || ((target.isAppExtension || target.isFramework) && sdk == "iphonesimulator") else {
             throw ProjectError.unsupported("Target \(target.name) has product type \(target.productType)")
         }
         let projectConfig = try config(for: project, named: configuration)
@@ -237,6 +238,10 @@ struct Project {
             let dependencies = unique(explicit + inputs.linkedTargets, by: { $0 })
             let packages = try unique(
                 unique(products, by: { $0 }).map { try localProduct($0, settings: settings) }, by: { $0 })
+            if current.isFramework {
+                try Self.validateFramework(
+                    settings: settings, sources: inputs.sources, dependencies: dependencies, packages: packages)
+            }
             for dependency in dependencies { try visit(dependency) }
             result.append(
                 BuildTarget(
@@ -293,18 +298,13 @@ struct Project {
             resolver.assign(.scalar(sdk + sdkVersion), to: "SDK_NAME")
         }
         let settings = try resolver.resolve()
-        if target.isBundle, settings["WRAPPER_EXTENSION"] != (target.isAppExtension ? "appex" : "app") {
+        if target.isBundle, settings["WRAPPER_EXTENSION"] != target.wrapperExtension {
             throw ProjectError.unsupported("Custom WRAPPER_EXTENSION in \(target.name)")
         }
         if let platforms = settings["SUPPORTED_PLATFORMS"], !platforms.isEmpty,
             !platforms.split(whereSeparator: \.isWhitespace).contains(Substring(sdk))
         {
             throw ProjectError.unsupported("SDK \(sdk) is outside \(target.name)'s SUPPORTED_PLATFORMS (\(platforms))")
-        }
-        for key in ["EXCLUDED_SOURCE_FILE_NAMES", "INCLUDED_SOURCE_FILE_NAMES"] {
-            if let pattern = settings[key], !pattern.isEmpty {
-                throw ProjectError.unsupported("\(key) in \(target.name)")
-            }
         }
         return settings
     }
@@ -425,19 +425,23 @@ struct Project {
         -> BuildInputs
     {
         var result = BuildInputs()
+        let filter = try SourceFileFilter(settings: settings, target: target.name)
         var phaseKinds: [String: String] = [:]
         let acceptsIntents =
-            target.isBundle && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
+            (target.isApplication || target.isAppExtension)
+            && ["iphoneos", "iphonesimulator"].contains(settings["PLATFORM_NAME"] ?? "")
         for phaseID in try target.ids("buildPhases") {
             let phase = try object(phaseID)
             try phase.rejectPlatformFilters()
+            // Synchronized groups can reference a phase even if its files array is empty.
+            phaseKinds[phaseID] = phase.isa
+            if phase.isEmptyCopyPhase { continue }
             if let deploymentOnly = try phase.string("runOnlyForDeploymentPostprocessing"), deploymentOnly != "0" {
                 throw ProjectError.unsupported("Deployment-only build phase \(phase.isa) in \(target.name)")
             }
             if let mask = try phase.string("buildActionMask"), mask != "2147483647" {
                 throw ProjectError.unsupported("Custom build action mask on \(phase.isa) in \(target.name)")
             }
-            phaseKinds[phaseID] = phase.isa
             let files = try phase.ids("files")
             switch phase.isa {
             case "PBXSourcesBuildPhase", "PBXResourcesBuildPhase", "PBXFrameworksBuildPhase":
@@ -451,12 +455,19 @@ struct Project {
             for buildFileID in files {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
                 try buildFile.rejectPlatformFilters()
+                let reference = try buildFile.string("fileRef").map { try object($0) }
+                var input: URL?
+                if let ref = reference, ref.isa == "PBXFileReference", phase.isa != "PBXFrameworksBuildPhase" {
+                    let url = try fileURL(ref, settings: settings)
+                    if filter.excludes(url.path) { continue }
+                    input = url
+                }
                 let attributes = try buildFile.dictionary("settings")
                 let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
                 if attributes.keys.contains(where: { perFileSettings.hasContent($0) }) {
                     guard acceptsIntents, phase.isa == "PBXSourcesBuildPhase", attributes.count == 1,
                         attributes["ATTRIBUTES"] as? [String] == ["codegen"],
-                        let id = try buildFile.string("fileRef"), let ref = objects[id],
+                        let ref = reference,
                         (try ref.string("path") ?? ref.name).hasSuffix(".intentdefinition")
                     else {
                         throw ProjectError.unsupported("Per-file build settings on \(buildFileID) in \(target.name)")
@@ -469,20 +480,20 @@ struct Project {
                     result.linkedProducts.append(product)
                     continue
                 }
-                let ref = try object(buildFile.requiredString("fileRef"))
+                guard let ref = reference else { throw ProjectError.invalid("Missing fileRef in \(buildFileID)") }
                 switch phase.isa {
                 case "PBXSourcesBuildPhase":
                     if acceptsIntents, ref.isa == "PBXVariantGroup", ref.name.hasSuffix(".intentdefinition") {
                         let variants = try intentVariants(ref, settings: settings)
-                        result.sources.append(variants.model)
-                        result.resources += variants.strings
+                        if !filter.excludes(variants.model.path) { result.sources.append(variants.model) }
+                        result.resources += variants.strings.filter { !filter.excludes($0.path) }
                         continue
                     }
-                    guard ref.isa == "PBXFileReference" else {
+                    guard let url = input else {
                         throw ProjectError.unsupported("Source reference \(ref.isa) in \(target.name)")
                     }
-                    let url = try fileURL(ref, settings: settings)
-                    if Metal.isSource(url) {
+                    if url.pathExtension == "docc" { continue }
+                    if Metal.isSource(url) || url.pathExtension == "xcassets" {
                         result.resources.append(url)
                     } else if Self.sourceExtensions.contains(url.pathExtension)
                         || (acceptsIntents && url.pathExtension == "intentdefinition")
@@ -492,18 +503,22 @@ struct Project {
                         throw ProjectError.unsupported("Source type of \(url.lastPathComponent)")
                     }
                 case "PBXResourcesBuildPhase":
-                    switch ref.isa {
-                    case "PBXFileReference":
-                        result.resources.append(try fileURL(ref, settings: settings))
-                    case "PBXVariantGroup":
+                    if let input {
+                        result.resources.append(input)
+                    } else if ref.isa == "PBXVariantGroup" {
                         for child in try ref.ids("children") {
-                            result.resources.append(
-                                try fileURL(object(child, kind: "PBXFileReference"), settings: settings))
+                            let file = try fileURL(object(child, kind: "PBXFileReference"), settings: settings)
+                            if !filter.excludes(file.path) { result.resources.append(file) }
                         }
-                    default:
+                    } else {
                         throw ProjectError.unsupported("Resource reference \(ref.isa) in \(target.name)")
                     }
                 default:
+                    if let path = try ref.string("path") {
+                        let tree = try ref.string("sourceTree") ?? ""
+                        let base = settings[tree].map { $0 + "/" } ?? ""
+                        if filter.excludes(base + BuildSettings.substitute(path, values: settings)) { continue }
+                    }
                     if let owner = productOwners[ref.id] {
                         let library = try object(owner)
                         guard library.isStaticLibrary else {
@@ -531,7 +546,8 @@ struct Project {
         for id in owned + shared.map(\.id) {
             let group = try object(id, kind: "PBXFileSystemSynchronizedRootGroup")
             let inferred = try synchronizedInputs(
-                group, owned: owned.contains(id), target: target, phaseKinds: phaseKinds, settings: settings
+                group, owned: owned.contains(id), target: target, phaseKinds: phaseKinds, settings: settings,
+                filter: filter
             )
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
@@ -583,7 +599,8 @@ struct Project {
         owned: Bool,
         target: PBXObject,
         phaseKinds: [String: String],
-        settings: [String: String]
+        settings: [String: String],
+        filter: SourceFileFilter
     ) throws -> BuildInputs {
         var exceptions: Set<String> = []
         for id in try group.ids("exceptions") {
@@ -670,7 +687,13 @@ struct Project {
                 if !owned, values.isSymbolicLink == true {
                     throw ProjectError.unsupported("Synchronized member symbolic link \(path)")
                 }
-                if explicitFolders.contains(path) || type == "folder" {
+                let folderReference = explicitFolders.contains(path) || type == "folder"
+                let isInput =
+                    folderReference || values.isDirectory != true
+                    || Self.resourcePackages.contains(fileExtension)
+                    || Self.unsupportedSynchronizedExtensions.contains(fileExtension)
+                if isInput, filter.excludes(url.path) { continue }
+                if folderReference {
                     guard values.isDirectory == true else {
                         throw ProjectError.invalid("Synchronized folder reference \(path) is not a directory")
                     }
@@ -768,13 +791,53 @@ struct Project {
 
     private static let sourceExtensions: Set<String> = ["swift", "m", "mm", "c", "cc", "cpp", "cxx", "s", "S"]
     private static let nonBuildExtensions: Set<String> = [
-        "h", "hh", "hpp", "hxx", "pch", "xcconfig", "entitlements", "modulemap",
+        "h", "hh", "hpp", "hxx", "pch", "xcconfig", "entitlements", "modulemap", "docc",
     ]
     private static let resourcePackages: Set<String> = ["xcassets", "icon", "bundle", "mlmodelc"]
     private static let unsupportedSynchronizedExtensions: Set<String> = [
         "a", "dylib", "tbd", "framework", "xcframework", "intentdefinition", "xcmappingmodel",
         "xcdatamodel", "xcdatamodeld", "mlmodel", "mlpackage", "atlas", "scnassets", "xcdoc", "xcodeproj",
     ]
+}
+
+struct SourceFileFilter {
+    private struct Pattern {
+        let glob: String
+        let depth: Int
+    }
+
+    private let excluded: [Pattern]
+    private let included: [Pattern]
+
+    init(settings: [String: String], target: String) throws {
+        func patterns(_ key: String) throws -> [Pattern] {
+            guard let list = try? words(settings[key] ?? "") else {
+                throw ProjectError.invalid("Malformed \(key) in \(target)")
+            }
+            return try list.map { glob in
+                guard !glob.contains("$"), !glob.contains("\0"), !glob.contains("\\"),
+                    glob.wholeMatch(of: /(?:[^\[\]]|\[[!^]?[^!^\[\]\/][^\[\]\/]*\])+/) != nil
+                else {
+                    throw ProjectError.unsupported("Unresolved or unsupported \(key) pattern in \(target): \(glob)")
+                }
+                return Pattern(glob: glob, depth: glob.hasPrefix("/") ? 0 : glob.split(separator: "/").count)
+            }
+        }
+        excluded = try patterns("EXCLUDED_SOURCE_FILE_NAMES")
+        included = try patterns("INCLUDED_SOURCE_FILE_NAMES")
+    }
+
+    func excludes(_ path: String) -> Bool {
+        guard !excluded.isEmpty else { return false }
+        let components = path.split(separator: "/")
+        func matches(_ pattern: Pattern) -> Bool {
+            // Xcode matches a relative glob against the last N path components.
+            guard pattern.depth <= components.count else { return false }
+            let start = components.suffix(pattern.depth).first?.startIndex ?? path.startIndex
+            return fnmatch(pattern.glob, String(path[start...]), FNM_PATHNAME) == 0
+        }
+        return excluded.contains(where: matches) && !included.contains(where: matches)
+    }
 }
 
 private struct BuildInputs {
@@ -790,11 +853,19 @@ struct PBXObject {
     let fields: [String: Any]
 
     var isa: String { (fields["isa"] as? String) ?? "(missing isa)" }
+    var isEmptyCopyPhase: Bool {
+        isa == "PBXCopyFilesBuildPhase" && (fields["files"] == nil || (fields["files"] as? [String])?.isEmpty == true)
+    }
     var name: String { (fields["name"] as? String) ?? id }
     var productType: String { (fields["productType"] as? String) ?? "(none)" }
     var isApplication: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.application" }
     var isAppExtension: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.app-extension" }
-    var isBundle: Bool { isApplication || isAppExtension }
+    var isFramework: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.framework" }
+    var isBundle: Bool { isApplication || isAppExtension || isFramework }
+    var wrapperExtension: String {
+        if isFramework { return "framework" }
+        return isAppExtension ? "appex" : (isApplication ? "app" : "")
+    }
     var isStaticLibrary: Bool { isa == "PBXNativeTarget" && productType == "com.apple.product-type.library.static" }
 
     func string(_ key: String) throws -> String? {
@@ -882,10 +953,16 @@ struct BuildSettings {
             "PRODUCT_MODULE_NAME": "$(PRODUCT_NAME:c99extidentifier)",
             "EXECUTABLE_NAME": target.isBundle ? "$(PRODUCT_NAME)" : "lib$(PRODUCT_NAME).a",
             "FULL_PRODUCT_NAME": target.isBundle ? "$(PRODUCT_NAME).$(WRAPPER_EXTENSION)" : "lib$(PRODUCT_NAME).a",
-            "WRAPPER_EXTENSION": target.isAppExtension ? "appex" : (target.isApplication ? "app" : ""),
+            "WRAPPER_EXTENSION": target.wrapperExtension,
         ]
         for (key, value) in defaults {
             assign(.scalar(value), to: key)
+        }
+        if target.isFramework {
+            assign(.scalar("FMWK"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")
+            assign(.scalar("mh_dylib"), to: "MACH_O_TYPE")
+            assign(.scalar("@rpath"), to: "DYLIB_INSTALL_NAME_BASE")
+            assign(.scalar("$(FULL_PRODUCT_NAME)/$(EXECUTABLE_NAME)"), to: "EXECUTABLE_PATH")
         }
         if target.isAppExtension {
             assign(.scalar("XPC!"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")

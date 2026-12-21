@@ -117,8 +117,11 @@ enum Tuner {
             print("Active schedule = " + (try active(options, graph: graph)).label)
             return
         }
-        guard options.command == .tune, options.configuration == "Debug" else {
-            throw BuildError("Tuning supports Debug builds")
+        guard options.command == .tune,
+            options.configuration == "Debug"
+                || graph.targets.allSatisfy({ $0.settings["SWIFT_OPTIMIZATION_LEVEL"] == "-Onone" })
+        else {
+            throw BuildError("Tuning requires Debug or an explicit -Onone configuration")
         }
         let input = graph.root.resolvingSymlinksInPath().pathComponents
         guard !store.resolvingSymlinksInPath().pathComponents.starts(with: input) else {

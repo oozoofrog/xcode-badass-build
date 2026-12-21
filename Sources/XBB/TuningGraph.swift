@@ -61,7 +61,9 @@ struct TuningGraph {
             let files = target.sources.filter { $0.pathExtension == "swift" }
             let bytes = try files.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
             let kind =
-                target.settings["WRAPPER_EXTENSION"] == "appex" ? "extension" : (target.isApp ? "app" : "library")
+                target.isFramework
+                ? "framework"
+                : (target.settings["WRAPPER_EXTENSION"] == "appex" ? "extension" : (target.isApp ? "app" : "library"))
             let deps = try target.dependencies.map { name in
                 guard let id = ids[name] else { throw BuildError("Missing target dependency") }
                 return id
@@ -101,7 +103,7 @@ struct TuningGraph {
             return (i, file)
         }
         guard let choice = choices.first else {
-            throw BuildError("Select a Swift file belonging exclusively to the main app with --probe RELATIVE_PATH")
+            throw BuildError("Select a Swift file belonging exclusively to the root target with --probe RELATIVE_PATH")
         }
         return choice
     }

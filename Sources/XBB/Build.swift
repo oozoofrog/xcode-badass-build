@@ -16,8 +16,8 @@ func build(_ request: Options) async throws -> URL {
         let options = effective
         let app = resolved.targets.last!
         let product = try component(app.settings["PRODUCT_NAME"] ?? app.name)
-        let suffix = app.settings["WRAPPER_EXTENSION"] == "appex" ? ".appex" : ".app"
-        let output = directory.appendingPathComponent(product + suffix)
+        let suffix = try component(app.settings["WRAPPER_EXTENSION"] ?? "app")
+        let output = directory.appendingPathComponent(product + "." + suffix)
         if resolved.modern {
             return try await buildModern(options, graph: resolved, state: state, output: output)
         }
@@ -178,6 +178,9 @@ extension Compiler {
         let staged = stage.appendingPathComponent(output.lastPathComponent)
         try FileManager.default.copyItem(at: template, to: staged)
         try bundle(at: staged).finish(executable: built.code.binary) {
+            if target.isFramework {
+                try installFrameworkModule(built.code.module, in: staged)
+            }
             if settings["XBB_INTENTS"] == "YES" {
                 try prepareIntents(in: staged, built: built, children: [])
             }

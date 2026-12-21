@@ -45,6 +45,29 @@ struct TrialVerifier {
                 }
             }
             skip.insert(image.path)
+            if target.isFramework {
+                // Module bytes vary with the probe. Check the API a downstream Swift client sees.
+                let module = product.appending(path: "Modules/\(executable).swiftmodule")
+                    .appending(path: graph.tools.sdk.triple("") + ".swiftmodule")
+                guard manager.fileExists(atPath: module.path),
+                    executable.wholeMatch(of: /[a-zA-Z_][a-zA-Z0-9_]*/) != nil
+                else { throw TrialFailure.bundleMismatch }
+                let dir = product.deletingLastPathComponent()
+                let probe = dir.appending(path: "import-\(UUID()).swift")
+                defer { try? manager.removeItem(at: probe) }
+                let check = edited ? "let _ = \(marker)()" : ""
+                try Data("import \(executable)\n\(check)\n".utf8).write(to: probe)
+                let sdk = graph.tools.sdk
+                let minimum = target.settings[sdk.platform.deployment] ?? graph.tools.version
+                try graph.runner.run(
+                    graph.tools.bin.appending(path: "swiftc").path,
+                    [
+                        "-sdk", graph.tools.root, "-target", sdk.triple(minimum), "-F", dir.path, "-typecheck",
+                        probe.path,
+                    ])
+                skip.insert(module.path)
+                skip.insert(module.deletingPathExtension().appendingPathExtension("swiftdoc").path)
+            }
             if target.settings["XBB_PROVENANCE"] == "YES" {
                 let source = product.appendingPathComponent("InternalBuildProvenance.plist")
                 let head = try graph.runner.execute("/usr/bin/git", ["rev-parse", "HEAD"], capture: true)

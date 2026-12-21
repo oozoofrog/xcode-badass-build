@@ -1,0 +1,94 @@
+import Foundation
+import XCTest
+
+@testable import XBB
+
+final class FrameworkTests: XCTestCase {
+    @MainActor func testSignedFrameworkCanBeImportedAndLinkedAfterAnEdit() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "XBB framework \(UUID())")
+        defer { try? files.removeItem(at: root) }
+        let project = root.appending(path: "Kit.xcodeproj")
+        try mkdir(project)
+        try Data(Self.project.utf8).write(to: project.appending(path: "project.pbxproj"))
+        let runner = Runner(directory: root, verbose: false)
+        let sdk = SDK.iphonesimulator
+        let sdkPath = try runner.execute("/usr/bin/xcrun", ["--sdk", sdk.rawValue, "--show-sdk-path"], capture: true)
+        let consumer = root.appending(path: "client.swift")
+        let client = root.appending(path: "client")
+        let source = root.appending(path: "API.swift")
+        let library = "@rpath/SampleKit.framework/SampleKit"
+
+        for mode in ["incremental", "whole"] {
+            let out = root.appending(path: mode)
+            var options = try Options([
+                "build", "--project", project.path, "--target", "SampleKit", "--build-dir", out.path,
+                "--sdk", sdk.rawValue, "--mode", mode,
+            ])
+            for (method, reason) in [("first", "fresh"), ("first", "unchanged"), ("other", "source-edit")] {
+                try Data("public func \(method)() -> Int { 42 }".utf8).write(to: source)
+                let trace = BuildTrace(["SampleKit"])
+                options.trace = trace
+                let kit = try await build(options)
+                XCTAssertEqual(trace.snapshot().1.map(\.reason), [reason], mode)
+                XCTAssertEqual(kit.lastPathComponent, "SampleKit.framework")
+                try runner.run("/usr/bin/codesign", ["--verify", "--strict", kit.path])
+                let info =
+                    try PropertyListSerialization.propertyList(
+                        from: Data(contentsOf: kit.appending(path: "Info.plist")), format: nil) as? [String: Any]
+                XCTAssertEqual(info?["CFBundlePackageType"] as? String, "FMWK")
+                XCTAssertNil(info?["LSRequiresIPhoneOS"])
+                if reason == "unchanged" { continue }
+                // The client receives only the final product search path, never the compiler's intermediate module.
+                try Data("import SampleKit\nprint(\(method)())".utf8).write(to: consumer)
+                try runner.run(
+                    "/usr/bin/xcrun",
+                    [
+                        "swiftc", "-sdk", sdkPath, "-target", sdk.triple("16.0"),
+                        "-Xclang-linker", "-isysroot", "-Xclang-linker", sdkPath,
+                        "-F", out.path, "-framework", "SampleKit", consumer.path, "-o", client.path,
+                    ])
+                let linked = try runner.execute("/usr/bin/xcrun", ["otool", "-L", client.path], capture: true)
+                XCTAssertTrue(linked.contains(library), linked)
+            }
+        }
+    }
+
+    func testFrameworkRejectsStaticAndMixedTargets() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "XBB validation \(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appending(path: "Kit.xcodeproj")
+        try mkdir(project)
+        for (text, message) in [
+            (Self.project.replacingOccurrences(of: "mh_dylib", with: "staticlib"), "MACH_O_TYPE"),
+            (Self.project.replacingOccurrences(of: "API.swift", with: "API.m"), "Swift-only"),
+        ] {
+            try Data(text.utf8).write(to: project.appending(path: "project.pbxproj"))
+            XCTAssertThrowsError(
+                try Project.load(project, target: "SampleKit", configuration: "Debug", sdk: "iphonesimulator")
+            ) { error in
+                XCTAssertTrue(String(describing: error).contains(message), "\(error)")
+            }
+        }
+    }
+
+    private static let project = """
+        {rootObject = p; objects = {
+            p = {isa = PBXProject; mainGroup = g; targets = (kit); buildConfigurationList = defaults; };
+            g = {isa = PBXGroup; children = (source); };
+            defaults = {isa = XCConfigurationList; buildConfigurations = (empty); };
+            empty = {isa = XCBuildConfiguration; name = Debug; };
+            list = {isa = XCConfigurationList; buildConfigurations = (conf); };
+            conf = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.SampleKit; IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+                MACH_O_TYPE = mh_dylib; DYLIB_CURRENT_VERSION = 2; DYLIB_COMPATIBILITY_VERSION = 1;
+                OTHER_LDFLAGS = ("$(inherited)", "-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)");
+            }; };
+            kit = {isa = PBXNativeTarget; name = SampleKit; productType = "com.apple.product-type.framework";
+                   buildConfigurationList = list; buildPhases = (sources); };
+            sources = {isa = PBXSourcesBuildPhase; files = (x); };
+            x = {isa = PBXBuildFile; fileRef = source; };
+            source = {isa = PBXFileReference; path = API.swift; };
+        }; }
+        """
+}

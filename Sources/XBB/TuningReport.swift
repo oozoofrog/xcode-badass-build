@@ -101,7 +101,7 @@ struct TuningReport: Codable {
             }),
             targets.allSatisfy({ t in
                 t.swiftFiles >= 0 && t.swiftBytes >= 0 && t.resources >= 0 && sdkVersions[t.sdk] != nil
-                    && ["library", "app", "extension"].contains(t.kind)
+                    && ["library", "app", "extension", "framework"].contains(t.kind)
                     && t.dependencies.allSatisfy { $0 >= 0 && $0 < t.id }
             }),
             (state != .finished && probeIndex == -1)

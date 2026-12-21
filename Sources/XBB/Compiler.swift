@@ -173,7 +173,12 @@ struct Compiler {
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "FRAMEWORK_SEARCH_PATHS", "LIBRARY_SEARCH_PATHS"]
         let usesSwiftDriver = !swift.isEmpty || libraries.contains { $0.module != nil }
-        let linker = try Self.linkerFlags(list("OTHER_LDFLAGS"), swift: usesSwiftDriver)
+        var flags = try list("OTHER_LDFLAGS")
+        // swiftc supplies its own runtime directory. Only this exact standalone Tuist default is redundant.
+        if target.isFramework, flags == ["-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/\(tools.sdk.rawValue)"] {
+            flags = []
+        }
+        let linker = Self.linkerFlags(flags, swift: usesSwiftDriver)
         func bridgeDigest() throws -> String? {
             guard !swift.isEmpty, let path = settings["SWIFT_OBJC_BRIDGING_HEADER"], !path.isEmpty else { return "" }
             let header = URL(fileURLWithPath: path, relativeTo: runner.directory)
@@ -226,6 +231,7 @@ struct Compiler {
             if usesCxx { link.append("-lc++") }
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
             link += linker.arguments
+            if target.isFramework { link += frameworkLinkFlags }
             for path in try list("LD_RUNPATH_SEARCH_PATHS") { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
         }
         var linkKey: String?
@@ -278,10 +284,11 @@ struct Compiler {
         let objects = clangObjects.map(\.path)
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         // Use the same Swift runtime, AST and SDK settings for initial and subsequent links.
-        let executableFlags =
+        let imageFlags =
             module.map {
                 [
-                    "-emit-executable", "-Xlinker", "-add_ast_path", "-Xlinker", $0.path,
+                    target.isFramework ? "-emit-library" : "-emit-executable",
+                    "-Xlinker", "-add_ast_path", "-Xlinker", $0.path,
                     "-Xclang-linker", "-isysroot", "-Xclang-linker", tools.root,
                 ]
             } ?? []
@@ -289,7 +296,7 @@ struct Compiler {
             let names = whole ? ["module.o"] : swift.indices.map { "swift-\($0).o" }
             let files = names.map { dir.appendingPathComponent($0) }
             let inputs = try driverInputs(files, list: dir.appendingPathComponent("objects.rsp"))
-            let args = driverFlags + [optimization] + executableFlags + ["-o", binary.path] + inputs + link
+            let args = driverFlags + [optimization] + imageFlags + ["-o", binary.path] + inputs + link
             print("[relink] \(target.name)")
             try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
         } else if let module {
@@ -299,11 +306,14 @@ struct Compiler {
             for library in libraries {
                 if let imported = library.module { args += ["-I", imported.deletingLastPathComponent().path] }
             }
-            if !target.isApp || !swift.contains(where: { $0.lastPathComponent == "main.swift" }) {
+            if !target.isApp || target.isFramework || !swift.contains(where: { $0.lastPathComponent == "main.swift" }) {
                 args.append("-parse-as-library")
             }
             if target.isApp {
-                args += executableFlags
+                args += imageFlags
+                if target.isFramework, settings["APPLICATION_EXTENSION_API_ONLY"] == "YES" {
+                    args.append("-application-extension")
+                }
             } else {
                 args += ["-emit-library", "-static"]
             }
