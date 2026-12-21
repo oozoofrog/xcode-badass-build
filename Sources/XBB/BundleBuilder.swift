@@ -107,7 +107,7 @@ struct BundleBuilder {
         if !catalogs.isEmpty { try compileAssetCatalogs() }
     }
 
-    func finish(executable: URL?, beforeSigning: () throws -> Void = {}) throws {
+    func finish(executable: URL?, signProduct: Bool = true, beforeSigning: () throws -> Void = {}) throws {
         guard let platform = Self.platforms[sdk] else { throw BundleBuildError.unsupportedSDK(sdk) }
         guard (executable == nil) == (packageType == "BNDL") else {
             throw BuildError("Unexpected executable configuration for \(app.lastPathComponent)")
@@ -132,7 +132,7 @@ struct BundleBuilder {
             try Data(fields.joined().utf8).write(to: url)
         }
         try beforeSigning()
-        try sign()
+        if signProduct { try sign() }
     }
 
     private var catalogs: [URL] {

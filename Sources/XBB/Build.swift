@@ -173,7 +173,7 @@ extension Compiler {
         return PreparedBundle(resources: prepared, code: code, resourceKey: key)
     }
 
-    func assemble(product: String, output: URL, state: URL) async throws {
+    func assemble(product: String, output: URL, state: URL, signProduct: Bool = true) async throws {
         try validateBinaryLinks()
         try runScripts()
         if target.isResourceBundle {
@@ -188,7 +188,7 @@ extension Compiler {
         let embeds = try embedInputs()
         let package = try digest([
             built.code.signature, built.resourceKey, built.resources.output,
-            fingerprint(metadata + target.embeddedProducts), digest(embeds),
+            fingerprint(metadata + target.embeddedProducts), digest(embeds), String(signProduct),
         ])
         let receipt = work.appendingPathComponent("product.json")
         let previous = Record.read(receipt)
@@ -203,7 +203,7 @@ extension Compiler {
         try FileManager.default.copyItem(at: template, to: staged)
         let copies = try await embedFrameworks(
             in: staged, previous: output, keys: embeds, receipts: previous?.embeds ?? [:])
-        try bundle(at: staged).finish(executable: built.code.binary) {
+        try bundle(at: staged).finish(executable: built.code.binary, signProduct: signProduct) {
             for child in target.embeddedProducts {
                 let folder = staged.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
                 try mkdir(folder)

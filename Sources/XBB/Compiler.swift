@@ -461,6 +461,9 @@ struct Compiler {
         case .whole: return true
         case .incremental: return false
         case .auto:
+            // A single source has no per-file work to preserve. At -Onone emit
+            // its object and module in one frontend invocation.
+            if swift.count == 1 && optimization == "-Onone" { return true }
             if settings["SWIFT_COMPILATION_MODE"] == "wholemodule"
                 || settings["SWIFT_WHOLE_MODULE_OPTIMIZATION"] == "YES"
             {

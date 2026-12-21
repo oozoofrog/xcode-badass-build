@@ -66,7 +66,11 @@ extension WorkspaceGraph {
                             try task.buildHost(output: job.output, state: state)
                             return (job.id, nil)
                         }
-                        try await task.assemble(product: task.product, output: job.output, state: state)
+                        // Frameworks kept inside .xbb-state are link inputs. The embed
+                        // step strips headers and signs the final copy in its host.
+                        let sign = !task.target.isFramework || job.id == jobs.count - 1
+                        try await task.assemble(
+                            product: task.product, output: job.output, state: state, signProduct: sign)
                         return (job.id, nil)
                     }
                     running += 1
