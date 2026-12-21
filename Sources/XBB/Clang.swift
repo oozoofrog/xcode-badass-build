@@ -29,6 +29,27 @@ extension Compiler {
         return result
     }
 
+    // A staged Clang module may include files outside its public header directory.
+    // Scan it under the same content-keyed map that the Swift importer will read.
+    // Tuist can already supply the original map for this module through -Xcc.
+    func swiftImportFlags() throws -> [String] {
+        var flags = try otherSwiftFlags()
+        let staged = moduleLibraries.compactMap { library in
+            library.module == nil && library.moduleKey != nil
+                ? library.headers?.appending(path: "module.modulemap") : nil
+        }
+        guard !staged.isEmpty else { return flags }
+        let explicit = Set(
+            flags.filter { $0.hasPrefix(ModuleMaps.prefix) }.compactMap {
+                ModuleMaps.name(in: ModuleMaps.file($0, relativeTo: runner.directory))
+            })
+        for map in staged {
+            guard let name = ModuleMaps.name(in: map), !explicit.contains(name) else { continue }
+            flags += ["-Xcc", ModuleMaps.prefix + map.path]
+        }
+        return flags
+    }
+
     func clangImports(frameworks: [String], swiftFlags: [String]?, clang: [URL], binaries: BinaryModules) throws -> (
         key: String?, maps: ModuleMaps
     ) {
@@ -70,10 +91,8 @@ extension Compiler {
         }
         for map in maps {
             let url = ModuleMaps.file(map, relativeTo: runner.directory)
-            guard let body = try? String(contentsOf: url, encoding: .utf8),
-                let first = body.firstMatch(of: /\bmodule\s+([a-zA-Z_][a-zA-Z_0-9]*)\s*[\{\[]/)
-            else { return missing }
-            imports.append("@import \(first.1);")
+            guard let name = ModuleMaps.name(in: url) else { return missing }
+            imports.append("@import \(name);")
         }
         guard Self.selfContainedSwiftFlags(defines) else { return missing }
         let path = swiftFlags == nil ? "" : settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? ""

@@ -18,6 +18,13 @@ struct ModuleMaps: Sendable {
         URL(fileURLWithPath: String(flag.dropFirst(prefix.count)), relativeTo: root).standardizedFileURL
     }
 
+    static func name(in file: URL) -> String? {
+        guard let body = try? String(contentsOf: file, encoding: .utf8),
+            let first = body.firstMatch(of: /\bmodule\s+([a-zA-Z_][a-zA-Z_0-9]*)\s*[\{\[]/)
+        else { return nil }
+        return String(first.1)
+    }
+
     init(_ flags: [String], key: String, root: URL, work: URL, binaries: BinaryModules) throws {
         guard !flags.isEmpty || !binaries.maps.isEmpty else { return }
         var entries = [[String: String]]()

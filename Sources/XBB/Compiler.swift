@@ -107,7 +107,7 @@ struct Compiler {
         settings["SWIFT_OPTIMIZATION_LEVEL"] ?? (options.configuration == "Debug" ? "-Onone" : "-O")
     }
 
-    private func swiftFlags(maps: ModuleMaps) throws -> [String] {
+    private func swiftFlags(maps: ModuleMaps, extra: [String]) throws -> [String] {
         let version = settings["SWIFT_VERSION"] ?? "5"
         let language = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
         var args = ["-swift-version", language, optimization, "-enable-bare-slash-regex"]
@@ -142,7 +142,7 @@ struct Compiler {
         }
         for flag in try clangIncludes() { args += ["-Xcc", flag] }
         args += try searchPaths("SWIFT_INCLUDE_PATHS", "-I")
-        args += try maps.arguments(otherSwiftFlags(), swift: true) + pluginFlags()
+        args += maps.arguments(extra, swift: true) + pluginFlags()
         return args
     }
 
@@ -204,9 +204,10 @@ struct Compiler {
         let allFrameworks = importedFrameworks + binaries.filter(\.framework).map(\.library)
         let search = try unmanagedFrameworkPaths()
         let frameworkPaths = try Self.frameworkSearchPaths(allFrameworks, in: work) + search
+        let extraSwift = try swift.isEmpty ? [] : swiftImportFlags()
         func importPlan() throws -> (key: String?, maps: ModuleMaps) {
             try clangImports(
-                frameworks: frameworkPaths, swiftFlags: swift.isEmpty ? nil : otherSwiftFlags(), clang: other,
+                frameworks: frameworkPaths, swiftFlags: swift.isEmpty ? nil : extraSwift, clang: other,
                 binaries: modules)
         }
         let (bridgeKey, maps) = try importPlan()
@@ -215,10 +216,10 @@ struct Compiler {
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         let trackModule =
-            try !whole && cacheable && optimization == "-Onone" && (options.mode == .auto || options.mode == .balanced)
+            !whole && cacheable && optimization == "-Onone" && (options.mode == .auto || options.mode == .balanced)
             && target.reportKind == "app" && swift.count > 64 && other.isEmpty && moduleLibraries.isEmpty
             && allFrameworks.isEmpty && binaries.isEmpty && plugins.isEmpty && target.headers.isEmpty
-            && Self.selfContainedSwiftFlags(otherSwiftFlags())
+            && Self.selfContainedSwiftFlags(extraSwift)
         let batchCount: Int? =
             switch schedule {
             case _ where whole: nil
@@ -255,7 +256,9 @@ struct Compiler {
             if !target.isApp && cacheable {
                 if let module, separateLink {
                     moduleKey = try fingerprint([module])
-                } else if module == nil, headers != nil {
+                } else if module == nil, let headers,
+                    ModuleMaps.name(in: headers.appending(path: "module.modulemap")) != nil
+                {
                     // A Clang-only library publishes its interface through the staged headers and module maps.
                     moduleKey = headerKey
                 }
@@ -309,7 +312,7 @@ struct Compiler {
         ])
         let driverFlags = ["-sdk", tools.root, "-target", triple, "-module-name", name]
         func compilationFlags() throws -> [String] {
-            var args = try driverFlags + swiftFlags(maps: maps)
+            var args = try driverFlags + swiftFlags(maps: maps, extra: extraSwift)
             if bridgeKey != "" || !importedFrameworks.isEmpty || !target.headers.isEmpty || !binaries.isEmpty {
                 args += ["-Xcc", "-fmodules-validate-input-files-content"]
             }

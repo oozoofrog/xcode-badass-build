@@ -185,24 +185,39 @@ final class ClangTests: XCTestCase {
         try write("main.swift", "import Kit\nprint(result() + adjustment())")
         var options = try Options(["build", "--project", project.path, "--no-profile"])
         let runner = Runner(directory: root, verbose: false)
-        for (value, offset, adjustment, reason, consumer) in [
-            (1, 0, 0, "fresh", "fresh"), (1, 0, 0, "unchanged", "unchanged"),
-            (3, 0, 0, "plan-change", "plan-change"), (3, 1, 0, "plan-change", "relink"),
-            (3, 1, 2, "plan-change", "plan-change"), (3, 0, 2, "plan-change", "relink"),
+        let generated = root.appending(path: "Generated.h")
+        for (value, offset, adjustment, external, reason, consumer) in [
+            (1, 0, 0, 0, "fresh", "fresh"), (1, 0, 0, 0, "unchanged", "unchanged"),
+            (3, 0, 0, 0, "plan-change", "plan-change"), (3, 1, 0, 0, "plan-change", "relink"),
+            (3, 1, 2, 0, "plan-change", "plan-change"), (3, 0, 2, 0, "plan-change", "relink"),
+            (3, 0, 2, 1, "plan-change", "plan-change"), (3, 0, 2, 0, "plan-change", "plan-change"),
         ] {
             try write("Kit/Hidden.h", "#define INTERNAL \(value)\n")
-            try write("Kit/Data.h", "int result(void);\nstatic inline int adjustment(void) { return \(adjustment); }\n")
-            try write("Kit/Data.c", "#include \"Hidden.h\"\nint result(void) { return VALUE + INTERNAL + \(offset); }")
-            for name in ["Data.h", "Data.c"] {
+            try write("Generated.h", "#define GENERATED \(external)\n")
+            try write(
+                "Kit/Data.h",
+                """
+                #include "\(generated.path)"
+                int result(void);
+                static inline int adjustment(void) { return \(adjustment) + GENERATED; }
+                """)
+            try write(
+                "Kit/Data.c",
+                """
+                #include "Data.h"
+                #include "Hidden.h"
+                int result(void) { return VALUE + INTERNAL + \(offset) + GENERATED; }
+                """)
+            for name in ["Kit/Data.h", "Kit/Data.c", "Generated.h"] {
                 try files.setAttributes(
                     [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
-                    ofItemAtPath: root.appending(path: "Kit/" + name).path)
+                    ofItemAtPath: root.appending(path: name).path)
             }
             let trace = BuildTrace(["Kit", "Example"])
             options.trace = trace
             let app = try await build(options)
             let result = try runner.execute(app.appending(path: "Contents/MacOS/Example").path, [], capture: true)
-            XCTAssertEqual(result, String(42 + value + offset + adjustment))
+            XCTAssertEqual(result, String(42 + value + offset + adjustment + 2 * external))
             XCTAssertEqual(trace.snapshot().1.map(\.reason), [reason, consumer])
         }
     }
