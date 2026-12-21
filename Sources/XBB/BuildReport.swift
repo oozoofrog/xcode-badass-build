@@ -110,15 +110,16 @@ struct BuildReport: Codable {
         ]
         if let parallelTargets { lines.append("Maximum parallel targets  \(parallelTargets)") }
         if !success && targets.isEmpty { lines.append("Build stopped before the target plan was ready.") }
-        let categories = Dictionary(grouping: tools, by: \.tool)
-            .map { ($0, $1.count, $1.reduce(0) { $0 + $1.elapsedMs }) }
-            .sorted { $0.2 > $1.2 }
+        let categories = ToolTime.measure(tools)
         if !categories.isEmpty {
-            lines.append("Cumulative tool time in ms (parallel calls overlap)")
-            for (tool, count, time) in categories.prefix(8) {
-                lines.append("  \(tool)  \(Int(time))  (\(count) calls)")
+            lines.append("Tool time in ms (active merges overlapping calls, alone excludes other recorded tools)")
+            for row in categories.prefix(8) {
+                lines.append(
+                    "  \(row.tool)  \(Int(row.active)) active  \(Int(row.alone)) alone  \(Int(row.cumulative)) cumulative  (\(row.calls) calls)"
+                )
             }
         }
+        lines += dependencyTimeline
         for event in tools.filter({ $0.status != 0 }).prefix(5) {
             let label = event.target.map { "T\($0) " } ?? ""
             lines.append("\(label)\(event.tool) exited with \(event.status)")
@@ -149,11 +150,22 @@ struct BuildReport: Codable {
         guard success && other.success, targets == other.targets else {
             throw BuildError("Compare successful builds with matching target graphs")
         }
-        return """
+        var result = """
             Observed builds (verify source revisions, machine and cache state separately)
             Wall ms  \(Int(wallMs)) -> \(Int(other.wallMs))
             Code reuse  \(hits) -> \(other.hits)
             Link-only  \(relinks) -> \(other.relinks)
             """
+        let before = ToolTime.coverage(tools).mapValues { Int($0) }
+        let after = ToolTime.coverage(other.tools).mapValues { Int($0) }
+        let names = Set(before.keys).union(after.keys)
+        var changes: [(String, Int)] = names.map { name in
+            (name, abs((after[name] ?? 0) - (before[name] ?? 0)))
+        }
+        changes.sort { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
+        for (tool, difference) in changes.prefix(5) where difference > 0 {
+            result += "\n\(tool) active ms  \(before[tool] ?? 0) -> \(after[tool] ?? 0)"
+        }
+        return result
     }
 }

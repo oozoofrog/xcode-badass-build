@@ -194,6 +194,7 @@ struct TuningReport: Codable {
             "The root is T\(targets.count - 1). The probe is source S\(probeIndex) there. Use xbb profile --verbose locally to map IDs to paths.",
             "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs. A relink reuses every caller object.",
             "Verification covers signatures, bundle inventory, semantic plists, stable resources and marker transitions. It does not test runtime behavior.",
+            "Active time merges overlapping invocations of the same tool within each build. Different tools can still overlap.",
             "",
         ]
         for candidate in candidates {
@@ -212,6 +213,14 @@ struct TuningReport: Codable {
                 lines.append(
                     "- \(candidate.label) \(step.rawValue) range \(Int(span.min() ?? 0))–\(Int(span.max() ?? 0)) ms. Longest tool invocation was \(longest.tool) on \(target) (\(Int(longest.elapsedMs)) ms)."
                 )
+                let rows = timed.map { ToolTime.coverage($0.tools) }
+                let tools = Set(rows.flatMap(\.keys))
+                var medians: [(String, Double)] = tools.map { name in
+                    (name, Self.median(rows.map { $0[name] ?? 0 }))
+                }
+                medians.sort { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
+                let top = medians.prefix(3).map { "\($0.0) \(Int($0.1)) ms" }.joined(separator: ", ")
+                lines.append("  Median active time for the leading tools was \(top).")
             }
         }
         lines += [
