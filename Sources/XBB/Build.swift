@@ -152,7 +152,37 @@ extension Compiler {
             sdk: tools.sdk.rawValue, minimumOS: settings[tools.sdk.platform.deployment] ?? tools.version,
             product: product, settings: settings,
             resources: target.resources, app: url, work: work.appendingPathComponent("resources/generated"),
-            run: runner.run, intentDefinitions: target.intentDefinitions)
+            run: runner.run)
+    }
+
+    // Each model owns a separate directory. Only the serial merge into
+    // the bundle and generated sources may decide whether names collide.
+    func prepareIntents(_ inputs: [URL]) async throws -> [IntentOutput] {
+        guard !inputs.isEmpty else { return [] }
+        guard Set(inputs).count == inputs.count else {
+            throw BuildError("Duplicate intent definitions in \(target.name)")
+        }
+        let root = work.appending(path: "intents")
+        let config = try digest([tools.identity, tools.sdk.rawValue, digest(settings)])
+        let directories = try await options.workers.map(inputs) { input in
+            let directory = root.appending(path: try digest(input.path))
+            let stamp = directory.appendingPathExtension("json")
+            let original = try fingerprint([input])
+            let key = try digest([config, original])
+            if Record.read(stamp)?.matches(key, [directory]) == true {
+                if runner.verbose { print("[reuse intent] \(input.lastPathComponent)") }
+                return directory
+            }
+            try resetDirectory(directory)
+            let output = IntentOutput(input: input, directory: directory)
+            try bundle(at: template).buildIntent(output)
+            guard try fingerprint([input]) == original else {
+                throw BuildError("Changed intent definition \(input.lastPathComponent)")
+            }
+            try Record(input: key, output: fingerprint([directory])).write(to: stamp)
+            return directory
+        }
+        return zip(inputs, directories).map(IntentOutput.init)
     }
 
     func prepareBundle() async throws -> PreparedBundle {
@@ -171,7 +201,8 @@ extension Compiler {
         } else {
             print("[resources] \(target.resources.count + models.count) inputs")
             try resetDirectory(resources)
-            let builder = bundle(at: template)
+            var builder = bundle(at: template)
+            builder.intents = try await prepareIntents(models)
             let generated = try builder.prepareSymbols()
             async let compilation = self.compile(generated: generated)
             try builder.prepareResources()

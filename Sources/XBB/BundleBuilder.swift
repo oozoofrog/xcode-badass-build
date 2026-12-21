@@ -1,5 +1,12 @@
 import Foundation
 
+struct IntentOutput {
+    let input: URL
+    let directory: URL
+    var swift: URL { directory.appending(path: "swift") }
+    var compiled: URL { directory.appending(path: "compiled") }
+}
+
 struct BundleBuilder {
     let sdk: String
     let minimumOS: String
@@ -9,7 +16,7 @@ struct BundleBuilder {
     let app: URL
     let work: URL
     let run: (String, [String]) throws -> Void
-    var intentDefinitions: [URL] = []
+    var intents: [IntentOutput] = []
 
     private struct Platform {
         let supportedPlatform: String
@@ -88,14 +95,10 @@ struct BundleBuilder {
                 try copyResource(input, to: destination)
             }
         }
-        for input in intentDefinitions {
-            let output = localizedResourceDirectory(for: input)
-            let destination = output.appendingPathComponent(input.lastPathComponent)
-            try requireFreeDestination(destination)
-            try files.createDirectory(at: output, withIntermediateDirectories: true)
-            try buildIntent(input, output: output, generate: false)
-            guard files.fileExists(atPath: destination.path) else {
-                throw BuildError("Missing compiled \(input.lastPathComponent)")
+        for intent in intents {
+            let output = localizedResourceDirectory(for: intent.input)
+            for item in try files.contentsOfDirectory(at: intent.compiled, includingPropertiesForKeys: nil) {
+                try copyResource(item, to: output.appendingPathComponent(item.lastPathComponent))
             }
         }
         if !shaders.isEmpty {
@@ -194,10 +197,9 @@ struct BundleBuilder {
 
     func prepareSymbols() throws -> [URL] {
         var generated = try prepareAssetSymbols()
-        for input in intentDefinitions {
-            generated += try generatedSources(excluding: generated) { scratch in
-                try buildIntent(input, output: scratch, generate: true)
-            }
+        if !intents.isEmpty { try mkdir(work) }
+        for intent in intents {
+            generated += try saveGeneratedSources(in: intent.swift, excluding: generated)
         }
         if enabled("STRING_CATALOG_GENERATE_SYMBOLS") {
             let strings = Set(
@@ -237,16 +239,21 @@ struct BundleBuilder {
         return [try saveGeneratedSource(generated)]
     }
 
-    private func buildIntent(_ input: URL, output: URL, generate: Bool) throws {
-        var arguments = [generate ? "generate" : "compile", "-input", input.path, "-output", output.path]
-        if let prefix = value("CLASS_PREFIX") { arguments += ["-classPrefix", prefix] }
-        if generate {
-            arguments += [
-                "-language", "Swift", "-swiftVersion", value("SWIFT_VERSION") ?? "5.0",
-                "-visibility", "public",
-            ]
+    func buildIntent(_ intent: IntentOutput) throws {
+        try mkdir(intent.swift)
+        try mkdir(intent.compiled)
+        let prefix = value("CLASS_PREFIX").map { ["-classPrefix", $0] } ?? []
+        let input = ["-input", intent.input.path, "-output"]
+        try xcrun(
+            "intentbuilderc",
+            ["generate"] + input + [intent.swift.path] + prefix + [
+                "-language", "Swift", "-swiftVersion", value("SWIFT_VERSION") ?? "5.0", "-visibility", "public",
+            ])
+        try xcrun("intentbuilderc", ["compile"] + input + [intent.compiled.path] + prefix)
+        let name = intent.input.lastPathComponent
+        guard FileManager.default.fileExists(atPath: intent.compiled.appending(path: name).path) else {
+            throw BuildError("Missing compiled \(name)")
         }
-        try xcrun("intentbuilderc", arguments)
     }
 
     private func generatedSources(excluding existing: [URL], generate: (URL) throws -> Void) throws -> [URL] {
@@ -255,7 +262,11 @@ struct BundleBuilder {
         let scratch = try makeScratchDirectory()
         defer { try? files.removeItem(at: scratch) }
         try generate(scratch)
-        let items = try files.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)
+        return try saveGeneratedSources(in: scratch, excluding: existing)
+    }
+
+    private func saveGeneratedSources(in directory: URL, excluding existing: [URL]) throws -> [URL] {
+        let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         return try items.sorted(by: { $0.path < $1.path }).map { item in
             let destination = work.appendingPathComponent(item.lastPathComponent)
             guard !existing.contains(destination) else { throw BundleBuildError.duplicateOutput(destination.path) }

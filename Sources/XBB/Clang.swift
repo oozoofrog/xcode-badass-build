@@ -142,34 +142,6 @@ extension Compiler {
             }
             return object
         }
-        // Keep the command order deterministic for libtool and the linker.
-        // No target can enqueue its entire source tree or outlive a failed build.
-        return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
-            var objects = sources
-            var next = 0
-            func submit(_ index: Int) {
-                group.addTask {
-                    try Task.checkCancellation()
-                    let object: URL = try await withCheckedThrowingContinuation { continuation in
-                        options.clangQueue.addOperation {
-                            continuation.resume(with: Result { try compile(sources[index]) })
-                        }
-                    }
-                    return (index, object)
-                }
-            }
-            while next < min(options.jobs, sources.count) {
-                submit(next)
-                next += 1
-            }
-            while let (index, object) = try await group.next() {
-                objects[index] = object
-                if next < sources.count {
-                    submit(next)
-                    next += 1
-                }
-            }
-            return objects
-        }
+        return try await options.workers.map(sources, compile)
     }
 }

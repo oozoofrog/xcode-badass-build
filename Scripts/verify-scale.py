@@ -489,12 +489,18 @@ def check_invalidation(root, command, app):
     settings = document["objects"][identifier(OWNER["Kit114"], "config/Kit114")]["buildSettings"]
     settings["DYLIB_CURRENT_VERSION"] = "4.7.1"
 
-    def build(step, fails=False):
+    def build(step, fails=False, intent_calls=None):
         path = root / f"xbb-{step}.log"
+        report = path.with_suffix(".json")
+        arguments = command if intent_calls is None else [*command, "--report", report]
         with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as errors:
-            result = subprocess.run(command, cwd=root, stdout=log, stderr=errors)
+            result = subprocess.run(arguments, cwd=root, stdout=log, stderr=errors)
         if bool(result.returncode) != fails:
             raise RuntimeError(f"Unexpected {step} result. See {path}")
+        if intent_calls is not None:
+            tools = json.loads(report.read_text())["tools"]
+            if sum(t["tool"] == "intentbuilderc" for t in tools) != intent_calls:
+                raise RuntimeError(f"Unexpected intent regeneration. See {report}")
         verify(app, None)
         return path.read_text(errors="replace") + path.with_suffix(".stderr").read_text(errors="replace")
 
@@ -519,6 +525,30 @@ def check_invalidation(root, command, app):
     finally:
         project.write_bytes(original)
         source.write_bytes(code)
+
+    definition = root / "Sources/Kit170/Kit170Choice0.intentdefinition"
+    packaged = app / "Frameworks/Kit170.framework" / definition.name
+    original = definition.read_bytes()
+    model = plistlib.loads(original)
+    model["INEnums"][0]["INEnumDisplayName"] = "Modified choice"
+    try:
+        definition.write_bytes(plistlib.dumps(model))
+        build("intent-edit", intent_calls=2)
+        if plistlib.loads(packaged.read_bytes())["INEnums"][0]["INEnumDisplayName"] != "Modified choice":
+            raise RuntimeError("Stale compiled intent definition")
+        # Repair a corrupt cached sibling when restoring the edited definition.
+        sibling, = app.parent.glob(".xbb-state/**/intents/*/compiled/Kit170Choice1.intentdefinition")
+        sibling.write_bytes(b"corrupt")
+        definition.write_bytes(original)
+        build("intent-restore", intent_calls=4)
+        if plistlib.loads(packaged.read_bytes())["INEnums"][0]["INEnumDisplayName"] != "Kit170Choice0":
+            raise RuntimeError("Stale restored intent definition")
+        definition.write_bytes(intent("Kit170Choice1"))
+        if "duplicateOutput" not in build("intent-collision", fails=True, intent_calls=2):
+            raise RuntimeError("Missing diagnostic for duplicate Swift intent output")
+    finally:
+        definition.write_bytes(original)
+    build("intent-recover", intent_calls=2)
 
 
 def cycle(root, workspace, xbb, engine, index, lint):

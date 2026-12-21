@@ -67,7 +67,8 @@ struct ToolEvent: Codable {
         "other", "script",
         "swiftc", "swift-frontend", "clang", "clang++", "actool", "ibtool", "xcstringstool", "codesign",
         "swift-package", "libtool", "derq", "appintentsmetadataprocessor", "appintentsnltrainingprocessor",
-        "metal", "metallib", "xcrun", "tapi", "run_swiftlint.sh", "embed_internal_build_provenance.sh",
+        "metal", "metallib", "xcrun", "tapi", "intentbuilderc", "run_swiftlint.sh",
+        "embed_internal_build_provenance.sh",
         "pack_mate_clips.sh",
     ]
     let target: Int?
