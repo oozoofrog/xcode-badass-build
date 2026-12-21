@@ -46,6 +46,9 @@ OWNER.update({name: 100 + i for i, name in enumerate(BUNDLES)})
 # as a signing input. Each of its 90 linking clients is still cross-project.
 OWNER["Kit114"] = 0
 CLANG = set(FRAMEWORKS[-59:])
+SYNCED = set(FRAMEWORKS[3:128])
+INTENTS = {"Kit170": (5, 4), "Widget0": (6, 5), "Widget1": (6, 4)}
+CATALOGS = {"Kit190", "Kit191"}
 LINKS = collections.defaultdict(list)
 RESOURCES = {APP: BUNDLES}
 for index, target in enumerate(EXTENSIONS + [FRAMEWORKS[0]]):
@@ -74,6 +77,17 @@ def product(name):
 
 def identifier(*parts):
     return hashlib.sha256("/".join(map(str, parts)).encode()).hexdigest()[:24].upper()
+
+
+def intent(enum):
+    return plistlib.dumps(dict(
+        INIntentDefinitionModelVersion="1.2", INIntentDefinitionNamespace="Example",
+        INEnums=[dict(INEnumName=enum, INEnumType="Regular", INEnumGeneratesHeader=True,
+                      INEnumDisplayName=enum, INEnumDisplayNameID="title",
+                      INEnumValues=[dict(INEnumValueName="unknown", INEnumValueDisplayName="Unknown",
+                                         INEnumValueDisplayNameID="unknown"),
+                                    dict(INEnumValueName="selected", INEnumValueDisplayName="Selected",
+                                         INEnumValueDisplayNameID="selected", INEnumValueIndex=1)])]))
 
 
 def source(name):
@@ -114,7 +128,8 @@ def settings(name):
                     IPHONEOS_DEPLOYMENT_TARGET="17.0", WATCHOS_DEPLOYMENT_TARGET="10.0",
                     MACOSX_DEPLOYMENT_TARGET="14.0", GENERATE_INFOPLIST_FILE="YES",
                     SWIFT_VERSION="5.0", SWIFT_OPTIMIZATION_LEVEL="-Onone", SWIFT_COMPILATION_MODE="singlefile",
-                    SWIFT_INSTALL_OBJC_HEADER="NO", CLANG_ENABLE_MODULES="YES", ONLY_ACTIVE_ARCH="YES",
+                    SWIFT_INSTALL_OBJC_HEADER="YES" if name in FRAMEWORKS else "NO", CLANG_ENABLE_MODULES="YES",
+                    ONLY_ACTIVE_ARCH="YES", COPY_PHASE_STRIP="NO",
                     GCC_OPTIMIZATION_LEVEL="0", DEBUG_INFORMATION_FORMAT="dwarf", ENABLE_TESTABILITY="YES",
                     ENABLE_USER_SCRIPT_SANDBOXING="NO", ENABLE_DEBUG_DYLIB="NO",
                     CURRENT_PROJECT_VERSION="1", MARKETING_VERSION="1.0")
@@ -196,18 +211,22 @@ class Project:
             (folder / "Info.plist").write_bytes(plistlib.dumps(info))
 
         def file(filename):
-            kind = {"swift": "sourcecode.swift", "c": "sourcecode.c.c", "h": "sourcecode.c.h", "txt": "text"}
+            kind = {"swift": "sourcecode.swift", "c": "sourcecode.c.c", "h": "sourcecode.c.h", "txt": "text",
+                    "docc": "folder.documentationcatalog", "intentdefinition": "file.intentdefinition",
+                    "xcassets": "folder.assetcatalog"}
             ref = self.add(f"file/{name}/{filename}", "PBXFileReference", sourceTree="SOURCE_ROOT",
                            path=f"Sources/{name}/{filename}", lastKnownFileType=kind[filename.split(".")[-1]])
             self.children.append(ref)
             return ref
 
-        phases = []
+        phases, synced, codegen = [], [], set()
 
         def phase(key, isa, files=(), attributes=(), **attrs):
             ids = []
             for index, ref in enumerate(files):
                 extra = {"settings": {"ATTRIBUTES": list(attributes)}} if attributes else {}
+                if key == "compile" and ref in codegen:
+                    extra["settings"] = {"ATTRIBUTES": ["codegen"]}
                 if key == "link" and name in FRAMEWORKS[:5] and index < (1 if name == "Kit004" else 2):
                     extra["platformFilter"] = "ios"
                 ids.append(self.add(f"build/{key}/{name}/{ref}", "PBXBuildFile", fileRef=ref, **extra))
@@ -230,12 +249,62 @@ class Project:
             (folder / header).write_text(f"const char *value{name}(void);\n")
             phase("headers", "Headers", [file(header)], ["Public"])
         if name not in BUNDLES:
-            sources = [file(filename)]
+            sources = []
+            if name in SYNCED:
+                (folder / "Outside.swift").write_text('#error("group membership exception ignored")\n')
+                exception = self.add("exceptions/" + name, "PBXFileSystemSynchronizedBuildFileExceptionSet",
+                                     target=identifier(self.index, "target/" + name),
+                                     membershipExceptions=["Outside.swift"])
+                group = self.add("files/" + name, "PBXFileSystemSynchronizedRootGroup",
+                                 sourceTree="SOURCE_ROOT", path=f"Sources/{name}", exceptions=[exception],
+                                 explicitFileTypes={}, explicitFolders=[])
+                self.children.append(group)
+                synced.append(group)
+            else:
+                sources.append(file(filename))
             if name in FRAMEWORKS[:128]:
                 (folder / "Broken.ignore.swift").write_text('#error("excluded source was compiled")\n')
-                sources.append(file("Broken.ignore.swift"))
+                if not synced:
+                    sources.append(file("Broken.ignore.swift"))
+            if name in FRAMEWORKS[130:160]:
+                docs = folder / (name + ".docc")
+                docs.mkdir()
+                (docs / (name + ".md")).write_text(f"# ``{name}``\n\nA sample framework.\n")
+                sources.append(file(docs.name))
+            if name in CATALOGS:
+                catalog = folder / "Theme.xcassets"
+                colors = catalog / "Tint.colorset"
+                colors.mkdir(parents=True)
+                info = dict(author="xcode", version=1)
+                (catalog / "Contents.json").write_text(json.dumps(dict(info=info)))
+                components = dict(red="0.1", green="0.2", blue="0.3", alpha="1.0")
+                color = {"color-space": "srgb", "components": components}
+                (colors / "Contents.json").write_text(json.dumps(dict(info=info, colors=[dict(idiom="universal", color=color)])))
+                sources.append(file(catalog.name))
+            if name in INTENTS:
+                count, attributes = INTENTS[name]
+                for i in range(count):
+                    enum = f"{name}Choice{i}"
+                    definition = folder / (enum + ".intentdefinition")
+                    definition.write_bytes(intent(enum))
+                    sources.append(file(definition.name))
+                    if i < attributes:
+                        codegen.add(sources[-1])
             phase("compile", "Sources", sources)
-        phase("link", "Frameworks", [self.reference(child) for child in LINKS[name]])
+        links = [self.reference(child) for child in LINKS[name]]
+        if name in FRAMEWORKS[170:211]:
+            sdk = "Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk/"
+            paths = ["usr/lib/libz.tbd", "usr/lib/libc++.tbd", "System/Library/Frameworks/Security.framework"]
+            if name in FRAMEWORKS[170:187]:
+                paths.append("System/Library/Frameworks/CoreGraphics.framework")
+            for path in paths:
+                ref = self.add("sdk/" + path, "PBXFileReference", path=sdk + path, sourceTree="DEVELOPER_DIR",
+                               lastKnownFileType="sourcecode.text-based-dylib-definition" if path.endswith(".tbd")
+                               else "wrapper.framework")
+                if ref not in self.children:
+                    self.children.append(ref)
+                links.append(ref)
+        phase("link", "Frameworks", links)
         resources = [self.reference(child) for child in RESOURCES.get(name, [])]
         if name in BUNDLES:
             resources.append(file(filename))
@@ -258,7 +327,8 @@ class Project:
         self.targets.append(self.add(
             "target/" + name, "PBXNativeTarget", name=name, productName=name,
             buildConfigurationList=self.configurations(name, settings(name)), buildRules=[], buildPhases=phases,
-            dependencies=deps, productReference=self.reference(name), productType="com.apple.product-type." + KIND[name]))
+            dependencies=deps, productReference=self.reference(name), productType="com.apple.product-type." + KIND[name],
+            fileSystemSynchronizedGroups=synced))
 
     def write(self):
         for name in KIND:
@@ -274,7 +344,7 @@ class Project:
         directory = self.root / f"P{self.index:03}.xcodeproj"
         directory.mkdir()
         (directory / "project.pbxproj").write_bytes(plistlib.dumps(dict(
-            archiveVersion="1", classes={}, objectVersion="56", rootObject=root, objects=self.objects)))
+            archiveVersion="1", classes={}, objectVersion="77", rootObject=root, objects=self.objects)))
 
 
 def fixture(root, lint=None):
@@ -311,7 +381,10 @@ def inspect(xbb, workspace, lint):
         raise RuntimeError(f"Unexpected graph: {summary}")
     expected = {"crossProject.link": (115, 510), "crossProject.explicit": (8, 220),
                 "crossProject.resource": (8, 220), "header": (59, 59), "EXCLUDED_SOURCE_FILE_NAMES": (128, 128),
-                "platformFilter": (5, 9), "customActionMask": (184, 187), "deploymentOnly": (184, 187)}
+                "platformFilter": (5, 9), "customActionMask": (184, 187), "deploymentOnly": (184, 187),
+                "synchronizedGroup": (125, 125), "developerDirectoryLink": (41, 140), "link.tbd": (41, 82),
+                "source.docc": (30, 30), "source.xcassets": (2, 2), "source.intentdefinition": (3, 17),
+                "fileSettings.source": (3, 13)}
     if lint:
         expected.update(script=(118, 137), swiftLintPhase=(112, 112))
     for key, (targets, occurrences) in expected.items():
@@ -348,6 +421,22 @@ def verify(app, edited):
     actual = {p for p in app.rglob("*") if p.suffix in (".app", ".appex", ".framework", ".bundle")}
     if expected != actual:
         raise RuntimeError(f"Wrong products: {expected ^ actual}")
+    for name, (count, _) in INTENTS.items():
+        directory = app / ("Frameworks" if name in FRAMEWORKS else "PlugIns") / product(name)
+        binary = (directory / name).read_bytes()
+        for i in range(count):
+            enum = f"{name}Choice{i}"
+            model = plistlib.loads((directory / (enum + ".intentdefinition")).read_bytes())
+            if model["INEnums"][0]["INEnumName"] != enum or enum.encode() not in binary:
+                raise RuntimeError(f"Missing intent definition or generated Swift enum {enum}")
+    for name in CATALOGS:
+        catalog = app / "Frameworks" / product(name) / "Assets.car"
+        items = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", catalog]))
+        color, = [item for item in items if item.get("Name") == "Tint" and item.get("AssetType") == "Color"]
+        if [round(channel, 4) for channel in color["Color components"]] != [0.1, 0.2, 0.3, 1]:
+            raise RuntimeError(f"Incorrect color in {catalog}")
+    if any(app.rglob("*.docc")):
+        raise RuntimeError("Documentation sources leaked into the app")
     for name in [APP, "Kit000", "Kit114", "Kit270"]:
         binary = app / APP if name == APP else app / "Frameworks" / product(name) / name
         data = binary.read_bytes()
