@@ -1,6 +1,6 @@
 import Foundation
 
-/// Every tunable of the budget. The defaults are uncalibrated design values.
+/// Tunable limits and scaling factors for the job budget.
 public struct BudgetConstants: Sendable, Equatable {
     /// `cpuBudget` never drops below this while other leases are alive.
     public var sharedCPUFloor = 2
@@ -55,8 +55,8 @@ public enum Budget {
     /// The budget of one run. A pure function: every host value comes from `host`.
     ///
     ///     cap       = min(P + E, XBB_JOBS_MAX)
-    ///     cpuBudget = cap, or max(2, cap - jobs of the other leases) while another lease is alive
-    ///     memBudget = max(1, floor((reclaimable - reserve) / perJob))
+    ///     cpuBudget = remaining capacity with a half-cap floor for two builds and a shared floor for more
+    ///     memBudget = cap at normal pressure, otherwise max(1, floor((reclaimable - reserve) / perJob))
     ///     k         = pressure factor * swap factor (only under pressure) * thermal or low power factor
     ///     jobs      = clamp(floor(min(cpuBudget, memBudget) * k), 1, cap)
     ///
@@ -69,9 +69,17 @@ public enum Budget {
         guard settings.enabled else { return JobBudget(cap: cores, jobs: cores, inject: false) }
         let cap = max(1, min(cores, settings.jobsMax ?? cores))
         let others = otherLeaseJobs.filter { $0 > 0 }
-        let cpuBudget = others.isEmpty ? cap : max(constants.sharedCPUFloor, cap - min(cap, others.reduce(0, +)))
-        let available = host.reclaimableBytes > constants.reserveBytes ? host.reclaimableBytes - constants.reserveBytes : 0
-        let memBudget = max(1, Int(clamping: available / max(1, constants.perJobBytes)))
+        // The first of two builds may have reserved the whole machine just before the second starts.
+        let floor = others.count == 1 ? max(constants.sharedCPUFloor, cap / 2) : constants.sharedCPUFloor
+        let remaining = others.reduce(cap) { max(0, $0 - $1) }
+        let cpuBudget = max(min(cap, floor), remaining)
+
+        // Free + inactive + purgeable omits clean file cache that macOS can reclaim.
+        var memBudget = cap
+        if host.pressure != .normal {
+            let available = host.reclaimableBytes - min(host.reclaimableBytes, constants.reserveBytes)
+            memBudget = max(1, Int(clamping: available / max(1, constants.perJobBytes)))
+        }
         let scaled = (Double(min(cpuBudget, memBudget)) * factor(host: host, constants: constants)).rounded(.down)
         let jobs = min(cap, max(constants.minimumJobs, Int(scaled)))
         return JobBudget(cap: cap, jobs: jobs, inject: jobs < cores)

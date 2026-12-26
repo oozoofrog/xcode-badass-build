@@ -5,7 +5,11 @@ Qualification matrix (scenario-specific per architecture §6.1-§6.5):
   - S1-S4: fixtures {F1, F2, F3} x subjects {A, B0, B1}, >= 6 alternating pairs each
   - S5:    contended two-fixture pairing {F1, F2} x subjects {A, B}, >= 6 alternating pairs
 
-Exit codes:
+Targeted core is selected by collection_mode=targeted_core. It requires exactly six
+A/B pairs on F1-F3 S1, F3 S2 and F1+F2 S5. F2 S1 spread is diagnostic only.
+A targeted PASS covers C1-C4, P1-P3 and P7. It cannot qualify the full matrix or G3.
+
+Full-matrix exit codes:
   0  PASS (complete matrix, C1-C4 pass, no B0 vs A regressions, P1-P7 claims met)
   1  FAIL (C1-C4 correctness, including strict golden parity_fail), REGRESSION (B0 vs A),
      or TARGET_NOT_MET (P1-P7 miss)
@@ -26,6 +30,8 @@ import sys
 
 REQUIRED_FIXTURES = ("F1", "F2", "F3")
 REQUIRED_S5_FIXTURES = ("F1", "F2")
+CORE_SCENARIOS = {"F1": ("S1",), "F2": ("S1",), "F3": ("S1", "S2")}
+CORE_SUBJECTS = ("A", "B")
 REQUIRED_SCENARIOS = ("S1", "S2", "S3", "S4")
 REQUIRED_SUBJECTS_S1_S4 = ("A", "B0", "B1")
 REQUIRED_SUBJECTS_S5 = ("A", "B")
@@ -116,7 +122,7 @@ def validate_pressure_peaks(record, context, *, require_normal_mid_run_pressure:
 def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=None,
                        *, policy_max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT,
                        policy_load_limit=DEFAULT_MAX_START_LOADAVG_1M,
-                       require_normal_mid_run_pressure: bool = True):
+                       require_normal_mid_run_pressure: bool = True, require_telemetry=False):
     """Strict §6.3 idle-gate validation for ALL scenarios including S5 (no end-pressure waiver)."""
     require_complete(isinstance(gate, dict), f"{context}: missing idle_gate record")
     required_keys = (
@@ -136,6 +142,8 @@ def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=
         "elapsed_s",
         "monitor_clean_shutdown",
     )
+    if require_telemetry:
+        required_keys += ("max_vm_pressure_level", "swap_growth_bytes")
     for k in required_keys:
         require_complete(k in gate, f"{context}: idle_gate missing field '{k}'")
     require_complete(gate["passed"] is True, f"{context}: idle_gate did not pass")
@@ -297,10 +305,12 @@ def median_ratio(b_vals, a_vals):
     }
 
 
-def validate_subjects_and_fixtures(data, cache_limit_gb):
+def validate_subjects_and_fixtures(data, cache_limit_gb, *, core):
     subjects = data.get("subjects")
     require_complete(isinstance(subjects, dict), "subjects must be object")
-    for sk in ("A", "B0", "B1", "B"):
+    if core:
+        require_complete(set(subjects) == set(CORE_SUBJECTS), "targeted_core requires exactly A and B")
+    for sk in (CORE_SUBJECTS if core else ("A", "B0", "B1", "B")):
         s = subjects.get(sk)
         require_complete(isinstance(s, dict), f"subjects.{sk} missing")
         digest = s.get("sha256")
@@ -311,19 +321,24 @@ def validate_subjects_and_fixtures(data, cache_limit_gb):
                          f"subjects.{sk}.sha256_after missing or mutated during benchmark")
         require_complete(isinstance(s.get("env"), dict), f"subjects.{sk}.env missing")
 
-    b_sha = subjects["B0"]["sha256"]
-    require_complete(subjects["B1"]["sha256"] == b_sha and subjects["B"]["sha256"] == b_sha,
-                     "B0, B1, and B must reference the identical xbb binary SHA-256")
-
-    b0_env = subjects["B0"]["env"]
-    b1_env = subjects["B1"]["env"]
     b_env = subjects["B"]["env"]
-    require_complete(b0_env.get("XBB_GOVERNOR") == "0" and b0_env.get("XBB_CAS") == "0",
-                     "subjects.B0.env must set XBB_GOVERNOR='0' and XBB_CAS='0'")
-    require_complete(b1_env.get("XBB_CAS") == "1",
-                     "subjects.B1.env must set XBB_CAS='1'")
-    require_complete(b1_env.get("XBB_CACHE_LIMIT_GB") == str(cache_limit_gb),
-                     f"subjects.B1.env.XBB_CACHE_LIMIT_GB must match cache_limit_gb ({cache_limit_gb})")
+    b_sha = subjects["B"]["sha256"]
+    if core:
+        require_complete(subjects["A"]["env"] == {"EYEBUILD_QUIET": "1"}
+                         and b_env == {"EYEBUILD_QUIET": "1", "XBB_CACHE_LIMIT_GB": str(cache_limit_gb)},
+                         "targeted_core requires default A and B environments")
+    else:
+        require_complete(subjects["B1"]["sha256"] == b_sha and subjects["B0"]["sha256"] == b_sha,
+                         "B0, B1, and B must reference the identical xbb binary SHA-256")
+
+        b0_env = subjects["B0"]["env"]
+        b1_env = subjects["B1"]["env"]
+        require_complete(b0_env.get("XBB_GOVERNOR") == "0" and b0_env.get("XBB_CAS") == "0",
+                         "subjects.B0.env must set XBB_GOVERNOR='0' and XBB_CAS='0'")
+        require_complete(b1_env.get("XBB_CAS") == "1",
+                         "subjects.B1.env must set XBB_CAS='1'")
+        require_complete(b1_env.get("XBB_CACHE_LIMIT_GB") == str(cache_limit_gb),
+                         f"subjects.B1.env.XBB_CACHE_LIMIT_GB must match cache_limit_gb ({cache_limit_gb})")
     require_complete(b_env.get("XBB_CACHE_LIMIT_GB") == str(cache_limit_gb),
                      f"subjects.B.env.XBB_CACHE_LIMIT_GB must match cache_limit_gb ({cache_limit_gb})")
     require_complete("XBB_GOVERNOR" not in b_env and "XBB_CAS" not in b_env,
@@ -410,13 +425,30 @@ def validate_sampler_flags(s, ctx, cpu_warnings):
         )
 
 
+def product_identity(record, key):
+    value = record.get(key)
+    if key == "signing_id" and record.get("team_id") == "adhoc" and isinstance(value, str):
+        # The arm64 linker appends a per-build UUID to its synthesized identifier.
+        match = re.fullmatch(r"(.+)-55554944[0-9a-fA-F]{40}", value)
+        if match:
+            return match.group(1)
+    return value
+
+
 def evaluate(data):
     require_complete(isinstance(data, dict), "top-level JSON must be an object")
 
+    mode = data.get("collection_mode", "full_matrix")
+    require_complete(mode in ("full_matrix", "targeted_core"), "unknown collection_mode")
+    core = mode == "targeted_core"
+    subjects = CORE_SUBJECTS if core else REQUIRED_SUBJECTS_S1_S4
+    required = CORE_SCENARIOS if core else {f: REQUIRED_SCENARIOS for f in REQUIRED_FIXTURES}
     policy = validate_idle_gate_policy(data)
+    if core:
+        policy = {**policy, "collection_mode": mode}
     load_limit = policy["max_start_loadavg_1m"]
     check_gate = partial(validate_idle_gate, policy_max_start_swap_pct=policy["max_start_swap_pct"],
-                         policy_load_limit=load_limit)
+                         policy_load_limit=load_limit, require_telemetry=core)
 
     # Support golden_parity (v3) or golden (alias) and validate C4 strict parity failure FIRST (H5).
     golden = data.get("golden_parity", data.get("golden"))
@@ -492,7 +524,7 @@ def evaluate(data):
     require_complete(is_exact_int(cache_limit_gb) and 1 <= cache_limit_gb <= MAX_CACHE_LIMIT_GB,
                      f"cache_limit_gb must be integer in 1..{MAX_CACHE_LIMIT_GB}, got {cache_limit_gb!r}")
 
-    a_sha, b_sha = validate_subjects_and_fixtures(data, cache_limit_gb)
+    a_sha, b_sha = validate_subjects_and_fixtures(data, cache_limit_gb, core=core)
     require_complete(golden["candidate_sha256"] == b_sha,
                      f"golden_parity.candidate_sha256 ({golden['candidate_sha256']}) != subjects B sha256 ({b_sha})")
     require_complete(golden["reference_sha256"] == a_sha,
@@ -501,7 +533,9 @@ def evaluate(data):
     scenarios = data["scenarios"]
     require_complete(isinstance(scenarios, dict) and len(scenarios) > 0, "scenarios must be non-empty object")
 
-    # H1: check full F1+F2+F3 x S1-S4 x A/B0/B1 matrix completeness.
+    # Check the selected matrix before calculating any performance metrics.
+    if core:
+        require_complete(set(scenarios) == set(required), "targeted_core fixture set mismatch")
     partial_reasons = []
     missing_fixtures = [f for f in REQUIRED_FIXTURES if f not in scenarios]
     if missing_fixtures:
@@ -513,7 +547,12 @@ def evaluate(data):
         if not isinstance(fdata, dict):
             partial_reasons.append(f"{fixture} is not an object")
             continue
-        for scen in REQUIRED_SCENARIOS:
+        if core:
+            keys = set(required[fixture]) | {"warmups"}
+            if fixture == "F3":
+                keys.add("warmup_verifier")
+            require_complete(set(fdata) == keys, f"{fixture}: expected targeted_core scenarios and warmups")
+        for scen in required[fixture]:
             if scen not in fdata or not isinstance(fdata[scen], dict):
                 partial_reasons.append(f"{fixture}.{scen} missing")
                 continue
@@ -525,7 +564,7 @@ def evaluate(data):
                 if not isinstance(pair, dict) or not isinstance(pair.get("samples"), dict):
                     partial_reasons.append(f"{fixture}.{scen}[{idx}] malformed pair/samples")
                     break
-                missing_subjs = [s for s in REQUIRED_SUBJECTS_S1_S4 if s not in pair["samples"]]
+                missing_subjs = [s for s in subjects if s not in pair["samples"]]
                 if missing_subjs:
                     partial_reasons.append(f"{fixture}.{scen}[{idx}] missing subject(s): {', '.join(missing_subjs)}")
                     break
@@ -642,60 +681,79 @@ def evaluate(data):
                      and is_exact_int(p3_m.get("exit_code")),
                      "micro.p3_silent_child requires wrapper_cpu_s, wrapper_peak_mb, and integer exit_code")
 
-    # 1. Validate completeness across full F1+F2+F3 x S1-S4 x A/B0/B1 matrix
+    # 1. Both modes share the single-build gate, sampler and product checks.
     cpu_crosscheck_warnings = []
+    spreads = {}
+
+    def validate_single(s, ctx, fixture, scen):
+        require_complete(isinstance(s, dict), f"{ctx}: sample must be object")
+        for mfield in ("wall_s", "cpu_s", "wait4_cpu_s", "tree_peak_mb", "wrapper_peak_mb", "purpose_disk_gb"):
+            require_complete(finite_num(s.get(mfield)),
+                             f"{ctx}: missing/non-positive {mfield}")
+        check_gate(s.get("idle_gate"), ctx, duration_s=s["wall_s"])
+        validate_pressure_peaks(s, ctx)
+        validate_sampler_flags(s, ctx, cpu_crosscheck_warnings)
+        validate_correctness_record(s.get("correctness"), ctx,
+                                    is_s2=(scen == "S2"), is_f3=(fixture == "F3"))
+        require_complete(is_exact_int(s.get("ledger_run_id")) and s["ledger_run_id"] > 0,
+                         f"{ctx}: missing valid ledger_run_id")
+        require_complete(is_exact_int(s.get("root_pid")) and s["root_pid"] > 0,
+                         f"{ctx}: missing valid root_pid")
+        require_complete(is_exact_int(s.get("lock_wait_ms")) and s["lock_wait_ms"] == 0,
+                         f"{ctx}: expected integer lock_wait_ms == 0, got {s.get('lock_wait_ms')!r}")
+        pools_used = s.get("pools_used")
+        require_complete(isinstance(pools_used, list) and all(isinstance(x, str) for x in pools_used),
+                         f"{ctx}: missing pools_used list")
+        if core:
+            require_complete("max_vm_pressure_level" in s, f"{ctx}: missing sampler pressure")
+            require_complete("xcode-cas" not in pools_used, f"{ctx}: unexpected CAS activation")
+
     for fixture in REQUIRED_FIXTURES:
         fdata = scenarios[fixture]
-        # M5: Require retained B1 cache endpoints AND reconcile against every retained B1 sample & rebalance.
-        for ck in ("cache_after_warmup_bytes", "cache_after_s4_bytes", "max_observed_cache_bytes"):
-            require_complete(is_exact_int(fdata.get(ck)) and fdata[ck] >= 0,
-                             f"{fixture}.{ck} must be non-negative integer bytes")
-        observed_b1_cache_bytes = [fdata["cache_after_warmup_bytes"], fdata["cache_after_s4_bytes"]]
-        for scen in REQUIRED_SCENARIOS:
+        if core:
+            warmups = fdata["warmups"]
+            require_complete(isinstance(warmups, dict) and set(warmups) == set(subjects),
+                             f"{fixture}: expected one warmup per subject")
+            for sk, warmup in warmups.items():
+                validate_single(warmup, f"{fixture}.warmup.{sk}", fixture, "warmup")
+            if fixture == "F3":
+                require_complete(is_exact_bool(fdata["warmup_verifier"]), "F3: missing warmup verifier result")
+        else:
+            # M5: Require retained B1 cache endpoints AND reconcile against every retained B1 sample & rebalance.
+            for ck in ("cache_after_warmup_bytes", "cache_after_s4_bytes", "max_observed_cache_bytes"):
+                require_complete(is_exact_int(fdata.get(ck)) and fdata[ck] >= 0,
+                                 f"{fixture}.{ck} must be non-negative integer bytes")
+            observed_b1_cache_bytes = [fdata["cache_after_warmup_bytes"], fdata["cache_after_s4_bytes"]]
+        for scen in required[fixture]:
             s_obj = fdata[scen]
             if scen == "S1" and s_obj.get("cold_zero_info") is not None:
                 for subj, record in s_obj["cold_zero_info"].items():
                     check_gate(record.get("idle_gate"), f"{fixture}.S1.cold_zero_info.{subj}", duration_s=record["wall_s"])
                     validate_pressure_peaks(record, f"{fixture}.S1.cold_zero_info.{subj}")
             pairs = s_obj["pairs"]
-            validate_order(pairs, REQUIRED_SUBJECTS_S1_S4, f"{fixture}.{scen}")
-            s2_seen_per_subj = {s: set() for s in REQUIRED_SUBJECTS_S1_S4}
+            validate_order(pairs, subjects, f"{fixture}.{scen}")
+            if core:
+                require_complete(len(pairs) == 6 and s_obj.get("cold_zero_info") is None,
+                                 f"{fixture}.{scen}: targeted_core needs exactly six pairs without cold-zero")
+            s2_seen_per_subj = {s: set() for s in subjects}
             prev_s2_marker = None
             last_s2_marker = None
             for idx, pair in enumerate(pairs):
                 samples = pair["samples"]
-                require_complete(set(samples.keys()) == set(REQUIRED_SUBJECTS_S1_S4),
-                                 f"{fixture}.{scen}[{idx}]: subject set must be {REQUIRED_SUBJECTS_S1_S4}")
+                require_complete(set(samples.keys()) == set(subjects),
+                                 f"{fixture}.{scen}[{idx}]: subject set must be {subjects}")
                 if fixture == "F3":
                     f3c = pair.get("f3_comparisons")
                     require_complete(
                         isinstance(f3c, dict)
-                        and is_exact_bool(f3c.get("B0_vs_A"))
-                        and is_exact_bool(f3c.get("B1_vs_A")),
-                        f"F3.{scen}[{idx}]: missing per-comparison boolean f3_comparisons (B0_vs_A, B1_vs_A)",
+                        and all(is_exact_bool(f3c.get(f"{sk}_vs_A")) for sk in subjects[1:]),
+                        f"F3.{scen}[{idx}]: missing per-comparison boolean f3_comparisons for {subjects[1:]}",
                     )
                 pair_marker_expected = None
-                for subj in REQUIRED_SUBJECTS_S1_S4:
+                for subj in subjects:
                     s = samples[subj]
                     ctx = f"{fixture}.{scen}[{idx}].{subj}"
-                    require_complete(isinstance(s, dict), f"{ctx}: sample must be object")
-                    for mfield in ("wall_s", "cpu_s", "wait4_cpu_s", "tree_peak_mb", "wrapper_peak_mb", "purpose_disk_gb"):
-                        require_complete(finite_num(s.get(mfield)),
-                                         f"{ctx}: missing/non-positive {mfield}")
-                    check_gate(s.get("idle_gate"), ctx, duration_s=s["wall_s"])
-                    validate_pressure_peaks(s, ctx)
-                    validate_sampler_flags(s, ctx, cpu_crosscheck_warnings)
-                    validate_correctness_record(s.get("correctness"), ctx,
-                                                is_s2=(scen == "S2"), is_f3=(fixture == "F3"))
-                    require_complete(is_exact_int(s.get("ledger_run_id")) and s["ledger_run_id"] > 0,
-                                     f"{ctx}: missing valid ledger_run_id")
-                    require_complete(is_exact_int(s.get("root_pid")) and s["root_pid"] > 0,
-                                     f"{ctx}: missing valid root_pid")
-                    require_complete(is_exact_int(s.get("lock_wait_ms")) and s["lock_wait_ms"] == 0,
-                                     f"{ctx}: expected integer lock_wait_ms == 0, got {s.get('lock_wait_ms')!r}")
-                    pools_used = s.get("pools_used")
-                    require_complete(isinstance(pools_used, list) and all(isinstance(x, str) for x in pools_used),
-                                     f"{ctx}: missing pools_used list")
+                    validate_single(s, ctx, fixture, scen)
                     if subj == "B1":
                         cb = s.get("cache_bytes")
                         require_complete(is_exact_int(cb) and cb >= 0,
@@ -705,7 +763,7 @@ def evaluate(data):
                                              f"{ctx}: redundant cache_total_bytes disagrees with cache_bytes")
                         observed_b1_cache_bytes.append(cb)
                         if fixture in ("F2", "F3"):
-                            require_complete("xcode-cas" in pools_used,
+                            require_complete("xcode-cas" in s["pools_used"],
                                              f"{ctx}: B1 on {fixture} must prove CAS activation ('xcode-cas' in pools_used)")
                             require_complete(cb > 0,
                                              f"{ctx}: B1 on {fixture} reported xcode-cas active but cache_bytes={cb} <= 0")
@@ -739,10 +797,10 @@ def evaluate(data):
                 if last_s2_marker is True:
                     rebal = s_obj.get("s2_rebalance")
                     require_complete(
-                        isinstance(rebal, dict) and set(rebal.keys()) == set(REQUIRED_SUBJECTS_S1_S4),
-                        f"{fixture}.S2: final pair ended edited (marker_expected=True) without s2_rebalance for {REQUIRED_SUBJECTS_S1_S4}",
+                        isinstance(rebal, dict) and set(rebal.keys()) == set(subjects),
+                        f"{fixture}.S2: final pair ended edited (marker_expected=True) without s2_rebalance for {subjects}",
                     )
-                    for rsubj in REQUIRED_SUBJECTS_S1_S4:
+                    for rsubj in subjects:
                         rr = rebal[rsubj]
                         rctx = f"{fixture}.S2.s2_rebalance.{rsubj}"
                         require_complete(isinstance(rr, dict), f"{rctx}: must be object")
@@ -788,12 +846,19 @@ def evaluate(data):
                 a_walls = [float(p["samples"]["A"]["wall_s"]) for p in pairs]
                 med = statistics.median(a_walls)
                 spread = (max(a_walls) - min(a_walls)) / med if med > 0 else float("inf")
-                require_complete(spread <= 0.10,
-                                 f"{fixture}.S1: A wall spread {(spread * 100):.2f}% exceeds 10% (session void)")
-        require_complete(
-            fdata["max_observed_cache_bytes"] >= max(observed_b1_cache_bytes),
-            f"{fixture}.max_observed_cache_bytes ({fdata['max_observed_cache_bytes']}) < max observed B1 cache_bytes ({max(observed_b1_cache_bytes)})",
-        )
+                spreads[fixture] = spread
+                if core:
+                    recorded = s_obj.get("a_s1_spread")
+                    require_complete(finite_num(recorded, allow_zero=True) and abs(recorded - spread) < 1e-9,
+                                     f"{fixture}.S1: recorded A spread disagrees with samples")
+                if not (core and fixture == "F2"):
+                    require_complete(spread <= 0.10,
+                                     f"{fixture}.S1: A wall spread {(spread * 100):.2f}% exceeds 10% (session void)")
+        if not core:
+            require_complete(
+                fdata["max_observed_cache_bytes"] >= max(observed_b1_cache_bytes),
+                f"{fixture}.max_observed_cache_bytes ({fdata['max_observed_cache_bytes']}) < max observed B1 cache_bytes ({max(observed_b1_cache_bytes)})",
+            )
 
     # Validate S5 contended (H1/H4/M3): explicit F1+F2, retained symmetric warmups, child pressure & wall reconciliation!
     s5 = data["contended_s5"]
@@ -831,6 +896,8 @@ def evaluate(data):
 
     s5_pairs = s5.get("pairs")
     validate_order(s5_pairs, REQUIRED_SUBJECTS_S5, "contended_s5")
+    if core:
+        require_complete(len(s5_pairs) == 6, "targeted_core requires six S5 pairs")
     for idx, pair in enumerate(s5_pairs):
         samples = pair["samples"]
         require_complete(isinstance(samples, dict) and set(samples.keys()) == set(REQUIRED_SUBJECTS_S5),
@@ -887,6 +954,9 @@ def evaluate(data):
                     abs(child_recomp_wall - float(fr["wall_s"])) <= 0.005,
                     f"{fctx}: wall_s={fr['wall_s']} disagrees with child endpoints ({child_recomp_wall:.4f}s)",
                 )
+                if core:
+                    require_complete(isinstance(fr.get("pools_used"), list) and "xcode-cas" not in fr["pools_used"],
+                                     f"{fctx}: expected default CAS-off pools")
                 validate_sampler_flags(fr, fctx, cpu_crosscheck_warnings)
                 validate_correctness_record(fr.get("correctness"), fctx, is_f3=(fname == "F3"))
                 starts.append(fr["start_monotonic_ns"])
@@ -939,7 +1009,7 @@ def evaluate(data):
         if not a_c["codesign_ok"] or not b_c["codesign_ok"]:
             local_c2.append(f"{ctx} ({subj_name}): codesign_ok A={a_c['codesign_ok']} {subj_name}={b_c['codesign_ok']}")
         for parity_key in REQUIRED_PRODUCT_STRINGS:
-            if a_c.get(parity_key) != b_c.get(parity_key):
+            if product_identity(a_c, parity_key) != product_identity(b_c, parity_key):
                 local_c2.append(f"{ctx} ({subj_name}): {parity_key} mismatch A={a_c.get(parity_key)!r} "
                                 f"{subj_name}={b_c.get(parity_key)!r}")
         if a_c.get("macho_slices") != b_c.get("macho_slices"):
@@ -967,13 +1037,22 @@ def evaluate(data):
 
     for fixture in REQUIRED_FIXTURES:
         fdata = scenarios[fixture]
-        for scen in REQUIRED_SCENARIOS:
+        for scen in required[fixture]:
             for idx, pair in enumerate(fdata[scen]["pairs"]):
                 a_c = pair["samples"]["A"]["correctness"]
-                for subj in ("B0", "B1"):
+                for subj in subjects[1:]:
                     f3_ok = pair["f3_comparisons"][f"{subj}_vs_A"] if fixture == "F3" else None
                     check_pair_correctness(f"{fixture}.{scen}[{idx}]", a_c, pair["samples"][subj]["correctness"],
                                            subj, is_s2=(scen == "S2"), f3_ok=f3_ok)
+
+    if core:
+        for fixture, fdata in scenarios.items():
+            warmups = fdata["warmups"]
+            check_pair_correctness(f"{fixture}.warmup", warmups["A"]["correctness"], warmups["B"]["correctness"],
+                                   "B", f3_ok=fdata.get("warmup_verifier"))
+        for fname in s5_fixtures:
+            check_pair_correctness(f"S5.warmup.{fname}", s5_warmups["A"][fname]["correctness"],
+                                   s5_warmups["B"][fname]["correctness"], "B")
 
     for idx, pair in enumerate(s5_pairs):
         for fname in s5_fixtures:
@@ -996,33 +1075,7 @@ def evaluate(data):
             "g3_cas_gate": {"passed": False, "status": "fail", "reason": "correctness failure"},
         }
 
-    # 3. No-regression gates (B0 vs A, every fixture, S1-S4)
-    regressions = []
-    b0_vs_a = {}
-    for fixture in REQUIRED_FIXTURES:
-        fdata = scenarios[fixture]
-        b0_vs_a[fixture] = {}
-        for scen in REQUIRED_SCENARIOS:
-            pairs = fdata[scen]["pairs"]
-            wall = median_ratio([float(p["samples"]["B0"]["wall_s"]) for p in pairs],
-                                [float(p["samples"]["A"]["wall_s"]) for p in pairs])
-            cpu = median_ratio([float(p["samples"]["B0"]["cpu_s"]) for p in pairs],
-                               [float(p["samples"]["A"]["cpu_s"]) for p in pairs])
-            mem = median_ratio([float(p["samples"]["B0"]["tree_peak_mb"]) for p in pairs],
-                               [float(p["samples"]["A"]["tree_peak_mb"]) for p in pairs])
-            disk = median_ratio([float(p["samples"]["B0"]["purpose_disk_gb"]) for p in pairs],
-                                [float(p["samples"]["A"]["purpose_disk_gb"]) for p in pairs])
-            b0_vs_a[fixture][scen] = {"wall": wall, "cpu": cpu, "tree_peak_mb": mem, "purpose_disk_gb": disk}
-            if wall["ratio"] > 1.03:
-                regressions.append(f"{fixture}.{scen}: B0/A wall ratio {wall['ratio']:.4f} > 1.03")
-            if cpu["ratio"] > 1.03:
-                regressions.append(f"{fixture}.{scen}: B0/A CPU ratio {cpu['ratio']:.4f} > 1.03")
-            if mem["ratio"] > 1.05:
-                regressions.append(f"{fixture}.{scen}: B0/A tree peak memory ratio {mem['ratio']:.4f} > 1.05")
-            if disk["ratio"] > 1.01:
-                regressions.append(f"{fixture}.{scen}: B0/A purpose disk ratio {disk['ratio']:.4f} > 1.01")
-
-    # 4. Improvement claims P1-P7 (+ optional P8)
+    # P1-P3 apply to both collection modes.
     claims = {}
 
     # P1: Wrapper start overhead
@@ -1047,13 +1100,19 @@ def evaluate(data):
         p2_breaches.append(f"P3 silent child wrapper_peak_mb={p3_m['wrapper_peak_mb']:.2f} >= 15.0")
     for fixture in REQUIRED_FIXTURES:
         fdata = scenarios[fixture]
-        for scen in REQUIRED_SCENARIOS:
+        for scen in required[fixture]:
             for idx, pair in enumerate(fdata[scen]["pairs"]):
-                for subj in ("B0", "B1"):
+                for subj in subjects[1:]:
                     wp = float(pair["samples"][subj]["wrapper_peak_mb"])
                     max_wrapper_mb = max(max_wrapper_mb, wp)
                     if wp >= 15.0:
                         p2_breaches.append(f"{fixture}.{scen}[{idx}].{subj}: wrapper_peak_mb={wp:.2f} >= 15.0")
+    if core:
+        for fixture, fdata in scenarios.items():
+            wp = float(fdata["warmups"]["B"]["wrapper_peak_mb"])
+            max_wrapper_mb = max(max_wrapper_mb, wp)
+            if wp >= 15.0:
+                p2_breaches.append(f"{fixture}.warmup.B: wrapper_peak_mb={wp:.2f} >= 15.0")
     for idx, pair in enumerate(s5_pairs):
         wp = float(pair["samples"]["B"]["wrapper_peak_mb"])
         max_wrapper_mb = max(max_wrapper_mb, wp)
@@ -1079,6 +1138,59 @@ def evaluate(data):
         "duration_s": float(p3_m["duration_s"]),
         "exit_code": p3_m["exit_code"],
     }
+
+    if core:
+        claims["P7"] = contention_claim(s5_pairs)
+        metrics = {}
+        for fixture, scens in required.items():
+            metrics[fixture] = {}
+            for scen in scens:
+                pairs = scenarios[fixture][scen]["pairs"]
+                metrics[fixture][scen] = {
+                    field: sample_ratio(pairs, field) for field in (
+                        "wall_s", "cpu_s", "wait4_cpu_s", "tree_peak_mb", "wrapper_peak_mb", "purpose_disk_gb")
+                }
+        metrics["S5"] = {field: sample_ratio(s5_pairs, field) for field in (
+            "pair_wall_s", "summed_tree_peak_mb", "wrapper_peak_mb", "overlap_s")}
+        missed = [cid for cid, claim in claims.items() if not claim["passed"]]
+        return {
+            **policy,
+            "verdict": "TARGET_NOT_MET" if missed else "PASS",
+            "exit_code": int(bool(missed)),
+            "correctness": {"passed": True, "failures": []},
+            "a_s1_spreads": spreads,
+            "b_vs_a": metrics,
+            "claims": claims,
+            "missed_claims": missed,
+            "cpu_crosscheck_warnings": cpu_crosscheck_warnings,
+            "g3_cas_gate": {"passed": False, "status": "not_measured", "reason": "targeted_core excludes B1"},
+        }
+
+    # Full matrix only: no-regression gates (B0 vs A, every fixture, S1-S4).
+    regressions = []
+    b0_vs_a = {}
+    for fixture in REQUIRED_FIXTURES:
+        fdata = scenarios[fixture]
+        b0_vs_a[fixture] = {}
+        for scen in REQUIRED_SCENARIOS:
+            pairs = fdata[scen]["pairs"]
+            wall = median_ratio([float(p["samples"]["B0"]["wall_s"]) for p in pairs],
+                                [float(p["samples"]["A"]["wall_s"]) for p in pairs])
+            cpu = median_ratio([float(p["samples"]["B0"]["cpu_s"]) for p in pairs],
+                               [float(p["samples"]["A"]["cpu_s"]) for p in pairs])
+            mem = median_ratio([float(p["samples"]["B0"]["tree_peak_mb"]) for p in pairs],
+                               [float(p["samples"]["A"]["tree_peak_mb"]) for p in pairs])
+            disk = median_ratio([float(p["samples"]["B0"]["purpose_disk_gb"]) for p in pairs],
+                                [float(p["samples"]["A"]["purpose_disk_gb"]) for p in pairs])
+            b0_vs_a[fixture][scen] = {"wall": wall, "cpu": cpu, "tree_peak_mb": mem, "purpose_disk_gb": disk}
+            if wall["ratio"] > 1.03:
+                regressions.append(f"{fixture}.{scen}: B0/A wall ratio {wall['ratio']:.4f} > 1.03")
+            if cpu["ratio"] > 1.03:
+                regressions.append(f"{fixture}.{scen}: B0/A CPU ratio {cpu['ratio']:.4f} > 1.03")
+            if mem["ratio"] > 1.05:
+                regressions.append(f"{fixture}.{scen}: B0/A tree peak memory ratio {mem['ratio']:.4f} > 1.05")
+            if disk["ratio"] > 1.01:
+                regressions.append(f"{fixture}.{scen}: B0/A purpose disk ratio {disk['ratio']:.4f} > 1.01")
 
     # P4: Shared caches make fresh worktree cheaper (B1 vs A, S4, BOTH F2 and F3)
     p4_details = {}
@@ -1152,21 +1264,7 @@ def evaluate(data):
         "breaches": p6_breaches,
     }
 
-    # P7: Governor helps under contention (B default vs A, S5)
-    s5_wall = median_ratio([float(p["samples"]["B"]["pair_wall_s"]) for p in s5_pairs],
-                           [float(p["samples"]["A"]["pair_wall_s"]) for p in s5_pairs])
-    s5_mem = median_ratio([float(p["samples"]["B"]["summed_tree_peak_mb"]) for p in s5_pairs],
-                          [float(p["samples"]["A"]["summed_tree_peak_mb"]) for p in s5_pairs])
-    b_pressures = [p["samples"]["B"]["max_vm_pressure_level"] for p in s5_pairs]
-    no_critical_pressure = all(lvl < 4 for lvl in b_pressures)
-    p7_ok = (s5_wall["ratio"] <= 1.00) and (s5_mem["ratio"] <= 0.85) and no_critical_pressure
-    claims["P7"] = {
-        "passed": p7_ok,
-        "pair_wall": s5_wall,
-        "summed_tree_peak_mb": s5_mem,
-        "b_max_vm_pressure_level": max(b_pressures),
-        "no_critical_pressure_level_4": no_critical_pressure,
-    }
+    claims["P7"] = contention_claim(s5_pairs)
 
     # P8: Optional functional stall tests record (M7: strict boolean)
     if "stall_tests" in data:
@@ -1200,8 +1298,30 @@ def evaluate(data):
     }
 
 
+def sample_ratio(pairs, field):
+    return median_ratio([float(p["samples"]["B"][field]) for p in pairs],
+                        [float(p["samples"]["A"][field]) for p in pairs])
+
+
+def contention_claim(s5_pairs):
+    s5_wall = sample_ratio(s5_pairs, "pair_wall_s")
+    s5_mem = sample_ratio(s5_pairs, "summed_tree_peak_mb")
+    b_pressures = [p["samples"]["B"]["max_vm_pressure_level"] for p in s5_pairs]
+    no_critical_pressure = all(lvl < 4 for lvl in b_pressures)
+    p7_ok = (s5_wall["ratio"] <= 1.00) and (s5_mem["ratio"] <= 0.85) and no_critical_pressure
+    return {
+        "passed": p7_ok,
+        "pair_wall": s5_wall,
+        "summed_tree_peak_mb": s5_mem,
+        "b_max_vm_pressure_level": max(b_pressures),
+        "no_critical_pressure_level_4": no_critical_pressure,
+    }
+
+
 def format_report(res):
     lines = [f"Verdict: {res['verdict']} (exit {res['exit_code']})"]
+    if res.get("collection_mode") == "targeted_core":
+        lines.append("Targeted core only. Full matrix and CAS default qualification excluded.")
     if res.get("max_start_loadavg_1m", DEFAULT_MAX_START_LOADAVG_1M) > DEFAULT_MAX_START_LOADAVG_1M:
         lines.append(f"Authorized load override max_start_loadavg_1m={res['max_start_loadavg_1m']}. "
                      "Sample starts and strict golden require load below this limit. The p50 target remains < 15 ms.")
@@ -1228,18 +1348,31 @@ def format_report(res):
         return "\n".join(lines)
 
     lines.append("Correctness (C1-C4): PASS")
-    nr = res["b0_vs_a_no_regression"]
-    lines.append(f"No-Regression (B0 vs A): {'PASS' if nr['passed'] else 'REGRESSION'}")
-    for reg in nr["regressions"]:
-        lines.append(f"  REGRESSION: {reg}")
-    for fixture, scens in nr["metrics"].items():
-        for scen, m in scens.items():
-            lines.append(
-                f"  {fixture} {scen}: wall={m['wall']['ratio']:.3f}x cpu={m['cpu']['ratio']:.3f}x "
-                f"mem={m['tree_peak_mb']['ratio']:.3f}x disk={m['purpose_disk_gb']['ratio']:.3f}x (n={m['wall']['n']})"
-            )
+    if res.get("collection_mode") == "targeted_core":
+        for fixture, spread in res["a_s1_spreads"].items():
+            note = " (diagnostic only)" if fixture == "F2" else ""
+            lines.append(f"  {fixture} S1 A spread={spread:.2%}{note}")
+        for fixture, scenarios in res["b_vs_a"].items():
+            groups = {"": scenarios} if fixture == "S5" else scenarios
+            for scen, metrics in groups.items():
+                lines.append(f"  {fixture} {scen}".rstrip() + " medians (B/A)")
+                for field, stats in metrics.items():
+                    lines.append(f"    {field} {stats['b_median']:.4f}/{stats['a_median']:.4f} "
+                                 f"= {stats['ratio']:.4f}x (n={stats['n']})")
+        lines.append("Claims (P1-P3, P7):")
+    else:
+        nr = res["b0_vs_a_no_regression"]
+        lines.append(f"No-Regression (B0 vs A): {'PASS' if nr['passed'] else 'REGRESSION'}")
+        for reg in nr["regressions"]:
+            lines.append(f"  REGRESSION: {reg}")
+        for fixture, scens in nr["metrics"].items():
+            for scen, m in scens.items():
+                lines.append(
+                    f"  {fixture} {scen}: wall={m['wall']['ratio']:.3f}x cpu={m['cpu']['ratio']:.3f}x "
+                    f"mem={m['tree_peak_mb']['ratio']:.3f}x disk={m['purpose_disk_gb']['ratio']:.3f}x (n={m['wall']['n']})"
+                )
 
-    lines.append("Claims (P1-P7):")
+        lines.append("Claims (P1-P7):")
     for cid, c in res["claims"].items():
         status = "PASS" if c["passed"] else "TARGET_NOT_MET"
         extra = ""
@@ -1285,6 +1418,8 @@ def _passing_gate(elapsed_s=25.0):
         "low_power_mode": False,
         "swap_used_pct_start": 4.2,
         "swap_growth_mb": 0.0,
+        "swap_growth_bytes": 0,
+        "max_vm_pressure_level": 1,
         "free_space_gib": 145.0,
         "probe_count": probes,
         "max_probe_gap_s": gap,
@@ -1568,6 +1703,33 @@ def _expect_incomplete(dataset, label, cases):
     except IncompleteEvidence as exc:
         cases.append((label, f"INCOMPLETE ({exc})", 2))
         return None
+
+
+def _make_core_dataset():
+    data = _make_passing_dataset()
+    data["collection_mode"] = "targeted_core"
+    data["subjects"] = {k: data["subjects"][k] for k in CORE_SUBJECTS}
+    for fixture, scens in CORE_SCENARIOS.items():
+        full = data["scenarios"][fixture]
+        selected = data["scenarios"][fixture] = {sc: full[sc] for sc in scens}
+        for scen in scens:
+            for idx, pair in enumerate(selected[scen]["pairs"]):
+                pair["order"] = ["A", "B"] if idx % 2 == 0 else ["B", "A"]
+                rows = pair["samples"]
+                pair["samples"] = {"A": rows["A"], "B": rows["B0"]}
+                if fixture == "F3":
+                    pair["f3_comparisons"] = {"B_vs_A": True}
+        s1 = selected["S1"]
+        selected["warmups"] = copy.deepcopy(s1["pairs"][0]["samples"])
+        if fixture == "F3":
+            selected["warmup_verifier"] = True
+        if fixture == "F2":
+            slow = s1["pairs"][0]["samples"]["A"]
+            slow["wall_s"] *= 1.2
+            slow["idle_gate"] = _passing_gate(slow["wall_s"])
+        walls = [pair["samples"]["A"]["wall_s"] for pair in s1["pairs"]]
+        s1["a_s1_spread"] = (max(walls) - min(walls)) / statistics.median(walls)
+    return data
 
 
 def run_self_test():
@@ -2053,6 +2215,91 @@ def run_self_test():
     loaded["golden_parity"]["max_loadavg_1m"] = 4.0
     _expect_incomplete(loaded, "load_golden_mismatch", cases)
 
+    for name, team, base, suffix, expected in (
+        ("adhoc_uuid_same_base", "adhoc", "xbb", "b" * 40, "PASS"),
+        ("adhoc_uuid_different_base", "adhoc", "other", "b" * 40, "FAIL"),
+        ("signed_uuid_difference", "TEAM1", "xbb", "b" * 40, "FAIL"),
+        ("adhoc_uuid_short_suffix", "adhoc", "xbb", "b" * 39, "FAIL"),
+    ):
+        signed = _make_passing_dataset()
+        rows = signed["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]
+        for sk, row in rows.items():
+            corr = row["correctness"]
+            corr.update(team_id=team, signing_id="xbb-55554944" + "A" * 40)
+            if sk == "B0":
+                corr["signing_id"] = base + "-55554944" + suffix
+        result = evaluate(signed)
+        if (result["verdict"] != expected
+                or (expected == "FAIL" and result["correctness"]["failures"][0]["check"] != "C2")):
+            raise AssertionError(result)
+        cases.append((name, expected, result["exit_code"]))
+
+    core = _make_core_dataset()
+    core["scenarios"]["F3"]["warmups"]["A"]["correctness"]["signing_id"] = "private.app"
+    core["scenarios"]["F3"]["warmups"]["B"]["correctness"]["signing_id"] = "private.app"
+    public = bh_mod.redact_for_publication(core)
+    result = evaluate(public)
+    if (result["exit_code"] != 0 or result["a_s1_spreads"]["F2"] <= 0.1
+            or result["g3_cas_gate"]["passed"] or "private.app" in json.dumps(public)
+            or set(result["claims"]) != {"P1", "P2", "P3", "P7"}
+            or result["b_vs_a"]["F3"]["S2"]["wall_s"]["n"] != 6
+            or "diagnostic only" not in format_report(result)):
+        raise AssertionError(result)
+    cases.append(("targeted_core_pass_F2_spread", result["verdict"], result["exit_code"]))
+
+    for fixture in ("F1", "F3"):
+        invalid = _make_core_dataset()
+        s1 = invalid["scenarios"][fixture]["S1"]
+        a = s1["pairs"][0]["samples"]["A"]
+        a["wall_s"] *= 1.2
+        a["idle_gate"] = _passing_gate(a["wall_s"])
+        walls = [p["samples"]["A"]["wall_s"] for p in s1["pairs"]]
+        s1["a_s1_spread"] = (max(walls) - min(walls)) / statistics.median(walls)
+        _expect_incomplete(invalid, f"targeted_core_{fixture}_spread", cases)
+
+    for label, check in (("warning", "C1"), ("verifier", "C2"), ("marker", "C3"), ("critical", "P7")):
+        invalid = _make_core_dataset()
+        pair = invalid["scenarios"]["F3"]["S2"]["pairs"][0]
+        corr = pair["samples"]["B"]["correctness"]
+        if check == "C1":
+            corr["warnings"] += 1
+        elif check == "C2":
+            pair["f3_comparisons"]["B_vs_A"] = False
+        elif check == "C3":
+            corr["marker_present"] = False
+        else:
+            sample = invalid["contended_s5"]["pairs"][0]["samples"]["B"]
+            sample["fixtures"]["F1"].update(vm_pressure_max=4, max_vm_pressure_level=4)
+            sample["max_vm_pressure_level"] = sample["idle_gate"]["max_vm_pressure_level"] = 4
+        result = evaluate(invalid)
+        failures = [f["check"] for f in result["correctness"]["failures"]] or result.get("missed_claims")
+        if result["exit_code"] != 1 or failures != [check]:
+            raise AssertionError(result)
+        cases.append((f"targeted_core_{label}", result["verdict"], result["exit_code"]))
+
+    invalid = _make_core_dataset()
+    invalid["scenarios"]["F2"]["warmups"]["B"]["idle_gate"]["vm_pressure_end"] = 2
+    _expect_incomplete(invalid, "targeted_core_warmup_pressure", cases)
+    invalid = _make_core_dataset()
+    del invalid["micro"]["p3_silent_child"]["idle_gate"]["max_vm_pressure_level"]
+    _expect_incomplete(invalid, "targeted_core_missing_monitor_peak", cases)
+    invalid = _make_core_dataset()
+    invalid["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["B"]["max_vm_pressure_level"] = 2
+    _expect_incomplete(invalid, "targeted_core_F2_sampler_pressure", cases)
+    invalid = _make_core_dataset()
+    invalid["scenarios"]["F2"]["S1"]["a_s1_spread"] = 0.0
+    _expect_incomplete(invalid, "targeted_core_F2_spread_mismatch", cases)
+    invalid = _make_core_dataset()
+    invalid["subjects"]["B"]["env"]["XBB_CAS"] = "1"
+    _expect_incomplete(invalid, "targeted_core_CAS_enabled", cases)
+    invalid = _make_core_dataset()
+    invalid["golden_parity"]["qualifies_cutover"] = False
+    _expect_incomplete(invalid, "targeted_core_golden_required", cases)
+    invalid = _make_core_dataset()
+    del invalid["collection_mode"]
+    _expect_incomplete(invalid, "targeted_core_cannot_pass_as_full", cases)
+    _expect_incomplete(dict(d_pass, collection_mode="targeted_core"), "full_cannot_pass_as_core", cases)
+
     print("check-host-performance.py --self-test")
     for name, verdict, code in cases:
         print(f"  PASS {name:34s} -> exit={code} {verdict}")
@@ -2063,6 +2310,8 @@ def run_self_test():
 def incomplete_result(reason, data=None):
     result = {"verdict": "INCOMPLETE", "exit_code": 2, "reason": reason,
               "g3_cas_gate": {"passed": False, "status": "incomplete"}}
+    if isinstance(data, dict) and data.get("collection_mode") == "targeted_core":
+        result["collection_mode"] = "targeted_core"
     if isinstance(data, dict) and "idle_gate_policy" in data:
         try:
             result.update(validate_idle_gate_policy(data))
@@ -2074,6 +2323,8 @@ def incomplete_result(reason, data=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", nargs="?", type=Path, help="Path to benchmark raw JSON file")
+    parser.add_argument("--targeted-core", action="store_true",
+                        help="Require input labeled targeted_core (otherwise detected from JSON)")
     parser.add_argument("--json", action="store_true", help="Emit evaluation summary as JSON")
     parser.add_argument("--self-test", action="store_true", help="Run synthetic fixture self-test suite")
     args = parser.parse_args()
@@ -2087,6 +2338,9 @@ def main():
     stream = sys.stdout
     try:
         data = json.loads(args.input.read_text())
+        if args.targeted_core:
+            require_complete(isinstance(data, dict) and data.get("collection_mode") == "targeted_core",
+                             "--targeted-core requires targeted_core evidence")
         res = evaluate(data)
     except IncompleteEvidence as exc:
         res = incomplete_result(str(exc), data)

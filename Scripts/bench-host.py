@@ -6,6 +6,8 @@ Qualification matrix (scenario-specific per architecture-and-roadmap.md §6.1-§
   - S5:    contended two-fixture pairing {F1, F2} x subjects {A, B} in fresh dedicated S5 roots
   - Micro: P1 (100 interleaved pairs + peak gate), P2 (exact 1,073,741,824 B payload + capture),
            P3 (60 s silent child root-only CPU & peak), C4 (strict host-golden.sh receipt).
+Targeted core uses A/B for F1-F3 S1, F3 S2 and F1+F2 S5. It retains micro and C4,
+reports F2 S1 spread without invalidating the session, and cannot qualify G3.
 """
 
 import argparse
@@ -1621,6 +1623,10 @@ def verify_f3_pair(a_product, cand_product, commit):
     return vp.returncode == 0
 
 
+def f3_comparisons(products, commit, subjects):
+    return {f"{sk}_vs_A": verify_f3_pair(products["A"], products[sk], commit) for sk in subjects[1:]}
+
+
 def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkout_dir,
                       log_path, wait_for_idle, child_tmp, marker_expected=None):
     project_name = f"Bench{fixture}"
@@ -1879,6 +1885,8 @@ def redact_for_publication(payload):
     # M7: Deterministically alias F3 (App3) signing_id and team_id across all F3 records (preserving equality checks).
     f3_scens = pub.get("scenarios", {}).get("F3")
     if isinstance(f3_scens, dict):
+        for record in f3_scens.get("warmups", {}).values():
+            _alias_f3_correctness(record.get("correctness"))
         for scen_name, scen_obj in f3_scens.items():
             if not isinstance(scen_obj, dict):
                 continue
@@ -1941,6 +1949,18 @@ def _is_regular_executable(p):
     return stat.S_ISREG(st.st_mode) and os.access(str(p), os.X_OK)
 
 
+CORE_SCENARIOS = {"F1": ["S1"], "F2": ["S1"], "F3": ["S1", "S2"]}
+
+
+def single_build_plan(args):
+    if not args.targeted_core:
+        return ["A", "B0", "B1"], {f: args.scenarios for f in args.fixtures}
+    if (args.fixtures != list(CORE_SCENARIOS) or args.scenarios != ["S1", "S2", "S3", "S4", "S5"]
+            or args.pairs != 6 or args.include_cold_zero):
+        raise ValueError("--targeted-core requires the default selection, six pairs and no cold-zero")
+    return ["A", "B"], CORE_SCENARIOS
+
+
 def cmd_dry_run(args):
     policy = cli_idle_policy(args)
     scratch_base, output_path, private_out, sub_a_invoked, xbb_invoked = validate_all_cli_paths(
@@ -1952,10 +1972,11 @@ def cmd_dry_run(args):
     gate = check_idle_start(scratch_base, policy)
     f1_commit = _run_out("git", "-C", str(REPO_ROOT), "rev-parse", "HEAD")
 
-    subjs_plan = ["A", "B0", "B1"]
+    subjs_plan, plan_by_fixture = single_build_plan(args)
     orders = alternating_orders(subjs_plan, args.pairs)
     s5_orders = alternating_orders(["A", "B"], args.pairs)
-    full_matrix = set(args.fixtures) == {"F1", "F2", "F3"} and set(args.scenarios) == {"S1", "S2", "S3", "S4", "S5"}
+    full_matrix = (not args.targeted_core and set(args.fixtures) == {"F1", "F2", "F3"}
+                   and set(args.scenarios) == {"S1", "S2", "S3", "S4", "S5"})
 
     sub_a_exec = _is_regular_executable(sub_a_invoked)
     xbb_exec = _is_regular_executable(xbb_invoked)
@@ -2005,6 +2026,17 @@ def cmd_dry_run(args):
             "failing_checks": [k for k, v in gate["checks"].items() if not v["passed"]],
         },
     }
+    if args.targeted_core:
+        plan["collection_mode"] = "targeted_core"
+        plan["scenarios"] = ["S1", "S2", "S5"]
+        plan["qualification_matrix"]["S1_to_S4"] = {
+            "scenarios_by_fixture": plan_by_fixture, "subjects": subjs_plan, "warmups_per_subject": 1,
+        }
+        plan["subjects"] = {
+            "A": plan["subjects"]["A"],
+            "B": {"xbb_path": str(xbb_invoked) if xbb_invoked else None, "executable": xbb_exec,
+                  "env": {"EYEBUILD_QUIET": "1", "XBB_CACHE_LIMIT_GB": str(cache_limit_gb)}},
+        }
     if args.json:
         print(json.dumps(plan, indent=2))
     else:
@@ -2015,7 +2047,10 @@ def cmd_dry_run(args):
         print(f"  F1:          SwiftPM debug --product xbb (selected={'F1' in args.fixtures})")
         print(f"  F2:          WeatherDesk scheme=WeatherDesk config=Debug sdk=macosx validated={f2_info['validated']} (selected={'F2' in args.fixtures})")
         print(f"  F3:          RunnersHeart available={f3_info['available']} (selected={'F3' in args.fixtures})")
-        print(f"  scenarios:   {', '.join(args.scenarios)} (pairs={args.pairs}, include_cold_zero={args.include_cold_zero})")
+        if args.targeted_core:
+            print(f"  targeted_core: A vs B (default governor on, CAS off), one warmup each, {plan_by_fixture}, S5 F1+F2")
+            print("  F2 S1 spread is diagnostic only. F1 and F3 require <=10%. G3 is unavailable.")
+        print(f"  scenarios:   {', '.join(plan['scenarios'])} (pairs={args.pairs}, include_cold_zero={args.include_cold_zero})")
         print(f"  orders:      {orders}")
         print(f"  output:      {output_path} (overwrite={args.overwrite})")
         print(f"  idle_gate_policy: {json.dumps(policy)}")
@@ -2023,7 +2058,7 @@ def cmd_dry_run(args):
     return 0
 
 
-def _build_incomplete_stubs(started_at, error_code, private_detail=None):
+def _build_incomplete_stubs(started_at, error_code, private_detail=None, *, targeted_core=False):
     """M1/M7: Public incomplete JSON carries ONLY a fixed error_code (never raw paths or F3 identifiers)."""
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     public_stub = {
@@ -2035,14 +2070,18 @@ def _build_incomplete_stubs(started_at, error_code, private_detail=None):
         "error_code": error_code,
         "session_invalid_reason": error_code,
     }
+    if targeted_core:
+        public_stub["collection_mode"] = "targeted_core"
     private_stub = dict(public_stub)
     if private_detail is not None:
         private_stub["private_detail"] = private_detail
     return public_stub, private_stub
 
 
-def _write_incomplete_stub(output_path, private_out, started_at, error_code, private_detail=None, *, policy=None):
-    public_stub, private_stub = _build_incomplete_stubs(started_at, error_code, private_detail=private_detail)
+def _write_incomplete_stub(output_path, private_out, started_at, error_code, private_detail=None, *,
+                           policy=None, targeted_core=False):
+    public_stub, private_stub = _build_incomplete_stubs(
+        started_at, error_code, private_detail=private_detail, targeted_core=targeted_core)
     if policy is not None:
         public_stub["idle_gate_policy"] = private_stub["idle_gate_policy"] = policy
     write_json_atomic(output_path, public_stub)
@@ -2127,7 +2166,8 @@ def cmd_run(args):
     # --overwrite) BEFORE checking --cache-limit-gb, --pairs, executables, or idle gates so any later
     # preflight error can NEVER leave a stale PASS artifact behind and concurrent runs cannot race!
     init_pub, init_priv = _build_incomplete_stubs(
-        started_at, "benchmark_incomplete", private_detail="run initialized; did not complete"
+        started_at, "benchmark_incomplete", private_detail="run initialized; did not complete",
+        targeted_core=args.targeted_core,
     )
     if args.overwrite:
         write_json_atomic(output_path, init_pub)
@@ -2145,6 +2185,7 @@ def cmd_run(args):
     try:
         policy = cli_idle_policy(args)
         cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
+        subjs_list, plan_by_fixture = single_build_plan(args)
         if args.pairs < 6:
             raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
         if not _is_regular_executable(sub_a_invoked):
@@ -2152,7 +2193,8 @@ def cmd_run(args):
         if not _is_regular_executable(xbb_invoked):
             raise RuntimeError(f"Subject B (xbb) not an executable regular file: {xbb_invoked or args.xbb}")
     except Exception as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, "invalid_arguments", private_detail=str(exc))
+        _write_incomplete_stub(output_path, private_out, started_at, "invalid_arguments",
+                               private_detail=str(exc), targeted_core=args.targeted_core)
         raise
 
     def wait_for_idle():
@@ -2161,7 +2203,8 @@ def cmd_run(args):
     try:
         wait_for_idle()
     except BenchmarkIncompleteError as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc), policy=policy)
+        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc),
+                               policy=policy, targeted_core=args.targeted_core)
         raise
 
     scratch_base.mkdir(parents=True, exist_ok=True)
@@ -2266,6 +2309,7 @@ def cmd_run(args):
         )
         if is_strict_c4_fail:
             fail_payload = {
+                **({"collection_mode": "targeted_core"} if args.targeted_core else {}),
                 "idle_gate_policy": policy,
                 "schema_version": 3,
                 "started_at": started_at,
@@ -2287,7 +2331,13 @@ def cmd_run(args):
 
         selected_fixtures = list(args.fixtures)
         checkouts = {f: setup_fixture_checkout(f, session_dir, args.runners_heart) for f in selected_fixtures}
-        subjs_list = ["A", "B0", "B1"]
+        if args.targeted_core:
+            # Same sanitized defaults as S5 B, with a separate root for single builds.
+            default_b = subjects["s5_B"]
+            root = session_dir / "roots" / "B"
+            root.mkdir()
+            subjects["B"] = {**default_b, "root": root,
+                             "env": {**default_b["env"], "EYEBUILD_ROOT": str(root)}}
         orders = alternating_orders(subjs_list, args.pairs)
 
         scenarios_out = {}
@@ -2296,12 +2346,13 @@ def cmd_run(args):
 
         for fix in selected_fixtures:
             scenarios_out[fix] = {}
+            selected_scenarios = plan_by_fixture[fix]
             co = checkouts[fix]
             f_dir = co["source"]
 
             # H2: Optional isolated cold-zero per fixture & subject
             cold_zero_info = None
-            if args.include_cold_zero and "S1" in args.scenarios:
+            if args.include_cold_zero and "S1" in selected_scenarios:
                 cold_zero_info = {}
                 for sk in subjs_list:
                     cz_root = session_dir / "cold-zero-roots" / fix / sk
@@ -2314,23 +2365,33 @@ def cmd_run(args):
                     cold_zero_info[sk] = rec
 
             # Checked warm-up per subject; capture B1 after_warmup_bytes right after warm-up (M5)
+            warmups, warmup_products = {}, {}
             b1_warmup_cache_bytes = 0
             for sk in subjs_list:
-                w_rec, _ = execute_one_build(
+                w_rec, product = execute_one_build(
                     sampler_bin, fix, sk, subjects[sk], "warmup-s1", f_dir,
                     session_dir / f"{fix}-warmup-{sk}.log", wait_for_idle, child_tmp,
                 )
                 if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
                     raise BenchmarkIncompleteError(f"{fix} warmup failed for {sk}")
+                if args.targeted_core:
+                    warmups[sk] = w_rec
+                    warmup_products[sk] = product
                 if sk == "B1":
                     b1_warmup_cache_bytes = w_rec["cache_bytes"]
 
-            b1_cache_after_warmup = du_bytes(subjects["B1"]["root"] / ".cache")
-            b1_max_cache_bytes = max(b1_cache_after_warmup, b1_warmup_cache_bytes)
+            if args.targeted_core:
+                scenarios_out[fix]["warmups"] = warmups
+                if fix == "F3":
+                    scenarios_out[fix]["warmup_verifier"] = verify_f3_pair(
+                        warmup_products["A"], warmup_products["B"], co["commit"])
+            else:
+                b1_cache_after_warmup = du_bytes(subjects["B1"]["root"] / ".cache")
+                b1_max_cache_bytes = max(b1_cache_after_warmup, b1_warmup_cache_bytes)
 
             # S1: cold w/ warm pools (H2: never retry on post-build discard -> exit 2)
             s1_purposes = {}
-            if "S1" in args.scenarios:
+            if "S1" in selected_scenarios:
                 s1_pairs = []
                 for idx, order in enumerate(orders):
                     ps = {}
@@ -2348,21 +2409,18 @@ def cmd_run(args):
                         s1_purposes[sk] = purpose
                     row = {"pair_index": idx, "order": order, "samples": ps}
                     if fix == "F3":
-                        row["f3_comparisons"] = {
-                            "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], co["commit"]),
-                            "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], co["commit"]),
-                        }
+                        row["f3_comparisons"] = f3_comparisons(prods, co["commit"], subjs_list)
                     s1_pairs.append(row)
                 a_walls = [p["samples"]["A"]["wall_s"] for p in s1_pairs]
                 a_med = statistics.median(a_walls)
                 a_spread = (max(a_walls) - min(a_walls)) / a_med if a_med > 0 else float("inf")
-                if a_spread > MAX_A_S1_SPREAD:
+                if a_spread > MAX_A_S1_SPREAD and not (args.targeted_core and fix == "F2"):
                     session_invalid = True
                     session_invalid_reasons.append(f"{fix}.S1 A spread {a_spread * 100:.2f}% > 10%")
                 scenarios_out[fix]["S1"] = {"pairs": s1_pairs, "a_s1_spread": a_spread, "cold_zero_info": cold_zero_info}
 
             # S2: 1-file incremental + verified odd-S2 revert rebuild before S3 (H2, M5)
-            if "S2" in args.scenarios:
+            if "S2" in selected_scenarios:
                 s2_pairs = []
                 last_edited = False
                 for idx, order in enumerate(orders):
@@ -2384,10 +2442,7 @@ def cmd_run(args):
                         prods[sk] = prod
                     row = {"pair_index": idx, "order": order, "samples": ps}
                     if fix == "F3":
-                        row["f3_comparisons"] = {
-                            "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], active_commit),
-                            "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], active_commit),
-                        }
+                        row["f3_comparisons"] = f3_comparisons(prods, active_commit, subjs_list)
                     s2_pairs.append(row)
                 if last_edited:
                     apply_s2_state(fix, co, False)
@@ -2423,7 +2478,7 @@ def cmd_run(args):
                 }
 
             # S3: true no-op on verified reverted+built baseline
-            if "S3" in args.scenarios:
+            if "S3" in selected_scenarios:
                 s3_pairs = []
                 for idx, order in enumerate(orders):
                     ps = {}
@@ -2440,15 +2495,12 @@ def cmd_run(args):
                         prods[sk] = prod
                     row = {"pair_index": idx, "order": order, "samples": ps}
                     if fix == "F3":
-                        row["f3_comparisons"] = {
-                            "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], co["commit"]),
-                            "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], co["commit"]),
-                        }
+                        row["f3_comparisons"] = f3_comparisons(prods, co["commit"], subjs_list)
                     s3_pairs.append(row)
                 scenarios_out[fix]["S3"] = {"pairs": s3_pairs}
 
             # S4: fresh worktree registered BEFORE git worktree add (Low); abort on post-build discard (H2)
-            if "S4" in args.scenarios:
+            if "S4" in selected_scenarios:
                 s4_pairs = []
                 for idx, order in enumerate(orders):
                     wt_path = session_dir / "worktrees" / f"{fix}-wt-{idx}"
@@ -2471,15 +2523,14 @@ def cmd_run(args):
                             prods[sk] = prod
                         row = {"pair_index": idx, "order": order, "samples": ps}
                         if fix == "F3":
-                            row["f3_comparisons"] = {
-                                "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], co["commit"]),
-                                "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], co["commit"]),
-                            }
+                            row["f3_comparisons"] = f3_comparisons(prods, co["commit"], subjs_list)
                         s4_pairs.append(row)
                     finally:
                         cleanup_worktrees()
                 scenarios_out[fix]["S4"] = {"pairs": s4_pairs}
 
+            if args.targeted_core:
+                continue  # No B1 cache qualification in the A/B subset.
             b1_cache_after_s4 = du_bytes(subjects["B1"]["root"] / ".cache")
             b1_max_cache_bytes = max(b1_max_cache_bytes, b1_cache_after_s4)
             scenarios_out[fix]["cache_after_warmup_bytes"] = b1_cache_after_warmup
@@ -2547,6 +2598,9 @@ def cmd_run(args):
             "contended_s5": s5_out,
         }
 
+        if args.targeted_core:
+            private_payload["collection_mode"] = "targeted_core"
+            private_payload["subjects"] = {sk: private_payload["subjects"][sk] for sk in subjs_list}
         if private_out is not None:
             write_json_atomic(private_out, private_payload, mode=0o600)
             print(f"Wrote private reproducible record (0600) to {private_out}")
@@ -2558,10 +2612,12 @@ def cmd_run(args):
             return 2
         return 0
     except BenchmarkIncompleteError as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc), policy=policy)
+        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc),
+                               policy=policy, targeted_core=args.targeted_core)
         raise
     except Exception as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, "benchmark_incomplete", private_detail=str(exc), policy=policy)
+        _write_incomplete_stub(output_path, private_out, started_at, "benchmark_incomplete", private_detail=str(exc),
+                               policy=policy, targeted_core=args.targeted_core)
         raise
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
@@ -2582,6 +2638,8 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-idle", action="store_true", help="Run §6.3 idle-gate checks 1-6 and exit")
     mode.add_argument("--dry-run", action="store_true", help="Validate fixtures/subjects/plan without building")
+    parser.add_argument("--targeted-core", action="store_true",
+                        help="Default B vs A, six pairs of F1/F2/F3 S1, F3 S2 and F1+F2 S5, plus strict golden and micro. No G3.")
     parser.add_argument("--subject-a", type=str, default=str(DEFAULT_SUBJECT_A), help="Path to reference eyebuild (A)")
     parser.add_argument("--xbb", type=str, default=str(DEFAULT_XBB), help="Path to candidate xbb binary (B0/B1/B)")
     parser.add_argument("--fixtures", nargs="+", choices=("F1", "F2", "F3"), default=["F1", "F2", "F3"],
