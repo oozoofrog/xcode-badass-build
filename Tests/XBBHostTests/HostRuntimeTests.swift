@@ -1,0 +1,479 @@
+import Darwin
+import Foundation
+import SQLite3
+import XCTest
+@testable import XBBHost
+
+final class HostRuntimeTests: RuntimeTestCase {
+    private var installed: String { NSHomeDirectory() + "/.local/bin/eyebuild" }
+    private var xbb: String { Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("xbb").path }
+    private var shim: String { path("eyebuild") }
+    private var root: String { path("root") }
+    private var config: EyebuildConfig { makeConfig() }
+
+    override func setUp() {
+        super.setUp()
+        XCTAssertEqual(symlink(xbb, shim), 0)
+        // Keep background cleaning out of output and timestamp comparisons.
+        Ledger.openBestEffort(config: config)?.setMeta("last_clean_at", value: String(Date().timeIntervalSince1970))
+    }
+
+    private struct Child {
+        let process: Process
+        let out: String
+        let err: String
+        var stdout: Data { FileManager.default.contents(atPath: out) ?? Data() }
+        var stderr: String { String(decoding: FileManager.default.contents(atPath: err) ?? Data(), as: UTF8.self) }
+        func stop() {
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
+        }
+        @discardableResult func finish(_ timeout: Double = 6) -> Int32 {
+            let deadline = Date().addingTimeInterval(timeout)
+            while process.isRunning && Date() < deadline { usleep(2_000) }
+            if process.isRunning {
+                XCTFail("timeout \(process.arguments ?? []) \(stderr)")
+                stop()
+            }
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+    }
+
+    private func start(_ args: [String], tool: String? = nil, env: [String: String] = [:], cwd: String? = nil) throws -> Child {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool ?? shim)
+        p.currentDirectoryURL = URL(fileURLWithPath: cwd ?? tmp)
+        p.arguments = args
+        p.environment = [
+            "EYEBUILD_ROOT": root, "PATH": tmp + ":/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(),
+            "XBB_GOVERNOR": "0", "XBB_CAS": "0", "EYEBUILD_DOCTOR_SKIP_LAUNCHCTL": "1"
+        ].merging(env) { _, new in new }
+        let base = path(UUID().uuidString)
+        let child = Child(process: p, out: base + ".out", err: base + ".err")
+        for file in [child.out, child.err] { FileManager.default.createFile(atPath: file, contents: nil) }
+        p.standardOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: child.out))
+        p.standardError = try FileHandle(forWritingTo: URL(fileURLWithPath: child.err))
+        try p.run()
+        return child
+    }
+
+    private func script(_ name: String, _ body: String) throws {
+        try ("#!/bin/sh\n" + body + "\n").write(toFile: path(name), atomically: true, encoding: .utf8)
+        XCTAssertEqual(chmod(path(name), 0o755), 0)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) throws {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition() {
+            if Date() > deadline { throw EyebuildError.message("condition timed out") }
+            usleep(5_000)
+        }
+    }
+
+    /// The old binary waits forever even for an unrelated device session. Represent builds
+    /// already on this Mac as separately seated in this test root only, before starting fixtures.
+    private func isolateExistingBuilds() throws -> () -> Void {
+        var held: [(Int32, String)] = []
+        try FileManager.default.createDirectory(atPath: config.locksDir, withIntermediateDirectories: true)
+        for process in ProcessInspect.runningExternalBuildProcesses() {
+            let path = config.seatLockPath(seat: "fixture-\(process.pid)")
+            let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+            try Paths.atomicWrite("\(process.pid)\nunrelated\nfixture\n", to: path + ".owner")
+            held.append((fd, path))
+        }
+        return {
+            for (fd, path) in held {
+                unlink(path + ".owner")
+                close(fd)
+                unlink(path)
+            }
+        }
+    }
+
+    private func parity(_ args: [String], code: Int32 = 0, env: [String: String] = [:], cwd: String? = nil) throws {
+        guard FileManager.default.isExecutableFile(atPath: installed) else { throw XCTSkip("installed eyebuild required") }
+        let release: () -> Void = args.prefix(2) == ["lock", "one"] ? try isolateExistingBuilds() : {}
+        defer { release() }
+        let old = try start(args, tool: installed, env: env, cwd: cwd)
+        XCTAssertEqual(old.finish(), code, old.stderr)
+        let new = try start(args, env: env, cwd: cwd)
+        XCTAssertEqual(new.finish(), code, new.stderr)
+        XCTAssertEqual(new.stderr, old.stderr, args.description)
+        if args.contains("--json"), var json = try JSONSerialization.jsonObject(with: new.stdout) as? [String: Any] {
+            json.removeValue(forKey: "sessions")
+            for key in ["processes", "externalBuilds"] {
+                if let processes = json[key] as? [[String: Any]] {
+                    json[key] = processes.map { $0.filter { $0.key != "phase" } }
+                }
+            }
+            XCTAssertEqual(json as NSDictionary, try JSONSerialization.jsonObject(with: old.stdout) as? NSDictionary, args.description)
+        } else {
+            XCTAssertEqual(new.stdout, old.stdout, args.description)
+        }
+    }
+
+    func testInstalledParityAndReadOnlyPersonality() throws {
+        try script("xcodebuild", #"printf '%s\0' "$@""#)
+        try parity(["swift", "p", "--", "--version"])
+        try script("swift", #"printf '%s\0' "$@""#)
+        for args in [
+            ["help"], ["dir", "p"], ["xcodebuild", "p", "--", "-scheme", "Two Words", "build", "OBJROOT=custom"],
+            ["swift", "p", "--", "--version"], ["run", "p", "--", "/bin/echo", "abc"],
+            ["lock", "one", "--", "/usr/bin/true"], ["lock", "status"], ["lock", "status", "--json"],
+            ["seat", "add", "lane", "project"], ["seat", "list"], ["seat", "list", "--json"],
+            ["seat", "rm", "project"], ["status"], ["status", "--json"]
+        ] { try parity(args) }
+        try parity(["status", "--json"], env: ["EYEBUILD_DOCTOR_SKIP_LAUNCHCTL": "0"])
+        try parity(["unknown"], code: 2)
+        for args in [["swift", "p", "--", "test"], ["xcodebuild", "p", "--", "build"],
+                     ["run", "p", "--", "/usr/bin/true"], ["lock", "l", "--", "/usr/bin/true"],
+                     ["doctor", "--fix"], ["seat", "add", "lane"], ["dir", "p"]] {
+            let child = try start(["host", "--project", "p"] + args, tool: xbb)
+            XCTAssertEqual(child.finish(), 1, args.description)
+            XCTAssertTrue(child.stderr.contains("read-only"))
+        }
+        for args in [["status"], ["seat", "list"], ["lock", "status"]] {
+            XCTAssertEqual(try start(["host"] + args, tool: xbb).finish(), 0)
+        }
+    }
+
+    func testOldNewExclusionAndNestedReuseBothDirections() throws {
+        guard FileManager.default.isExecutableFile(atPath: installed) else { throw XCTSkip("installed eyebuild required") }
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        for seat in ["global", "lane"] {
+            let prefix = ["--seat", seat]
+            for (parent, child) in [(installed, shim), (shim, installed)] {
+                let marker = path(UUID().uuidString)
+                let holder = try start(prefix + ["run", "holder", "--", "/bin/sh", "-c",
+                    "touch '\(marker)'; while [ ! -e '\(marker).go' ]; do sleep 0.02; done"], tool: parent)
+                defer { holder.stop() }
+                try waitUntil { access(marker, F_OK) == 0 }
+                let contender = try start(prefix + ["run", "other", "--", "/usr/bin/true"], tool: child)
+                defer { contender.stop() }
+                try waitUntil { contender.stderr.contains("waiting for lock " + self.config.seatLockPath(seat: seat)) }
+                XCTAssertTrue(contender.process.isRunning)
+                try Data().write(to: URL(fileURLWithPath: marker + ".go"))
+                XCTAssertEqual(holder.finish(), 0)
+                XCTAssertEqual(contender.finish(), 0)
+
+                let nested = try start(prefix + ["lock", "outer", "--", child] + prefix +
+                    ["run", "inner", "--", "/bin/sh", "-c", #"test "$EYEBUILD_GLOBAL_LOCK_HELD" = 1 && test -n "$EYEBUILD_GLOBAL_LOCK_TOKEN""#], tool: parent)
+                XCTAssertEqual(nested.finish(), 0, nested.stderr)
+                XCTAssertFalse(nested.stderr.contains("waiting for lock"))
+            }
+        }
+    }
+
+    /// A real Mach-O name is required for p_comm. A script appears as its interpreter.
+    private func external(compile: Bool) throws -> Child {
+        let source = path("fixture.c")
+        try """
+        #include <unistd.h>
+        #include <string.h>
+        #include <sys/wait.h>
+        int main(int argc, char **argv) {
+            if (argc > 1 && !strcmp(argv[1], "build")) {
+                if (!fork()) { execl("./swift-frontend", "swift-frontend", NULL); _exit(1); }
+                wait(NULL);
+            } else sleep(15);
+            return 0;
+        }
+        """.write(toFile: source, atomically: true, encoding: .utf8)
+        let compiler = try start([source, "-o", path("xcodebuild")], tool: "/usr/bin/clang")
+        XCTAssertEqual(compiler.finish(), 0, compiler.stderr)
+        try FileManager.default.copyItem(atPath: path("xcodebuild"), toPath: path("swift-frontend"))
+        let build = try start(compile ? ["build"] : ["test-without-building", "-xctestrun", "X", "-destination", "id=Y"],
+                              tool: path("xcodebuild"))
+        try waitUntil {
+            ExternalBuilds.snapshot(root: -1).processes.contains {
+                $0.pid == build.process.processIdentifier && $0.phase == (compile ? .compiling : .session)
+            }
+        }
+        return build
+    }
+
+    private func stopExternal(_ build: Child) {
+        let pid = build.process.processIdentifier
+        for child in ProcessInspect.allPIDs() where ProcessInspect.parentPID(of: child) == pid {
+            kill(child, SIGKILL)
+        }
+        if build.process.isRunning { build.stop() }
+    }
+
+    func testIdleAndCPUGrowthClassification() throws {
+        let fixture = try external(compile: false)
+        stopExternal(fixture)
+        let idle = try start(["-scheme", "test-without-building", "test"], tool: path("xcodebuild"))
+        defer { idle.stop() }
+        let pid = idle.process.processIdentifier
+        var previous = ExternalBuilds.snapshot(root: -1)
+        XCTAssertEqual(previous.processes.first { $0.pid == pid }?.phase, .testing)
+        // Simulate an earlier reading more than 0.5 CPU-s below the current one.
+        previous.cpu[pid] = (previous.cpu[pid] ?? 0) - 0.6
+        let next = ExternalBuilds.snapshot(root: -1, previous: previous)
+        XCTAssertEqual(next.processes.first { $0.pid == pid }?.phase, .compiling)
+        XCTAssertFalse(ExternalBuilds.snapshot(root: -1, excluding: [pid]).processes.contains { $0.pid == pid })
+        XCTAssertEqual(LockManager.actions(in: ["-scheme", "build", "test-without-building", "archive"]),
+                       ["test-without-building", "archive"])
+    }
+
+    func testResourceLockSymlinkIsRefused() throws {
+        let target = path("target")
+        try Data().write(to: URL(fileURLWithPath: target))
+        XCTAssertEqual(symlink(target, path("link")), 0)
+        XCTAssertThrowsError(try LockManager.acquire(config: config, takeGlobal: false, label: "test",
+                                                     purposeContext: nil, extraLockPaths: [path("link")]))
+    }
+
+    func testStall1ExternalSessionDoesNotBlock() throws {
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let build = try external(compile: false)
+        defer { stopExternal(build) }
+        let startTime = ContinuousClock.now
+        let command = try start(["lock", "l", "--", "/usr/bin/true"])
+        XCTAssertEqual(command.finish(), 0, command.stderr)
+        XCTAssertLessThan(startTime.duration(to: .now), .seconds(1))
+    }
+
+    func testStall2CompileWaitEndsOnExit() throws {
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let build = try external(compile: true)
+        defer { stopExternal(build) }
+        let command = try start(["lock", "l", "--", "/usr/bin/true"])
+        try waitUntil { command.stderr.contains("waiting for a build") }
+        XCTAssertTrue(command.process.isRunning)
+        stopExternal(build)
+        let exit = ContinuousClock.now
+        XCTAssertEqual(command.finish(), 0, command.stderr)
+        XCTAssertLessThan(exit.duration(to: .now), .milliseconds(200))
+    }
+
+    func testStall3CompilerTimeoutPreservesExit() throws {
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let build = try external(compile: true)
+        defer { stopExternal(build) }
+        let startTime = ContinuousClock.now
+        let command = try start(["lock", "l", "--", "/bin/sh", "-c", "exit 17"], env: ["XBB_EXTERNAL_WAIT_MAX": "2"])
+        XCTAssertEqual(command.finish(), 17, command.stderr)
+        XCTAssertTrue((Duration.seconds(2)...Duration.seconds(3)).contains(startTime.duration(to: .now)))
+        XCTAssertTrue(command.stderr.contains("proceeding; external build \(build.process.processIdentifier) still compiling after 2s"))
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        XCTAssertTrue(ledger.recentRuns(project: nil, purpose: nil, limit: 1).first?.argvSummary.contains("external_wait_timeout") == true)
+    }
+
+    private func session(_ purpose: String, env: [String: String] = [:]) throws -> Child {
+        try start(["--seat", "lane", "xcodebuild", purpose, "--", "-scheme", "build",
+                   "test-without-building", "-destination", "platform=iOS,id=Y"], env: env)
+    }
+
+    func testStall4SessionAllowsSameSeatSwiftBuildAndReportsStatus() throws {
+        try script("xcodebuild", "echo ready; exec /bin/sleep 1.5")
+        try script("swift", "echo swift")
+        let first = try session("p")
+        defer { first.stop() }
+        try waitUntil { !first.stdout.isEmpty }
+        XCTAssertFalse(LockManager.isSeatLockHeld(config: config, seat: "lane").held)
+        let status = try start(["status", "--json"])
+        XCTAssertEqual(status.finish(), 0)
+        let decoded = try JSONDecoder().decode(BuildStatusReport.self, from: status.stdout)
+        XCTAssertEqual(decoded.sessions.count, 1)
+        XCTAssertEqual(decoded.sessions.first?.destination, "Y")
+        let swift = try start(["--seat", "lane", "swift", "s", "--", "build"])
+        XCTAssertEqual(swift.finish(), 0, swift.stderr)
+        XCTAssertTrue(first.process.isRunning)
+        XCTAssertEqual(first.finish(), 0)
+        let optOut = try session("p", env: ["XBB_SESSION_LOCK": "seat"])
+        defer { optOut.stop() }
+        try waitUntil { !optOut.stdout.isEmpty }
+        XCTAssertTrue(LockManager.isSeatLockHeld(config: config, seat: "lane").held)
+        XCTAssertEqual(optOut.finish(), 0)
+    }
+
+    func testStall5SameDestinationSerializesAcrossPurposes() throws {
+        try script("xcodebuild", "echo ready; exec sleep 0.5")
+        let first = try session("first")
+        defer { first.stop() }
+        try waitUntil { !first.stdout.isEmpty }
+        let second = try session("second")
+        defer { second.stop() }
+        try waitUntil { second.stderr.contains("device-\(Paths.sha256Hex("Y")).lock") }
+        XCTAssertTrue(second.stdout.isEmpty)
+        XCTAssertEqual(first.finish(), 0)
+        XCTAssertEqual(second.finish(), 0)
+        XCTAssertFalse(second.stdout.isEmpty)
+    }
+
+    func testInterruptedLockWaitRemovesLedgerEvent() throws {
+        let held = try LockManager.acquire(config: config, takeGlobal: true, label: "holder", purposeContext: nil)
+        defer { held.release() }
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        let waiter = try start(["run", "waiter", "--", "/usr/bin/true"])
+        defer { waiter.stop() }
+        func waiting() -> Bool {
+            ledger.activeLockEvents(lockName: "global-build.lock") { _, _ in true }
+                .contains { $0.pid == waiter.process.processIdentifier && $0.state == "waiting" }
+        }
+        try waitUntil { waiting() }
+        waiter.process.terminate()
+        XCTAssertEqual(waiter.finish(2), 143)
+        XCTAssertFalse(waiting())
+        XCTAssertTrue(LockManager.isGlobalLockHeld(config: config).held)
+    }
+
+    func testNoGlobalLeaseExcludesCompilerDescendantsAndPrunesStaleStarts() throws {
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        ledger.register(.init(pid: getpid(), pidStart: 1, seat: "global", kind: .session, jobs: 0, destination: "Y"))
+        XCTAssertTrue(ledger.liveLeases().isEmpty)
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let fixture = try external(compile: false)
+        stopExternal(fixture)
+        let build = try start(["run", "tool", "--", path("xcodebuild"), "build"], env: ["EYEBUILD_NO_GLOBAL_LOCK": "1"])
+        defer { build.stop() }
+        let parent = build.process.processIdentifier
+        try waitUntil {
+            ExternalBuilds.snapshot(root: -1).processes.contains {
+                ProcessInspect.parentPID(of: $0.pid) == parent && $0.phase == .compiling
+            }
+        }
+        let children = ProcessInspect.allPIDs().filter { ProcessInspect.isAncestor(pid: parent, of: $0) }
+        defer {
+            for pid in children where ProcessInspect.isAncestor(pid: parent, of: pid) { kill(pid, SIGKILL) }
+        }
+        XCTAssertTrue(ledger.liveLeases().contains { $0.pid == parent && $0.kind == .run })
+        XCTAssertFalse(LockManager.isGlobalLockHeld(config: config).held)
+        let command = try start(["lock", "l", "--", "/usr/bin/true"])
+        XCTAssertEqual(command.finish(2), 0, command.stderr)
+        XCTAssertFalse(command.stderr.contains("waiting"))
+        for pid in children where ProcessInspect.processName(pid: pid) == "swift-frontend" { kill(pid, SIGTERM) }
+        XCTAssertEqual(build.finish(2), 0)
+        XCTAssertTrue(ledger.liveLeases().isEmpty)
+    }
+
+    func testV1SchemaAndLegacyWriterSurviveHostMigration() throws {
+        guard FileManager.default.isExecutableFile(atPath: installed) else { throw XCTSkip("installed eyebuild required") }
+        let oldRoot = path("v1")
+        let env = ["EYEBUILD_ROOT": oldRoot]
+        let cfg = EyebuildConfig(environment: env)
+        func schema() throws -> [String: String] {
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(cfg.sqlitePath, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            defer { sqlite3_close(handle) }
+            var statement: OpaquePointer?
+            let sql = "SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &statement, nil), SQLITE_OK)
+            defer { sqlite3_finalize(statement) }
+            var tables: [String: String] = [:]
+            while sqlite3_step(statement) == SQLITE_ROW {
+                tables[String(cString: sqlite3_column_text(statement, 0))] = String(cString: sqlite3_column_text(statement, 1))
+            }
+            var version: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(handle, "PRAGMA user_version", -1, &version, nil), SQLITE_OK)
+            defer { sqlite3_finalize(version) }
+            XCTAssertEqual(sqlite3_step(version), SQLITE_ROW)
+            XCTAssertEqual(sqlite3_column_int(version, 0), 1)
+            return tables
+        }
+        let args = ["run", "old", "--", "/usr/bin/true"]
+        XCTAssertEqual(try start(args, tool: installed, env: env).finish(), 0)
+        let before = try schema()
+        XCTAssertEqual(Set(before.keys), ["meta", "runs", "purposes", "failures", "lock_events"])
+        XCTAssertEqual(try start(args, env: env).finish(), 0)
+        let after = try schema()
+        XCTAssertEqual(Set(after.keys).subtracting(before.keys), ["xbb_leases", "xbb_sessions"])
+        for (name, ddl) in before { XCTAssertEqual(ddl, after[name]) }
+        XCTAssertEqual(try start(args, tool: installed, env: env).finish(), 0)
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: cfg))
+        XCTAssertEqual(ledger.recentRuns(project: nil, purpose: "old", limit: 10).count, 3)
+    }
+
+    func testEnvironmentExportsAndQueryBypass() throws {
+        try script("swift", #"printf '%s\n' "$@""#)
+        let held = try LockManager.acquire(config: config, takeGlobal: true, label: "test", purposeContext: nil)
+        let query = try start(["swift", "query", "--", "--version"])
+        XCTAssertEqual(query.finish(2), 0)
+        XCTAssertEqual(query.stdout, Data("--version\n".utf8))
+        held.release()
+        let child = try start(["run", "exports", "--", "/bin/sh", "-c",
+                               #"echo "$SWIFTPM_SCRATCH_PATH $XBB_GOVERNOR $XBB_CAS $XBB_JOBS $CARGO_BUILD_JOBS""#],
+                              env: ["CARGO_BUILD_JOBS": "3"])
+        XCTAssertEqual(child.finish(), 0)
+        let project = (tmp as NSString).lastPathComponent
+        XCTAssertEqual(child.stdout, Data("\(config.rootPath)/\(project)/exports/swiftpm 0 0 \(ProcessInfo.processInfo.activeProcessorCount) 3\n".utf8))
+    }
+
+    func testGitFastPathForNormalAndLinkedCheckouts() throws {
+        let normal = path("project"), linked = path("linked")
+        for args in [["init", "-b", "main", normal],
+                     ["-C", normal, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "init"],
+                     ["-C", normal, "worktree", "add", "-b", "feature", linked]] {
+            let git = try start(args, tool: "/usr/bin/git")
+            XCTAssertEqual(git.finish(), 0, git.stderr)
+        }
+        try script("git", "echo \"$@\" >> '\(path("git.log"))'; exit 1")
+        for (checkout, branch) in [(normal, "main"), (linked, "feature")] {
+            try parity(["dir", "git"], cwd: checkout)
+            XCTAssertTrue(readFile(path("git.log")).isEmpty)
+            let run = try start(["run", "git", "--", "/usr/bin/true"], cwd: checkout)
+            XCTAssertEqual(run.finish(), 0, run.stderr)
+            let calls = String(decoding: readFile(path("git.log")), as: UTF8.self)
+            XCTAssertEqual(calls, "-C \(checkout) status --porcelain --untracked-files=no\n")
+            try FileManager.default.removeItem(atPath: path("git.log"))
+            let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+            let record = try XCTUnwrap(ledger.recentRuns(project: "project", purpose: "git", limit: 1).first)
+            XCTAssertEqual(record.gitBranch, branch)
+            XCTAssertEqual(record.gitHead?.count, 10)
+        }
+    }
+
+    func testSilentChildHasNoTimerWakeupsAndGrandchildDrainIsBounded() throws {
+        let silent = try Supervisor.run(executable: "/bin/sleep", arguments: ["2"], environment: [:],
+                                        captureOutput: true, logDirectory: nil, runId: nil)
+        XCTAssertEqual(silent.exitCode, 0)
+        XCTAssertEqual(silent.timerWakeups, 0)
+        XCTAssertGreaterThanOrEqual(silent.durationMs, 1900)
+        let lingering = try Supervisor.run(executable: "/bin/sh", arguments: ["-c", "/bin/sleep 1 & exit 0"],
+                                           environment: [:], captureOutput: true, logDirectory: nil, runId: nil)
+        XCTAssertEqual(lingering.timerWakeups, 1)
+        XCTAssertLessThan(lingering.durationMs, 900)
+    }
+
+    func test64MiBRingFootprintAndDiskBounds() throws {
+        func peak() throws -> UInt64 {
+            var usage = rusage_info_v4()
+            let status = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+                }
+            }
+            XCTAssertEqual(status, 0)
+            return usage.ri_lifetime_max_phys_footprint
+        }
+        let writer = try XCTUnwrap(RollingLogWriter(directory: path("logs"), runId: 1))
+        let data = Data(repeating: 0x78, count: 65536)
+        let before = try peak()
+        for _ in 0..<1024 { writer.write(data) }
+        writer.close()
+        let after = try peak()
+        XCTAssertGreaterThan(before, 0)
+        XCTAssertLessThan(after - before, 2 * 1024 * 1024)
+        var bytes = 0
+        for suffix in [".0", ".1", ""] {
+            var info = stat()
+            XCTAssertEqual(lstat(writer.path + suffix, &info), 0)
+            if suffix.isEmpty { XCTAssertEqual(info.st_mode & S_IFMT, S_IFLNK) }
+            else { XCTAssertEqual(info.st_size, 2 * 1024 * 1024) }
+            bytes += Int(info.st_size)
+        }
+        XCTAssertLessThanOrEqual(bytes, 4 * 1024 * 1024 + 200)
+    }
+}

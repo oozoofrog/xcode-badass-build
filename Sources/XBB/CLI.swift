@@ -1,4 +1,5 @@
 import Foundation
+import XBBHost
 
 struct BuildError: Error, CustomStringConvertible {
     let description: String
@@ -269,8 +270,16 @@ enum CLI {
         // buffer flushes. Keep short progress records intact in redirected logs.
         setlinebuf(stdout)
         let args = Array(CommandLine.arguments.dropFirst())
+        if (CommandLine.arguments[0] as NSString).lastPathComponent == "eyebuild" {
+            exit(CommandRunner.run(arguments: args))
+        }
+        if args.first == "host" {
+            exit(CommandRunner.run(arguments: Array(args.dropFirst()), readOnly: true))
+        }
         if args.contains("--help") || args.contains("-h") {
             print(Options.usage)
+            print("xbb host <status|list|usage|last|history|insights|doctor|lock status|seat list>")
+            print(XBBHost.CLI.usageText())
             return
         }
         do {

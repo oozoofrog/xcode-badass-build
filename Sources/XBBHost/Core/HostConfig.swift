@@ -55,7 +55,7 @@ public struct EyebuildConfig: Sendable, Equatable {
     public let passEnvNames: [String]
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        let rawRoot = environment["EYEBUILD_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawRoot = (environment["EYEBUILD_ROOT"] ?? environment["XBB_ROOT"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !rawRoot.isEmpty {
             self.rootPath = (rawRoot as NSString).standardizingPath
             self.explicitRoot = true
