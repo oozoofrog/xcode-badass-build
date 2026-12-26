@@ -8,7 +8,7 @@ This runbook covers the phased cutover of `~/.local/bin/eyebuild` to the unified
 
 The cutover benchmark qualification matrix is scenario-specific (matching `architecture-and-roadmap.md` §6.1–§6.5):
 - **S1–S4 (idle single-build):** fixtures `{F1, F2, F3}` × subjects `{A, B0, B1}` (`>= 6` alternating pairs each; `B0` has `XBB_GOVERNOR=0 XBB_CAS=0`; `B1` has `XBB_CAS=1` and verified `"xcode-cas"` pool activation on F2/F3).
-- **S5 (contended two-seat pair):** fixtures `{F1, F2}` × subjects `{A, B}` in fresh dedicated `s5_A`/`s5_B` roots (`>= 6` alternating pairs with verified concurrency overlap and start/end `vm_pressure_level == 1`).
+- **S5 (contended two-seat pair):** fixtures `{F1, F2}` × subjects `{A, B}` in fresh dedicated `s5_A`/`s5_B` roots (`>= 6` alternating pairs with verified concurrency overlap). Each pair requires `vm_pressure_level == 1` at start and end. Mid-run monitor and child readings must be integers in `{1, 2, 4}`. A level 4 peak for B misses P7 (`TARGET_NOT_MET`). S5 warmups require level 1 throughout.
 - **Micro & C4:** P1 (100 interleaved pairs + peak gate), P2 (exact `1,073,741,824` B payload + capture active), P3 (60 s silent child root-only CPU & peak), and strict `host-golden.sh` (`qualifies_cutover: true`, `candidate_sha256 == B_sha256`).
 
 ## Preconditions (Before Phase B)
@@ -27,16 +27,20 @@ The cutover benchmark qualification matrix is scenario-specific (matching `archi
           "$STAGE_QUAL/eyebuild" "$HOME/.local/bin/eyebuild"
    ```
    (Retain `$STAGE_QUAL/golden-receipt-${ATTEMPT_ID}.json` until Phase B completes so any failure preserves diagnostic evidence.)
-3. Starting swap defaults to 10% of physical RAM. With explicit owner authorization for dormant swap, pass the same `--max-start-swap-pct` value (10.0–75.0 inclusive) to `--check-idle`, `--dry-run` and collection. The evaluator reads the recorded policy. Every sample still requires normal VM pressure, swap growth of at most 256 MiB and all other idle checks.
+3. Starting swap defaults to 10% of physical RAM. With explicit owner authorization for dormant swap, pass the same `--max-start-swap-pct` value (10.0–75.0 inclusive) to `--check-idle`, `--dry-run` and collection. The evaluator reads the recorded policy. Every sample must satisfy the 256 MiB swap growth limit and all other idle checks.
+
+   P1–P3, S1–S4 (including S1 cold-zero and S2 rebalance) and S5 warmups require `vm_pressure_level == 1` at start, throughout the sample and at end. Only contended S5 pairs allow mid-run levels `{1, 2, 4}` between normal endpoints. P7 requires every B peak to stay below 4.
 
    Run idle-gated host benchmarks against the **exact same `$STAGE_QUAL/xbb` copy** using fresh timestamped output paths, chained with `&&` so an incomplete collection can never fall through to evaluate a stale file, and programmatically verify `$QUALIFIED_SHA` matches the evaluated attempt record (using explicit `if`/`sys.exit` checks rather than `assert`, so verification cannot be bypassed under `python3 -O`):
    ```bash
    BENCH_OUT="Benchmarks/Host/host-bench-${ATTEMPT_ID}.json"
    BENCH_PRIV="/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private-${ATTEMPT_ID}.json"
+   # Optional [--max-start-swap-pct <10..75>]. Change this value once for both --check-idle and collection.
+   SWAP_LIMIT=10.0
    mkdir -p Benchmarks/Host /Volumes/InternalFast/build/xbb-eyebuild \
      && test -n "${STAGE_QUAL:-}" && test -x "$STAGE_QUAL/xbb" && test -n "${QUALIFIED_SHA:-}" \
-     && python3 -B Scripts/bench-host.py --check-idle \
-     && python3 -B Scripts/bench-host.py \
+     && python3 -B Scripts/bench-host.py --check-idle --max-start-swap-pct "$SWAP_LIMIT" \
+     && python3 -B Scripts/bench-host.py --max-start-swap-pct "$SWAP_LIMIT" \
           --subject-a "$HOME/.local/bin/eyebuild" \
           --xbb "$STAGE_QUAL/xbb" \
           --fixtures F1 F2 F3 \

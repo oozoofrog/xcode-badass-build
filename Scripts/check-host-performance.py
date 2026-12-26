@@ -96,8 +96,18 @@ def validate_idle_gate_policy(data):
     return float(limit)
 
 
+def validate_pressure_peaks(record, context, *, require_normal_mid_run_pressure: bool = True):
+    allowed = (1,) if require_normal_mid_run_pressure else VALID_PRESSURE_LEVELS
+    for field in ("max_vm_pressure_level", "vm_pressure_max"):
+        if field in record:
+            level = record[field]
+            require_complete(is_exact_int(level) and level in allowed,
+                             f"{context}: invalid {field}={level!r}, expected {sorted(allowed)}")
+
+
 def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=None,
-                       *, policy_max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT):
+                       *, policy_max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT,
+                       require_normal_mid_run_pressure: bool = True):
     """Strict §6.3 idle-gate validation for ALL scenarios including S5 (no end-pressure waiver)."""
     require_complete(isinstance(gate, dict), f"{context}: missing idle_gate record")
     required_keys = (
@@ -126,9 +136,7 @@ def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=
                      f"{context}: vm_pressure_start={gate['vm_pressure_start']!r} != 1")
     require_complete(is_exact_int(gate["vm_pressure_end"]) and gate["vm_pressure_end"] == 1,
                      f"{context}: vm_pressure_end={gate['vm_pressure_end']!r} != 1")
-    for field in ("max_vm_pressure_level", "vm_pressure_max"):
-        if field in gate:
-            require_complete(is_exact_int(gate[field]) and gate[field] == 1, f"{context}: {field} must be 1")
+    validate_pressure_peaks(gate, context, require_normal_mid_run_pressure=require_normal_mid_run_pressure)
     require_complete(finite_num(gate["loadavg_1m"], allow_zero=True) and float(gate["loadavg_1m"]) < 2.0,
                      f"{context}: loadavg_1m={gate['loadavg_1m']} >= 2.0")
     require_complete(gate["thermal_state"] == "nominal",
@@ -422,6 +430,7 @@ def evaluate(data):
     )
     if is_strict_c4_fail:
         return {
+            "max_start_swap_pct": max_start_swap_pct,
             "verdict": "FAIL",
             "exit_code": 1,
             "correctness": {
@@ -499,6 +508,7 @@ def evaluate(data):
 
     if partial_reasons:
         return {
+            "max_start_swap_pct": max_start_swap_pct,
             "verdict": "INCOMPLETE",
             "exit_code": 2,
             "reason": "; ".join(partial_reasons),
@@ -622,6 +632,7 @@ def evaluate(data):
             if scen == "S1" and s_obj.get("cold_zero_info") is not None:
                 for subj, record in s_obj["cold_zero_info"].items():
                     check_gate(record.get("idle_gate"), f"{fixture}.S1.cold_zero_info.{subj}", duration_s=record["wall_s"])
+                    validate_pressure_peaks(record, f"{fixture}.S1.cold_zero_info.{subj}")
             pairs = s_obj["pairs"]
             validate_order(pairs, REQUIRED_SUBJECTS_S1_S4, f"{fixture}.{scen}")
             s2_seen_per_subj = {s: set() for s in REQUIRED_SUBJECTS_S1_S4}
@@ -648,9 +659,7 @@ def evaluate(data):
                         require_complete(finite_num(s.get(mfield)),
                                          f"{ctx}: missing/non-positive {mfield}")
                     check_gate(s.get("idle_gate"), ctx, duration_s=s["wall_s"])
-                    if "max_vm_pressure_level" in s:
-                        require_complete(is_exact_int(s["max_vm_pressure_level"]) and s["max_vm_pressure_level"] == 1,
-                                         f"{ctx}: max_vm_pressure_level must be 1")
+                    validate_pressure_peaks(s, ctx)
                     validate_sampler_flags(s, ctx, cpu_crosscheck_warnings)
                     validate_correctness_record(s.get("correctness"), ctx,
                                                 is_s2=(scen == "S2"), is_f3=(fixture == "F3"))
@@ -717,6 +726,7 @@ def evaluate(data):
                                          f"{rctx}: missing valid ledger_run_id")
                         require_complete(finite_num(rr.get("wall_s")), f"{rctx}: missing positive wall_s")
                         check_gate(rr.get("idle_gate"), rctx, duration_s=rr["wall_s"])
+                        validate_pressure_peaks(rr, rctx)
                         validate_correctness_record(rr.get("correctness"), rctx, is_s2=True, is_f3=(fixture == "F3"))
                         rcorr = rr["correctness"]
                         require_complete(
@@ -788,6 +798,7 @@ def evaluate(data):
             require_complete(is_exact_int(wr.get("exit_code")) and wr["exit_code"] == 0,
                              f"{wctx}: warmup exit_code != 0")
             check_gate(wr.get("idle_gate"), wctx, duration_s=wr["wall_s"])
+            validate_pressure_peaks(wr, wctx)
             validate_correctness_record(wr.get("correctness"), wctx, is_f3=(fname == "F3"))
             require_complete(wr["correctness"]["exit_code"] == 0
                              and wr["correctness"]["product_ok"] is True
@@ -806,7 +817,7 @@ def evaluate(data):
             require_complete(isinstance(s, dict), f"{ctx}: must be object")
             for mfield in ("pair_wall_s", "summed_tree_peak_mb", "wrapper_peak_mb", "overlap_s"):
                 require_complete(finite_num(s.get(mfield)), f"{ctx}: invalid/non-positive {mfield}")
-            check_gate(s.get("idle_gate"), ctx, duration_s=s["pair_wall_s"])
+            check_gate(s.get("idle_gate"), ctx, duration_s=s["pair_wall_s"], require_normal_mid_run_pressure=False)
             require_complete(
                 is_exact_int(s.get("monitor_vm_pressure_max")) and s["monitor_vm_pressure_max"] in VALID_PRESSURE_LEVELS,
                 f"{ctx}: invalid monitor_vm_pressure_max={s.get('monitor_vm_pressure_max')!r} (must be in {{1,2,4}})",
@@ -837,9 +848,8 @@ def evaluate(data):
                 c_press = fr.get("vm_pressure_max")
                 require_complete(is_exact_int(c_press) and c_press in VALID_PRESSURE_LEVELS,
                                  f"{fctx}: invalid vm_pressure_max={c_press!r} (must be in {{1,2,4}})")
-                if "max_vm_pressure_level" in fr:
-                    require_complete(is_exact_int(fr["max_vm_pressure_level"]) and fr["max_vm_pressure_level"] == c_press,
-                                     f"{fctx}: max_vm_pressure_level disagrees with vm_pressure_max")
+                require_complete(is_exact_int(fr.get("max_vm_pressure_level")) and fr["max_vm_pressure_level"] == c_press,
+                                 f"{fctx}: max_vm_pressure_level missing or disagrees with vm_pressure_max")
                 for ff in ("wall_s", "cpu_s", "wait4_cpu_s", "tree_peak_mb", "wrapper_peak_mb", "purpose_disk_gb"):
                     require_complete(finite_num(fr.get(ff)), f"{fctx}: invalid {ff}")
                 require_complete(
@@ -868,7 +878,9 @@ def evaluate(data):
                 s["max_vm_pressure_level"] == expected_max_press,
                 f"{ctx}: pair max_vm_pressure_level={s['max_vm_pressure_level']} != max(monitor={s['monitor_vm_pressure_max']}, children={child_pressures})={expected_max_press}",
             )
-            require_complete(expected_max_press == 1, f"{ctx}: peak VM pressure must be 1")
+            for field in ("max_vm_pressure_level", "vm_pressure_max"):
+                require_complete(s["idle_gate"].get(field, expected_max_press) == expected_max_press,
+                                 f"{ctx}: idle_gate.{field} disagrees with pair peak")
             recomp_overlap = (min(ends) - max(starts)) / 1e9
             recomp_wall = (max(ends) - min(starts)) / 1e9
             require_complete(recomp_overlap > 0.0,
@@ -1168,7 +1180,8 @@ def format_report(res):
     lines = [f"Verdict: {res['verdict']} (exit {res['exit_code']})"]
     if res.get("max_start_swap_pct", DEFAULT_MAX_START_SWAP_PCT) > DEFAULT_MAX_START_SWAP_PCT:
         lines.append(f"Dormant swap override max_start_swap_pct={res['max_start_swap_pct']}%. "
-                     "Confirmed vm_pressure == 1 and per-sample swap growth <= 256 MiB.")
+                     "Policy requires vm_pressure == 1 at both endpoints and per-sample swap growth <= 256 MiB. "
+                     "Only contended S5 permits mid-run levels 2 or 4. P7 rejects B at level 4.")
     if res["verdict"] == "INCOMPLETE":
         lines.append(f"Reason: {res.get('reason', 'incomplete evidence')}")
         if res.get("diagnostic_ratios"):
@@ -1917,11 +1930,85 @@ def run_self_test():
     gate.update(max_start_swap_pct=80.0, swap_used_pct_start=46.63)
     _expect_incomplete(dormant, "dormant_swap_override_above_75_cap_rejected", cases)
 
+    # Early results must disclose a validated override without certifying unmeasured gates.
+    policy = bh_mod.idle_gate_policy(60.0)
+    for early in (evaluate(dict(d_c4_strict, idle_gate_policy=policy)),
+                  evaluate(dict(d_no_f3, idle_gate_policy=policy)),
+                  incomplete_result("missing evidence", dict(d_c4_busy, idle_gate_policy=policy)),
+                  incomplete_result("malformed input", {"idle_gate_policy": policy})):
+        if early.get("max_start_swap_pct") != 60.0 or "max_start_swap_pct=60.0%" not in format_report(early):
+            raise AssertionError(early)
+    if "max_start_swap_pct" in incomplete_result("invalid policy", dormant):
+        raise AssertionError("disclosed an invalid override")
+
+    # Exercise the collector's real gate with synthetic host probes only.
+    from unittest.mock import patch
+    contended = copy.deepcopy(d_pass)
+    contended["idle_gate_policy"] = policy
+    samples = contended["contended_s5"]["pairs"][0]["samples"]
+    start = dict(_passing_gate(), idle_gate_policy=policy, swap_used_pct_start=46.63, swap_used_bytes_start=100)
+    monitor = dict(worst_activity="noMatch", clean_shutdown=True, max_pressure=2, max_swap_bytes=100,
+                   probe_count=25, elapsed_s=25.0, max_probe_gap_s=1.05)
+    with patch.object(bh_mod, "check_build_activity", return_value=("noMatch", [])), \
+            patch.object(bh_mod, "read_vm_pressure_level", return_value=1), \
+            patch.object(bh_mod, "read_swap_used_bytes", return_value=100):
+        if bh_mod.finalize_idle_gate(start, monitor)["passed"]:
+            raise AssertionError("strict collector accepted mid-run pressure 2")
+        for sample in samples.values():
+            sample["idle_gate"] = bh_mod.finalize_idle_gate(start, monitor, require_normal_mid_run_pressure=False)
+            sample.update(monitor_vm_pressure_max=2, max_vm_pressure_level=2)
+    samples["A"]["fixtures"]["F2"].update(vm_pressure_max=2, max_vm_pressure_level=2)
+    res = evaluate(contended)
+    p7 = res["claims"]["P7"]
+    if (res["exit_code"] != 0 or res["verdict"] != "PASS" or not p7["passed"]
+            or not p7["no_critical_pressure_level_4"] or p7["b_max_vm_pressure_level"] != 2):
+        raise AssertionError(res)
+    cases.append(("S5_mid_pressure_2_pass", res["verdict"], res["exit_code"]))
+
+    # The child can observe a critical peak between the monitor's 1 Hz probes.
+    b = samples["B"]
+    b["fixtures"]["F1"].update(vm_pressure_max=4, max_vm_pressure_level=4)
+    b["max_vm_pressure_level"] = b["idle_gate"]["max_vm_pressure_level"] = 4
+    res = evaluate(contended)
+    p7 = res["claims"]["P7"]
+    if (res["exit_code"] != 1 or res["verdict"] != "TARGET_NOT_MET" or res["missed_claims"] != ["P7"]
+            or p7["no_critical_pressure_level_4"] or p7["b_max_vm_pressure_level"] != 4):
+        raise AssertionError(res)
+    cases.append(("S5_B_child_pressure_4_misses_P7", res["verdict"], res["exit_code"]))
+
+    for level in (0, 3, True, 2.0, None):
+        if bh_mod.valid_mid_run_pressure(level, require_normal_mid_run_pressure=False):
+            raise AssertionError(f"S5 collector accepted pressure {level!r}")
+        b["idle_gate"]["max_vm_pressure_level"] = level
+        try:
+            evaluate(contended)
+        except IncompleteEvidence as exc:
+            if "invalid max_vm_pressure_level" not in str(exc):
+                raise
+        else:
+            raise AssertionError(f"S5 evaluator accepted pressure {level!r}")
+    strict = copy.deepcopy(d_pass)
+    strict["micro"]["p2_1gib_output"]["idle_gate"]["max_vm_pressure_level"] = 2
+    _expect_incomplete(strict, "P2_mid_pressure_2_rejected", cases)
+    if "invalid max_vm_pressure_level=2" not in cases[-1][1]:
+        raise AssertionError(cases[-1])
+
     print("check-host-performance.py --self-test")
     for name, verdict, code in cases:
         print(f"  PASS {name:34s} -> exit={code} {verdict}")
     print(f"PASS: all {len(cases)} synthetic evaluation cases verified")
     return 0
+
+
+def incomplete_result(reason, data=None):
+    result = {"verdict": "INCOMPLETE", "exit_code": 2, "reason": reason,
+              "g3_cas_gate": {"passed": False, "status": "incomplete"}}
+    if isinstance(data, dict) and "idle_gate_policy" in data:
+        try:
+            result["max_start_swap_pct"] = validate_idle_gate_policy(data)
+        except IncompleteEvidence:
+            pass  # Never disclose an unvalidated limit as the active policy.
+    return result
 
 
 def main():
@@ -1936,30 +2023,22 @@ def main():
     if not args.input:
         parser.error("provide an input JSON path or --self-test")
 
+    data = None
+    stream = sys.stdout
     try:
         data = json.loads(args.input.read_text())
         res = evaluate(data)
     except IncompleteEvidence as exc:
-        payload = {"verdict": "INCOMPLETE", "exit_code": 2, "reason": str(exc),
-                   "g3_cas_gate": {"passed": False, "status": "incomplete"}}
-        if args.json:
-            print(json.dumps(payload, indent=2))
-        else:
-            print(f"Verdict: INCOMPLETE (exit 2)\n  Reason: {exc}", file=sys.stderr)
-        return 2
+        res = incomplete_result(str(exc), data)
+        stream = sys.stderr
     except (OSError, json.JSONDecodeError, TypeError, ValueError, KeyError, AttributeError, OverflowError) as exc:
-        payload = {"verdict": "INCOMPLETE", "exit_code": 2, "reason": f"malformed input: {exc}",
-                   "g3_cas_gate": {"passed": False, "status": "incomplete"}}
-        if args.json:
-            print(json.dumps(payload, indent=2))
-        else:
-            print(f"Verdict: INCOMPLETE (exit 2)\n  Malformed input: {exc}", file=sys.stderr)
-        return 2
+        res = incomplete_result(f"malformed input: {exc}", data)
+        stream = sys.stderr
 
     if args.json:
         print(json.dumps(res, indent=2))
     else:
-        print(format_report(res))
+        print(format_report(res), file=stream)
     return res["exit_code"]
 
 

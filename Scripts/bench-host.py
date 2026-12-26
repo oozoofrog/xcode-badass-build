@@ -572,7 +572,7 @@ def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE, max_start_swap_pct=DEFAULT_MA
             "offender_count": len(offenders),
         },
         "2_vm_pressure_level": {
-            "passed": pressure == 1,
+            "passed": type(pressure) is int and pressure == 1,
             "value": pressure,
             "requirement": "== 1",
         },
@@ -614,6 +614,10 @@ def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE, max_start_swap_pct=DEFAULT_MA
         "free_space_gib": free_gib,
         "checks": checks,
     }
+
+
+def valid_mid_run_pressure(level, *, require_normal_mid_run_pressure: bool = True):
+    return type(level) is int and level in ((1,) if require_normal_mid_run_pressure else (1, 2, 4))
 
 
 class SampleActivityMonitor:
@@ -666,9 +670,9 @@ class SampleActivityMonitor:
                 self.worst_status = "unavailable"
             try:
                 p = read_vm_pressure_level()
-                if p not in (1, 2, 4):
+                if type(p) is not int or p not in (1, 2, 4):
                     self.worst_status = "unavailable"
-                if p > self.max_pressure:
+                elif p > self.max_pressure:
                     self.max_pressure = p
             except Exception:
                 self.worst_status = "unavailable"
@@ -685,8 +689,8 @@ class SampleActivityMonitor:
             next_tick = max(next_tick + 1.0, now + 0.1)
 
 
-def finalize_idle_gate(start_gate, monitor_res):
-    """Finalize §6.3 idle gate strictly for ALL scenarios including S5 + monitor gap check."""
+def finalize_idle_gate(start_gate, monitor_res, *, require_normal_mid_run_pressure: bool = True):
+    """Only contended S5 pairs may record non-normal pressure between normal endpoints."""
     end_activity, _ = check_build_activity()
     worst_activity = "noMatch"
     for st in (start_gate["external_build_activity"], monitor_res["worst_activity"], end_activity):
@@ -707,8 +711,10 @@ def finalize_idle_gate(start_gate, monitor_res):
         and monitor_res["clean_shutdown"]
         and coverage_ok
         and worst_activity == "noMatch"
-        and end_pressure == 1
-        and monitor_res["max_pressure"] == 1
+        and type(start_gate["vm_pressure_start"]) is int and start_gate["vm_pressure_start"] == 1
+        and type(end_pressure) is int and end_pressure == 1
+        and valid_mid_run_pressure(monitor_res["max_pressure"],
+                                   require_normal_mid_run_pressure=require_normal_mid_run_pressure)
         and swap_growth_bytes <= MAX_SWAP_GROWTH_BYTES
     )
     return {
@@ -1200,7 +1206,7 @@ def wait_for_idle_or_fail(fs_path, wait_max_s, max_start_swap_pct):
 
 
 def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_path,
-                     wait_for_idle, child_tmp, timeout_s=1800):
+                     wait_for_idle, child_tmp, timeout_s=1800, *, require_normal_mid_run_pressure: bool = True):
     """Run one command once under strict idle gate + proctree-sampler. Never retries in place (H2)."""
     start_gate = wait_for_idle()
     monitor = SampleActivityMonitor(os.getpid(), start_gate["swap_used_bytes_start"])
@@ -1232,7 +1238,8 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_p
             error_code="sampler_incomplete",
         ) from exc
     mon_res = monitor.stop()
-    gate_record = finalize_idle_gate(start_gate, mon_res)
+    gate_record = finalize_idle_gate(start_gate, mon_res,
+                                     require_normal_mid_run_pressure=require_normal_mid_run_pressure)
     if not gate_record["passed"]:
         sample_json.unlink(missing_ok=True)
         raise BenchmarkIncompleteError(
@@ -1251,8 +1258,8 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_p
             error_code="sampler_incomplete",
         )
     pressure = sampler_data.get("max_vm_pressure_level")
-    if type(pressure) is not int or pressure != 1:
-        raise BenchmarkIncompleteError("Sampler observed non-normal VM pressure", error_code="post_build_gate_discarded")
+    if not valid_mid_run_pressure(pressure, require_normal_mid_run_pressure=require_normal_mid_run_pressure):
+        raise BenchmarkIncompleteError(f"Sampler VM pressure failed gate: {pressure!r}", error_code="post_build_gate_discarded")
     return sampler_data, gate_record, proc.returncode
 
 
@@ -1729,9 +1736,9 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                     prod_path = fixture_product_path(fix_name, subj_cfg["root"], purpose)
                     prod = inspect_product(prod_path, fix_name)
                     purpose_gb = du_gb(subj_cfg["root"] / project_name / purpose)
-                    child_press = sdata["max_vm_pressure_level"]
-                    if type(child_press) is not int or child_press != 1:
-                        raise BenchmarkIncompleteError(f"S5 {fix_name} sampler observed non-normal VM pressure")
+                    child_press = sdata.get("max_vm_pressure_level")
+                    if not valid_mid_run_pressure(child_press, require_normal_mid_run_pressure=False):
+                        raise BenchmarkIncompleteError(f"S5 {fix_name} invalid sampler VM pressure: {child_press!r}")
                     results_box[fix_name] = {
                         "sdata": sdata,
                         "prod_path": prod_path,
@@ -1778,7 +1785,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                 mon.stop()
                 raise BenchmarkIncompleteError(f"S5 {subj_key} pair {idx} worker thread exceeded join deadline")
             mon_res = mon.stop()
-            gate_rec = finalize_idle_gate(start_gate, mon_res)
+            gate_rec = finalize_idle_gate(start_gate, mon_res, require_normal_mid_run_pressure=False)
             if errors_box or not gate_rec["passed"]:
                 raise BenchmarkIncompleteError(f"S5 {subj_key} pair {idx} invalid: errors={errors_box}, gate={gate_rec}")
 
@@ -1791,11 +1798,12 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
 
             summed_mem = sum(results_box[fn]["sdata"]["tree_peak_footprint_mb"] for fn in fixtures_pair)
             max_wrapper = max(results_box[fn]["sdata"]["wrapper_lifetime_max_footprint_mb"] for fn in fixtures_pair)
-            monitor_press_max = max(mon_res["max_pressure"], gate_rec["vm_pressure_end"])
+            monitor_press_max = gate_rec["max_vm_pressure_level"]
             max_press = max(
                 monitor_press_max,
                 *(results_box[fn]["record"]["vm_pressure_max"] for fn in fixtures_pair),
             )
+            gate_rec["max_vm_pressure_level"] = max_press
             for fn in fixtures_pair:
                 pair_products[subj_key][fn] = results_box[fn]["prod_path"]
             pair_samples[subj_key] = {
