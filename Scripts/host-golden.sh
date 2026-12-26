@@ -3,7 +3,7 @@
 # Implements architecture-and-roadmap.md §3.1 and §5.5 Done 2 on a temporary EYEBUILD_ROOT.
 #
 # Usage:
-#   bash Scripts/host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-eyebuild> <reference-eyebuild>
+#   bash Scripts/host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-xbb-or-eyebuild> <reference-eyebuild>
 #
 # Exit codes:
 #   0  All checks passed (`failure_kind=pass` and `qualifies_cutover: true` in strict idle mode;
@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[ "$POS_COUNT" -eq 2 ] || { echo "usage: host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-eyebuild> <reference-eyebuild>" >&2; exit 2; }
+[ "$POS_COUNT" -eq 2 ] || { echo "usage: host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-xbb-or-eyebuild> <reference-eyebuild>" >&2; exit 2; }
 CAND_BIN="$POS_1"
 REF_BIN="$POS_2"
 
@@ -383,7 +383,8 @@ if [ "$JSON_RECEIPT_REQUESTED" -eq 1 ]; then
 fi
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
-CAND_SHA="$(shasum -a 256 "$CAND_BIN" | awk '{print $1}')"
+CAND_INPUT="$CAND_BIN"
+CAND_SHA="$(shasum -a 256 "$CAND_INPUT" | awk '{print $1}')"
 REF_SHA="$(shasum -a 256 "$REF_BIN" | awk '{print $1}')"
 
 # H5: Single unified EXIT trap finalizer installed ONLY AFTER argument & path/alias validation succeed.
@@ -410,7 +411,7 @@ write_receipt() {
     local passed_bool="$1" exit_code="$2" fkind="$3" fstep="$4"
     if [ "$JSON_RECEIPT_REQUESTED" -eq 1 ]; then
         if ! XBB_RAW_RECEIPT="$JSON_RECEIPT_RAW" XBB_RESOLVED_RECEIPT="$JSON_RECEIPT" \
-             XBB_RAW_CAND="$CAND_BIN" XBB_RAW_REF="$REF_BIN" \
+             XBB_RAW_CAND="$CAND_INPUT" XBB_RAW_REF="$REF_BIN" \
              /usr/bin/python3 -B - "$STRICT_MODE" "$ALLOW_BUSY_BOOL" "$BUSY_HOST" "$passed_bool" "$exit_code" "$QUALIFIES_CUTOVER" "$fkind" "$fstep" "$CAND_SHA" "$REF_SHA" <<'PY'
 import json, os, stat, sys, tempfile
 
@@ -644,6 +645,13 @@ CHILD_TMP="$TMP_ROOT/child-tmp"
 CAP_DIR="$TMP_ROOT/captures"
 mkdir -p "$ROOT_CAND" "$ROOT_REF" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" "$CAP_DIR" \
     || { echo "FAIL: mkdir temp subdirs failed" >&2; exit 2; }
+
+# xbb selects the host CLI by argv[0]. Point a private shim at the validated
+# input, keeping that original path for digest and receipt alias checks.
+if [ "${CAND_INPUT##*/}" = xbb ]; then
+    CAND_BIN="$TMP_ROOT/eyebuild"
+    ln -s "$CAND_INPUT" "$CAND_BIN" || { echo "FAIL: cannot stage candidate shim" >&2; exit 2; }
+fi
 
 # Scrub ALL EYEBUILD_* and XBB_* variables, pin isolated TMPDIR, atomically register/retire PGID
 # in ACTIVE_PGIDS_DIR with deferred signal flag, write SUPERVISOR_INFRA_FILE + exit 125 on supervisor/registration
@@ -1520,12 +1528,15 @@ CURRENT_STEP="step11_xcode_check_pin"
 echo "==> 11. xcode-check & xcode-pin"
 WD_CAND="$TMP_ROOT/wd-cand"
 WD_REF="$TMP_ROOT/wd-ref"
-cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$WD_CAND"
-cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$WD_REF"
+# The fake tool changes its answer through an environment variable that is
+# not an Xcode input. Give each settings scenario its own project cache key.
+for checkout in "$WD_CAND" "$WD_REF" "$WD_CAND-fail" "$WD_REF-fail"; do
+    cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$checkout"
+done
 
 set +e
-capture_ref_env chk_fail_r "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=fail" xcode-check "$WD_REF/WeatherDesk.xcodeproj" WeatherDesk; rc_r=$?
-capture_cand_env chk_fail_c "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=fail" xcode-check "$WD_CAND/WeatherDesk.xcodeproj" WeatherDesk; rc_c=$?
+capture_ref_env chk_fail_r "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=fail" xcode-check "$WD_REF-fail/WeatherDesk.xcodeproj" WeatherDesk; rc_r=$?
+capture_cand_env chk_fail_c "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=fail" xcode-check "$WD_CAND-fail/WeatherDesk.xcodeproj" WeatherDesk; rc_c=$?
 set -e
 [ "$rc_r" -eq 3 ] || fail_infra "reference xcode-check fail unexpected exit=$rc_r"
 [ "$rc_c" -eq 3 ] || fail_parity "xcode-check fail exit must be 3: cand=$rc_c ref=$rc_r"
