@@ -20,6 +20,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import statistics
 import subprocess
 import sys
@@ -285,13 +286,94 @@ def sanitized_child_env(extra_overrides, isolated_tmpdir=None):
     return clean
 
 
+def resolve_input_executable(raw_path, label, require_executable=True):
+    """H5/H7/M1: Resolve input executable ONCE to a canonical absolute invoked_path (preserving symlink leaf basename).
+
+    - Rejects empty strings, ASCII control chars, trailing '/', and '.'/'..' leaves.
+    - Expands leading '~' once up front.
+    - Resolves bare command names (no '/') via shutil.which() before any output/overwrite write.
+    - Resolves parent via kernel realpath so symlinked parent + '..' resolves accurately while
+      keeping the leaf basename intact (e.g. 'eyebuild' symlink for argv[0] dispatch).
+    """
+    if not isinstance(raw_path, str):
+        raw_path = str(raw_path)
+    if not raw_path or _has_control_chars(raw_path):
+        raise RuntimeError(f"{label} ({raw_path!r}) must be a non-empty path without control characters")
+    expanded = os.path.expanduser(raw_path)
+    if (not expanded or expanded.endswith("/") or expanded in (".", "..")
+            or expanded.endswith("/.") or expanded.endswith("/..")):
+        raise RuntimeError(f"{label} ({raw_path!r}) has invalid executable path spelling")
+
+    if "/" not in expanded:
+        found = shutil.which(expanded)
+        if found is None:
+            if require_executable:
+                raise RuntimeError(f"{label} command not found on PATH: {raw_path!r}")
+            return None
+        expanded = found
+
+    raw_parent, leaf = os.path.split(expanded)
+    if leaf in ("", ".", ".."):
+        raise RuntimeError(f"{label} ({raw_path!r}) has invalid filename leaf {leaf!r}")
+    if not raw_parent:
+        raw_parent = "."
+
+    if os.path.isdir(raw_parent):
+        canon_parent = Path(os.path.realpath(raw_parent))
+    elif os.path.exists(raw_parent) or os.path.islink(raw_parent):
+        raise RuntimeError(f"{label} parent ({raw_parent}) exists but is not a directory")
+    elif require_executable:
+        raise RuntimeError(f"{label} parent directory does not exist: {raw_parent}")
+    else:
+        cur = Path("/") if raw_parent.startswith("/") else Path(os.path.realpath("."))
+        missing_started = False
+        for part in raw_parent.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if missing_started:
+                    raise RuntimeError(f"{label} parent ({raw_parent}) contains '..' after non-existent directory")
+                cur = Path(os.path.realpath(str(cur / "..")))
+                continue
+            nxt = cur / part
+            if not missing_started and (nxt.exists() or nxt.is_symlink()):
+                if not nxt.is_dir():
+                    raise RuntimeError(f"{label} parent component ({nxt}) is not a directory")
+                cur = Path(os.path.realpath(str(nxt)))
+            else:
+                missing_started = True
+                cur = nxt
+        canon_parent = cur
+
+    invoked_path = canon_parent / leaf
+    _assert_not_protected_resolved(invoked_path, label, include_host_dirs=False)
+    real_target = Path(os.path.realpath(str(invoked_path)))
+    _assert_not_protected_resolved(real_target, f"{label} target", include_host_dirs=False)
+
+    if require_executable:
+        try:
+            st = os.stat(str(invoked_path))
+        except OSError as exc:
+            raise RuntimeError(f"{label} not found: {invoked_path}") from exc
+        if not stat.S_ISREG(st.st_mode) or not os.access(str(invoked_path), os.X_OK):
+            raise RuntimeError(f"{label} is not an executable regular file: {invoked_path}")
+    return invoked_path
+
+
 def _paths_alias(eff_a, eff_b, extra_b_raw=None):
-    """Check canonical path, case-folded APFS path, and (st_dev, st_ino) filesystem inode identity."""
-    sa, sb = str(eff_a), str(eff_b)
-    if sa == sb or os.path.normcase(sa) == os.path.normcase(sb) or sa.casefold() == sb.casefold():
-        return True
+    """Check canonical path, resolved target, case-folded APFS path, and (st_dev, st_ino) filesystem inode identity."""
+    if eff_b is None:
+        return False
+    b_candidates = [eff_b, Path(os.path.realpath(str(eff_b)))]
+    sa = str(eff_a)
+    for cand_b in b_candidates:
+        sb = str(cand_b)
+        if sa == sb or os.path.normcase(sa) == os.path.normcase(sb) or sa.casefold() == sb.casefold():
+            return True
     ids_a = _stat_identities(eff_a)
-    ids_b = _stat_identities(eff_b)
+    ids_b = set()
+    for cand_b in b_candidates:
+        ids_b |= _stat_identities(cand_b)
     if extra_b_raw is not None:
         ids_b |= _stat_identities(Path(os.path.expanduser(str(extra_b_raw))))
     if ids_a and ids_b and (ids_a & ids_b):
@@ -300,10 +382,10 @@ def _paths_alias(eff_a, eff_b, extra_b_raw=None):
 
 
 def validate_all_cli_paths(args, require_existing_parent=True):
-    """H5/H7/M1: Enforce canonical parent realpath, leaf-symlink refusal, and inode/case alias checks in ALL modes."""
+    """H5/H7/M1: Enforce single canonical invoked_path for inputs, canonical parent realpath, leaf-symlink refusal, and inode/case alias checks."""
     scratch = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base", include_host_dirs=True)
-    sub_a_real = assert_not_live_eyebuild_path(args.subject_a, "--subject-a", include_host_dirs=False)
-    xbb_real = assert_not_live_eyebuild_path(args.xbb, "--xbb", include_host_dirs=False)
+    sub_a_invoked = resolve_input_executable(args.subject_a, "--subject-a", require_executable=False)
+    xbb_invoked = resolve_input_executable(args.xbb, "--xbb", require_executable=False)
     assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart", include_host_dirs=False)
 
     out_eff, _ = validate_output_destination(
@@ -322,15 +404,15 @@ def validate_all_cli_paths(args, require_existing_parent=True):
         outputs_to_check.append(("--private-out", priv_eff))
 
     binaries_to_check = [
-        ("--subject-a", sub_a_real, args.subject_a),
-        ("--xbb", xbb_real, args.xbb),
+        ("--subject-a", sub_a_invoked),
+        ("--xbb", xbb_invoked),
     ]
     for olabel, oeff in outputs_to_check:
-        for blabel, breal, braw in binaries_to_check:
-            if _paths_alias(oeff, breal, extra_b_raw=braw):
-                raise RuntimeError(f"{olabel} ({oeff}) aliases {blabel} ({braw}); refusing to overwrite input binary")
+        for blabel, binvoked in binaries_to_check:
+            if _paths_alias(oeff, binvoked):
+                raise RuntimeError(f"{olabel} ({oeff}) aliases {blabel} ({binvoked}); refusing to overwrite input binary")
 
-    return scratch, out_eff, priv_eff
+    return scratch, out_eff, priv_eff, sub_a_invoked, xbb_invoked
 
 
 def effective_cache_limit_gb(cli_override=None):
@@ -1783,7 +1865,7 @@ def redact_for_publication(payload):
 
 def cmd_check_idle(args):
     # M1/M7: Run full protected-path & alias containment checks in --check-idle too.
-    fs_target, _, _ = validate_all_cli_paths(args, require_existing_parent=False)
+    fs_target, _, _, _, _ = validate_all_cli_paths(args, require_existing_parent=False)
     gate = check_idle_start(fs_target)
     if args.json:
         print(json.dumps(gate, indent=2))
@@ -1796,8 +1878,20 @@ def cmd_check_idle(args):
     return 0 if gate["passed"] else 1
 
 
+def _is_regular_executable(p):
+    if p is None:
+        return False
+    try:
+        st = os.stat(str(p))
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and os.access(str(p), os.X_OK)
+
+
 def cmd_dry_run(args):
-    scratch_base, output_path, private_out = validate_all_cli_paths(args, require_existing_parent=False)
+    scratch_base, output_path, private_out, sub_a_invoked, xbb_invoked = validate_all_cli_paths(
+        args, require_existing_parent=False
+    )
     cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
     f2_info = validate_f2_weatherdesk()
     f3_info = validate_f3_runners_heart(args.runners_heart)
@@ -1808,6 +1902,9 @@ def cmd_dry_run(args):
     orders = alternating_orders(subjs_plan, args.pairs)
     s5_orders = alternating_orders(["A", "B"], args.pairs)
     full_matrix = set(args.fixtures) == {"F1", "F2", "F3"} and set(args.scenarios) == {"S1", "S2", "S3", "S4", "S5"}
+
+    sub_a_exec = _is_regular_executable(sub_a_invoked)
+    xbb_exec = _is_regular_executable(xbb_invoked)
 
     plan = {
         "mode": "dry-run",
@@ -1825,14 +1922,14 @@ def cmd_dry_run(args):
         "golden_exists": GOLDEN_SCRIPT.is_file(),
         "subjects": {
             "A": {
-                "path": str(args.subject_a),
-                "executable": os.access(args.subject_a, os.X_OK),
-                "sha256": sha256_file(args.subject_a) if args.subject_a.is_file() else None,
+                "path": str(sub_a_invoked) if sub_a_invoked else None,
+                "executable": sub_a_exec,
+                "sha256": sha256_file(sub_a_invoked) if sub_a_exec else None,
                 "staging": "immutable chmod 0555 copy + pre/post sha256 verify",
             },
-            "B0": {"xbb_path": str(args.xbb), "executable": os.access(args.xbb, os.X_OK),
+            "B0": {"xbb_path": str(xbb_invoked) if xbb_invoked else None, "executable": xbb_exec,
                    "env": {"XBB_GOVERNOR": "0", "XBB_CAS": "0"}},
-            "B1": {"xbb_path": str(args.xbb), "executable": os.access(args.xbb, os.X_OK),
+            "B1": {"xbb_path": str(xbb_invoked) if xbb_invoked else None, "executable": xbb_exec,
                    "env": {"XBB_CAS": "1", "XBB_CACHE_LIMIT_GB": str(cache_limit_gb)}},
         },
         "fixtures": {
@@ -1858,8 +1955,8 @@ def cmd_dry_run(args):
     else:
         print("bench-host.py --dry-run (no builds executed)")
         print(f"  repo_commit: {f1_commit[:12]}  full_matrix={full_matrix}  cache_limit_gb={plan['effective_cache_limit_gb']}")
-        print(f"  subject A:   {args.subject_a} (executable={plan['subjects']['A']['executable']})")
-        print(f"  subject B:   {args.xbb} (executable={plan['subjects']['B0']['executable']})")
+        print(f"  subject A:   {sub_a_invoked} (executable={sub_a_exec})")
+        print(f"  subject B:   {xbb_invoked} (executable={xbb_exec})")
         print(f"  F1:          SwiftPM debug --product xbb (selected={'F1' in args.fixtures})")
         print(f"  F2:          WeatherDesk target=WeatherDesk config=Debug sdk=macosx validated={f2_info['validated']} (selected={'F2' in args.fixtures})")
         print(f"  F3:          RunnersHeart available={f3_info['available']} (selected={'F3' in args.fixtures})")
@@ -1895,13 +1992,12 @@ def _write_incomplete_stub(output_path, private_out, started_at, error_code, pri
         write_json_atomic(private_out, private_stub, mode=0o600)
 
 
-def _terminate_process_group(proc, term_wait_s=2.0):
-    """H5/M6: Terminate and reap an entire process group, escalating SIGKILL if ANY group member survives."""
-    if proc is None:
+def _terminate_pgid(pgid, term_wait_s=1.0):
+    """H5/M6: Terminate an arbitrary process group ID (SIGTERM -> poll -> SIGKILL until ProcessLookupError)."""
+    if not isinstance(pgid, int) or pgid <= 1:
         return
-    pgid = proc.pid
 
-    def _pgid_alive():
+    def _alive():
         try:
             os.killpg(pgid, 0)
             return True
@@ -1910,22 +2006,48 @@ def _terminate_process_group(proc, term_wait_s=2.0):
         except PermissionError:
             return True
 
-    if proc.poll() is None or _pgid_alive():
+    if not _alive():
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except OSError:
+        pass
+    deadline = time.monotonic() + term_wait_s
+    while time.monotonic() < deadline and _alive():
+        time.sleep(0.025)
+    if _alive():
         try:
-            os.killpg(pgid, signal.SIGTERM)
+            os.killpg(pgid, signal.SIGKILL)
         except OSError:
             pass
-        deadline = time.monotonic() + term_wait_s
-        while time.monotonic() < deadline and (proc.poll() is None or _pgid_alive()):
-            time.sleep(0.025)
-        if proc.poll() is None or _pgid_alive():
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except OSError:
-                pass
-            kill_end = time.monotonic() + 1.0
-            while time.monotonic() < kill_end and (proc.poll() is None or _pgid_alive()):
-                time.sleep(0.025)
+        kill_end = time.monotonic() + 0.5
+        while time.monotonic() < kill_end and _alive():
+            time.sleep(0.02)
+
+
+def _sweep_active_pgids(root_dir):
+    """H5/M6: Outer sweep of any surviving active_pgids/* helper groups BEFORE deleting scratch."""
+    base = Path(root_dir)
+    if not base.is_dir():
+        return
+    for marker in list(base.rglob("active_pgids/*")):
+        if not marker.is_file() or not marker.name.isdigit():
+            continue
+        pg = int(marker.name)
+        _terminate_pgid(pg, term_wait_s=1.0)
+        try:
+            os.killpg(pg, 0)
+        except ProcessLookupError:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _terminate_process_group(proc, term_wait_s=2.0):
+    """H5/M6: Terminate and reap an entire process group, escalating SIGKILL if ANY group member survives."""
+    if proc is None:
+        return
+    _terminate_pgid(proc.pid, term_wait_s=term_wait_s)
     try:
         proc.communicate(timeout=2)
     except Exception:
@@ -1938,8 +2060,10 @@ def _terminate_process_group(proc, term_wait_s=2.0):
 def cmd_run(args):
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     # H5/H7/M1: Validate output destinations (requiring existing parent dir), leaf symlinks, protected parents,
-    # and inode/case aliases FIRST, returning canonical effective_path used everywhere below!
-    scratch_base, output_path, private_out = validate_all_cli_paths(args, require_existing_parent=True)
+    # single canonical invoked_path for inputs, and inode/case aliases FIRST!
+    scratch_base, output_path, private_out, sub_a_invoked, xbb_invoked = validate_all_cli_paths(
+        args, require_existing_parent=True
+    )
 
     # H5/H7: Immediately reserve fresh paths with O_CREAT|O_EXCL (or invalidate pre-existing outputs under
     # --overwrite) BEFORE checking --cache-limit-gb, --pairs, executables, or idle gates so any later
@@ -1964,10 +2088,10 @@ def cmd_run(args):
         cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
         if args.pairs < 6:
             raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
-        if not os.access(args.subject_a, os.X_OK):
-            raise RuntimeError(f"Subject A not executable: {args.subject_a}")
-        if not os.access(args.xbb, os.X_OK):
-            raise RuntimeError(f"Subject B (xbb) not executable: {args.xbb}")
+        if not _is_regular_executable(sub_a_invoked):
+            raise RuntimeError(f"Subject A not an executable regular file: {sub_a_invoked or args.subject_a}")
+        if not _is_regular_executable(xbb_invoked):
+            raise RuntimeError(f"Subject B (xbb) not an executable regular file: {xbb_invoked or args.xbb}")
     except Exception as exc:
         _write_incomplete_stub(output_path, private_out, started_at, "invalid_arguments", private_detail=str(exc))
         raise
@@ -1982,6 +2106,8 @@ def cmd_run(args):
     session_dir = Path(tempfile.mkdtemp(prefix="xbb-bench-host-", dir=scratch_base))
     child_tmp = session_dir / "child-tmp"
     child_tmp.mkdir(parents=True, exist_ok=True)
+    golden_tmp_parent = session_dir / "golden-tmp"
+    golden_tmp_parent.mkdir(parents=True, exist_ok=True)
     active_worktrees = []
 
     def cleanup_worktrees():
@@ -2009,15 +2135,18 @@ def cmd_run(args):
 
     try:
         sampler_bin = compile_sampler(session_dir)
-        subjects = stage_subjects(session_dir, args.subject_a, args.xbb, cache_limit_gb)
+        subjects = stage_subjects(session_dir, sub_a_invoked, xbb_invoked, cache_limit_gb)
 
-        # H5/H7/M6: Strict cutover golden parity run in its own session with guaranteed finally PGID cleanup
-        # covering timeouts, SIGINT/SIGTERM (KeyboardInterrupt), and unexpected exceptions.
+        # H5/H7/M6: Strict cutover golden parity run in its own session with XBB_GOLDEN_TMP_PARENT inside
+        # session_dir + guaranteed finally PGID cleanup & active_pgids sweep BEFORE scratch removal.
         receipt_path = session_dir / "golden-receipt.json"
         golden_proc = subprocess.Popen(
             ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
              subjects["micro_B"]["bin"], subjects["micro_A"]["bin"]],
-            env=sanitized_child_env({}, isolated_tmpdir=child_tmp),
+            env=sanitized_child_env(
+                {"XBB_GOLDEN_TMP_PARENT": str(golden_tmp_parent)},
+                isolated_tmpdir=child_tmp,
+            ),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True,
         )
@@ -2025,11 +2154,13 @@ def cmd_run(args):
             golden_proc.communicate(timeout=300)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_group(golden_proc, term_wait_s=2.0)
+            _sweep_active_pgids(golden_tmp_parent)
             raise BenchmarkIncompleteError(
                 f"host-golden.sh timed out (>300s): {exc}", error_code="golden_incomplete"
             ) from exc
         finally:
             _terminate_process_group(golden_proc, term_wait_s=2.0)
+            _sweep_active_pgids(golden_tmp_parent)
 
         if not receipt_path.is_file():
             raise BenchmarkIncompleteError(
@@ -2321,13 +2452,13 @@ def cmd_run(args):
                 "memory_bytes": read_memsize_bytes(),
             },
             "subjects": {
-                "A": {"path": str(args.subject_a), "sha256": subjects["sha_a_before"], "sha256_after": sha_a_after,
+                "A": {"path": str(sub_a_invoked), "sha256": subjects["sha_a_before"], "sha256_after": sha_a_after,
                       "env": {"EYEBUILD_QUIET": "1"}},
-                "B0": {"xbb_path": str(args.xbb), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
+                "B0": {"xbb_path": str(xbb_invoked), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
                        "env": {"EYEBUILD_QUIET": "1", "XBB_GOVERNOR": "0", "XBB_CAS": "0"}},
-                "B1": {"xbb_path": str(args.xbb), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
+                "B1": {"xbb_path": str(xbb_invoked), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
                        "env": {"EYEBUILD_QUIET": "1", "XBB_CAS": "1", "XBB_CACHE_LIMIT_GB": cap_str}},
-                "B": {"xbb_path": str(args.xbb), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
+                "B": {"xbb_path": str(xbb_invoked), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
                       "env": {"EYEBUILD_QUIET": "1", "XBB_CACHE_LIMIT_GB": cap_str}},
             },
             "fixtures": {
@@ -2369,6 +2500,7 @@ def cmd_run(args):
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
+        _sweep_active_pgids(golden_tmp_parent)
         cleanup_worktrees()
         if args.keep_scratch:
             print(f"Retained scratch directory: {session_dir}", file=sys.stderr)
@@ -2384,8 +2516,8 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-idle", action="store_true", help="Run §6.3 idle-gate checks 1-6 and exit")
     mode.add_argument("--dry-run", action="store_true", help="Validate fixtures/subjects/plan without building")
-    parser.add_argument("--subject-a", type=Path, default=DEFAULT_SUBJECT_A, help="Path to reference eyebuild (A)")
-    parser.add_argument("--xbb", type=Path, default=DEFAULT_XBB, help="Path to candidate xbb binary (B0/B1/B)")
+    parser.add_argument("--subject-a", type=str, default=str(DEFAULT_SUBJECT_A), help="Path to reference eyebuild (A)")
+    parser.add_argument("--xbb", type=str, default=str(DEFAULT_XBB), help="Path to candidate xbb binary (B0/B1/B)")
     parser.add_argument("--fixtures", nargs="+", choices=("F1", "F2", "F3"), default=["F1", "F2", "F3"],
                         help="Fixtures to benchmark (default: full F1 F2 F3 qualifying matrix)")
     parser.add_argument("--scenarios", nargs="+", choices=("S1", "S2", "S3", "S4", "S5"),
