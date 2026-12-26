@@ -64,8 +64,9 @@ REF_BIN="$POS_2"
 
 # H5/M1: Validate ALL paths BEFORE installing the EXIT trap or writing any receipt!
 # Single canonical invoked_path resolver for CAND & REF (expands leading '~' once, resolves bare
-# PATH names via shutil.which(), resolves parent via kernel realpath while keeping symlink leaf basename
-# for argv[0]), plus lossless receipt/temp validation and APFS case+inode containment & alias checks.
+# PATH names and explicit paths via a component-by-component directory and symlink-hop containment
+# walk with zero lexical normpath collapse while preserving symlink leaf basenames for argv[0]),
+# plus lossless receipt/temp validation and APFS case+inode containment & alias checks.
 if [ -n "${XBB_GOLDEN_TMP_PARENT:-}" ]; then
     BASE_TMP="$XBB_GOLDEN_TMP_PARENT"
 elif [ -n "${TMPDIR:-}" ]; then
@@ -160,40 +161,107 @@ def stat_ids(path_str):
             pass
     return ids
 
-def resolve_target_checking_hops(invoked_path, label):
-    cur = invoked_path
-    seen = set()
-    for _ in range(40):
-        cur_parent = os.path.dirname(cur)
-        if cur_parent:
-            check_not_protected(cur_parent, f"{label} parent", include_host=False)
-        try:
-            st_l = os.lstat(cur)
-        except OSError:
-            check_not_protected(cur, f"{label} target", include_host=False)
-            return cur
-        if not stat.S_ISLNK(st_l.st_mode):
-            real_cur = os.path.realpath(cur)
-            check_not_protected(real_cur, f"{label} target", include_host=False)
-            return real_cur
-        link_target = os.readlink(cur)
-        nxt = link_target if os.path.isabs(link_target) else os.path.join(cur_parent, link_target)
-        nxt_parent, nxt_leaf = os.path.split(nxt)
-        if not nxt_parent:
-            nxt_parent = "."
-        if os.path.isdir(nxt_parent):
-            nxt_canon_parent = os.path.realpath(nxt_parent)
-            check_not_protected(nxt_canon_parent, f"{label} target", include_host=False)
-            cur = os.path.join(nxt_canon_parent, nxt_leaf) if nxt_leaf else nxt_canon_parent
-        else:
-            cur = os.path.normpath(nxt)
-            check_not_protected(cur, f"{label} target", include_host=False)
-        if cur in seen:
-            print(f"FAIL: {label} symlink loop detected: {invoked_path}", file=sys.stderr)
+def walk_components(path_str, label, expect_dir=False, fail_on_missing=True, _base_cur=None):
+    if has_ctrl(path_str):
+        print(f"FAIL: {label} ({path_str!r}) contains illegal control characters", file=sys.stderr)
+        sys.exit(2)
+    if path_str.startswith("/"):
+        cur = "/"
+    elif _base_cur is not None:
+        cur = _base_cur
+    else:
+        cwd = os.getcwd()
+        if not cwd.startswith("/"):
+            print(f"FAIL: {label} current working directory is not absolute: {cwd!r}", file=sys.stderr)
             sys.exit(2)
-        seen.add(cur)
-    print(f"FAIL: {label} too many symlink levels: {invoked_path}", file=sys.stderr)
-    sys.exit(2)
+        cur = walk_components(cwd, f"{label} cwd", expect_dir=True, fail_on_missing=True, _base_cur="/")
+    parts = [c for c in path_str.split("/") if c]
+    if path_str.endswith("/") and path_str != "/":
+        parts.append(".")
+    hops = 0
+    while parts:
+        # Validate physical containing directory BEFORE looking up the next component.
+        check_not_protected(cur, f"{label} directory", include_host=False)
+        comp = parts.pop(0)
+        if comp == ".":
+            continue
+        if comp == "..":
+            cur = os.path.dirname(cur)
+            continue
+        entry = "/" + comp if cur == "/" else cur + "/" + comp
+        try:
+            st = os.lstat(entry)
+        except OSError as exc:
+            if fail_on_missing:
+                print(f"FAIL: {label} path component not accessible ({entry}): {exc}", file=sys.stderr)
+                sys.exit(2)
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > 40:
+                if fail_on_missing:
+                    print(f"FAIL: {label} too many symlink levels ({path_str})", file=sys.stderr)
+                    sys.exit(2)
+                return None
+            try:
+                target = os.readlink(entry)
+            except OSError as exc:
+                if fail_on_missing:
+                    print(f"FAIL: {label} cannot read symlink ({entry}): {exc}", file=sys.stderr)
+                    sys.exit(2)
+                return None
+            if not target or has_ctrl(target):
+                print(f"FAIL: {label} symlink ({entry}) has empty or control-character target", file=sys.stderr)
+                sys.exit(2)
+            t_parts = [c for c in target.split("/") if c]
+            if target.endswith("/") and target != "/":
+                t_parts.append(".")
+            if target.startswith("/"):
+                cur = "/"
+            parts = t_parts + parts
+            continue
+        if parts:
+            if not stat.S_ISDIR(st.st_mode):
+                if fail_on_missing:
+                    print(f"FAIL: {label} intermediate component is not a directory ({entry})", file=sys.stderr)
+                    sys.exit(2)
+                return None
+            cur = entry
+            continue
+        if expect_dir:
+            if not stat.S_ISDIR(st.st_mode):
+                if fail_on_missing:
+                    print(f"FAIL: {label} is not a directory ({entry})", file=sys.stderr)
+                    sys.exit(2)
+                return None
+            check_not_protected(entry, f"{label} directory", include_host=False)
+            return entry
+        check_not_protected(entry, f"{label} target", include_host=False)
+        if not stat.S_ISREG(st.st_mode) or not os.access(entry, os.X_OK):
+            if fail_on_missing:
+                print(f"FAIL: {label} is not an executable regular file ({entry})", file=sys.stderr)
+                sys.exit(2)
+            return None
+        return entry
+    check_not_protected(cur, f"{label} directory", include_host=False)
+    if expect_dir:
+        try:
+            st = os.lstat(cur)
+        except OSError as exc:
+            if fail_on_missing:
+                print(f"FAIL: {label} directory not accessible ({cur}): {exc}", file=sys.stderr)
+                sys.exit(2)
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            if fail_on_missing:
+                print(f"FAIL: {label} is not a directory ({cur})", file=sys.stderr)
+                sys.exit(2)
+            return None
+        return cur
+    if fail_on_missing:
+        print(f"FAIL: {label} resolved to a directory instead of an executable ({cur})", file=sys.stderr)
+        sys.exit(2)
+    return None
 
 def resolve_input_exec(raw, label):
     expanded = os.path.expanduser(raw)
@@ -202,29 +270,28 @@ def resolve_input_exec(raw, label):
         print(f"FAIL: {label} ({raw!r}) has invalid executable path spelling", file=sys.stderr)
         sys.exit(2)
     if "/" not in expanded:
-        # Walk PATH explicitly and validate each directory BEFORE probing any candidate leaf inside it.
+        # Walk PATH explicitly component-by-component BEFORE probing any candidate leaf.
         path_val = os.environ.get("PATH", "")
         if not path_val:
             print(f"FAIL: {label} command not found on empty PATH: {raw!r}", file=sys.stderr)
             sys.exit(2)
         for entry in path_val.split(os.pathsep):
             d = entry if entry else "."
-            if not os.path.isdir(d):
+            canon_dir = walk_components(d, f"{label} PATH", expect_dir=True, fail_on_missing=False)
+            if canon_dir is None:
                 continue
-            canon_parent = os.path.realpath(d)
-            check_not_protected(canon_parent, f"{label} PATH parent", include_host=False)
-            cand = os.path.join(canon_parent, expanded)
+            cand = "/" + expanded if canon_dir == "/" else canon_dir + "/" + expanded
             if has_ctrl(cand):
                 print(f"FAIL: resolved {label} ({cand!r}) contains illegal control characters", file=sys.stderr)
                 sys.exit(2)
-            if not os.path.lexists(cand):
-                continue
-            real_target = resolve_target_checking_hops(cand, label)
             try:
-                st = os.stat(real_target)
+                os.lstat(cand)
+            except FileNotFoundError:
+                continue
             except OSError:
                 continue
-            if stat.S_ISREG(st.st_mode) and os.access(real_target, os.X_OK):
+            resolved = walk_components(cand, label, expect_dir=False, fail_on_missing=False)
+            if resolved is not None:
                 return cand
         print(f"FAIL: {label} command not found on PATH: {raw!r}", file=sys.stderr)
         sys.exit(2)
@@ -234,32 +301,14 @@ def resolve_input_exec(raw, label):
         sys.exit(2)
     if not raw_parent:
         raw_parent = "."
-    if not os.path.isdir(raw_parent):
-        print(f"FAIL: {label} parent directory does not exist: {raw_parent}", file=sys.stderr)
-        sys.exit(2)
-    canon_parent = os.path.realpath(raw_parent)
-    # 1. Parent-first containment check BEFORE any lstat/realpath/stat/access on leaf.
-    check_not_protected(canon_parent, f"{label} parent", include_host=False)
-    invoked = os.path.join(canon_parent, leaf)
+    # 1. Resolve and validate containing parent component-by-component BEFORE probing leaf.
+    canon_parent = walk_components(raw_parent, f"{label} parent", expect_dir=True, fail_on_missing=True)
+    invoked = "/" + leaf if canon_parent == "/" else canon_parent + "/" + leaf
     if has_ctrl(invoked):
         print(f"FAIL: resolved {label} ({invoked!r}) contains illegal control characters", file=sys.stderr)
         sys.exit(2)
-    # 2. Verify directory entry without following symlink, then check every symlink hop
-    # and final dereferenced target against live protected roots BEFORE stat/access probes.
-    try:
-        os.lstat(invoked)
-    except OSError:
-        print(f"FAIL: {label} not found: {invoked}", file=sys.stderr)
-        sys.exit(2)
-    real_target = resolve_target_checking_hops(invoked, label)
-    try:
-        st = os.stat(real_target)
-    except OSError:
-        print(f"FAIL: {label} target not found: {real_target}", file=sys.stderr)
-        sys.exit(2)
-    if not stat.S_ISREG(st.st_mode) or not os.access(real_target, os.X_OK):
-        print(f"FAIL: {label} is not an executable regular file: {invoked}", file=sys.stderr)
-        sys.exit(2)
+    # 2. Walk invoked entry and all symlink hops component-by-component, preserving invoked leaf basename.
+    walk_components(invoked, label, expect_dir=False, fail_on_missing=True)
     return invoked
 
 exp_tmp = os.path.expanduser(base_tmp)
