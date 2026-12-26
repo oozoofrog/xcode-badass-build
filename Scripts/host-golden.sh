@@ -3,38 +3,110 @@
 # Implements architecture-and-roadmap.md §3.1 and §5.5 Done 2 on a temporary EYEBUILD_ROOT.
 #
 # Usage:
-#   bash Scripts/host-golden.sh [--allow-busy-host] <candidate-eyebuild> <reference-eyebuild>
+#   bash Scripts/host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-eyebuild> <reference-eyebuild>
 #
 # Exit codes:
-#   0  All checks passed (emits `qualifies_cutover=true` in strict mode, or `qualifies_cutover=false`
-#      when --allow-busy-host bypassed strict busy-host gates for diagnostics only).
-#   1  Parity, contract, interlock, or latency failure.
-#   2  Incomplete / non-qualifying environment (strict default on busy host: external build
-#      processes active preventing live lock test, or loadavg_1m >= 2.0 preventing <15ms gate).
+#   0  All checks passed (`qualifies_cutover: true` in strict idle mode; `--allow-busy-host`
+#      ALWAYS emits `qualifies_cutover: false` for diagnostics only).
+#   1  Parity, contract, interlock, latency, or unexpected runtime failure (`failure_kind=parity_fail|latency_fail|error`).
+#   2  Incomplete / busy host in strict default mode (`failure_kind=busy_host`).
 set -euo pipefail
 
 ALLOW_BUSY_HOST=0
-POSITIONAL=()
+JSON_RECEIPT=""
+POS_1=""
+POS_2=""
+POS_COUNT=0
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --allow-busy-host) ALLOW_BUSY_HOST=1; shift ;;
+        --json-receipt)
+            [ $# -ge 2 ] || { echo "FAIL: --json-receipt requires a path" >&2; exit 1; }
+            JSON_RECEIPT="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,13p' "$0"
             exit 0
             ;;
-        --) shift; POSITIONAL+=("$@"); break ;;
+        --) shift; break ;;
         -*) echo "FAIL: unknown option '$1'" >&2; exit 1 ;;
-        *) POSITIONAL+=("$1"); shift ;;
+        *)
+            POS_COUNT=$((POS_COUNT + 1))
+            if [ "$POS_COUNT" -eq 1 ]; then POS_1="$1"
+            elif [ "$POS_COUNT" -eq 2 ]; then POS_2="$1"
+            else echo "FAIL: unexpected extra argument '$1'" >&2; exit 1
+            fi
+            shift ;;
     esac
 done
+while [ $# -gt 0 ]; do
+    POS_COUNT=$((POS_COUNT + 1))
+    if [ "$POS_COUNT" -eq 1 ]; then POS_1="$1"
+    elif [ "$POS_COUNT" -eq 2 ]; then POS_2="$1"
+    else echo "FAIL: unexpected extra argument '$1'" >&2; exit 1
+    fi
+    shift
+done
 
-[ "${#POSITIONAL[@]}" -eq 2 ] || { echo "usage: host-golden.sh [--allow-busy-host] <candidate-eyebuild> <reference-eyebuild>" >&2; exit 1; }
-CAND_BIN="${POSITIONAL[0]}"
-REF_BIN="${POSITIONAL[1]}"
+[ "$POS_COUNT" -eq 2 ] || { echo "usage: host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-eyebuild> <reference-eyebuild>" >&2; exit 1; }
+CAND_BIN="$POS_1"
+REF_BIN="$POS_2"
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 [ -x "$CAND_BIN" ] || { echo "FAIL: candidate not executable: $CAND_BIN" >&2; exit 1; }
 [ -x "$REF_BIN" ]  || { echo "FAIL: reference not executable: $REF_BIN" >&2; exit 1; }
+
+CAND_SHA="$(shasum -a 256 "$CAND_BIN" | awk '{print $1}')"
+REF_SHA="$(shasum -a 256 "$REF_BIN" | awk '{print $1}')"
+
+# H5: Diagnostic mode (--allow-busy-host) is unconditionally non-qualifying from initialization.
+STRICT_MODE=true
+ALLOW_BUSY_BOOL=false
+QUALIFIES_CUTOVER=true
+BUSY_HOST=false
+FAILURE_KIND="none"
+if [ "$ALLOW_BUSY_HOST" -eq 1 ]; then
+    STRICT_MODE=false
+    ALLOW_BUSY_BOOL=true
+    QUALIFIES_CUTOVER=false
+fi
+
+write_receipt() {
+    local passed_bool="$1" exit_code="$2" fkind="$3"
+    if [ -n "$JSON_RECEIPT" ]; then
+        /usr/bin/python3 -B - "$JSON_RECEIPT" "$STRICT_MODE" "$ALLOW_BUSY_BOOL" "$BUSY_HOST" "$passed_bool" "$exit_code" "$QUALIFIES_CUTOVER" "$fkind" "$CAND_SHA" "$REF_SHA" <<'PY'
+import json, os, sys, tempfile
+path, sm, ab, bh, passed, rc, qc, fk, csha, rsha = sys.argv[1:11]
+def b(v): return v == "true"
+payload = {
+    "ran": True,
+    "strict_mode": b(sm),
+    "allow_busy_host": b(ab),
+    "busy_host": b(bh),
+    "passed": b(passed),
+    "exit_code": int(rc),
+    "qualifies_cutover": b(qc),
+    "failure_kind": fk,
+    "candidate_sha256": csha,
+    "reference_sha256": rsha,
+}
+parent = os.path.dirname(os.path.abspath(path))
+os.makedirs(parent, exist_ok=True)
+fd, tmp = tempfile.mkstemp(prefix=".golden-receipt.", dir=parent)
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+PY
+    fi
+    echo "candidate_sha256=$CAND_SHA"
+    echo "qualifies_cutover: $QUALIFIES_CUTOVER"
+}
 
 # M1: Reject TMPDIR inside live /Volumes/InternalFast/build/{.locks,.state,.pools}
 BASE_TMP="${TMPDIR:-/tmp}"
@@ -48,16 +120,57 @@ for sub in (".locks", ".state", ".pools"):
         sys.exit(1)
 PY
 
-TMP_ROOT="$(mktemp -d "${BASE_TMP%/}/xbb-host-golden.XXXXXX")"
+TMP_ROOT="$(mktemp -d "${BASE_TMP%/}/xbb-host-golden.XXXXXX")" || { echo "FAIL: mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
 ROOT_CAND="$TMP_ROOT/root-cand"
 ROOT_REF="$TMP_ROOT/root-ref"
 ROOT_INTEROP="$TMP_ROOT/root-interop"
 FAKE_BIN="$TMP_ROOT/fake-bin"
-mkdir -p "$ROOT_CAND" "$ROOT_REF" "$ROOT_INTEROP" "$FAKE_BIN"
+CHILD_TMP="$TMP_ROOT/child-tmp"
+CAP_DIR="$TMP_ROOT/captures"
+mkdir -p "$ROOT_CAND" "$ROOT_REF" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" "$CAP_DIR" \
+    || { echo "FAIL: mkdir temp subdirs failed" >&2; exit 1; }
 
-QUALIFIES_CUTOVER=true
+# Scrub ALL EYEBUILD_* and XBB_* variables and pin isolated TMPDIR for every launch (M1).
+run_clean() {
+    local target_root="$1" target_bin="$2" extra_env="$3"
+    shift 3
+    /usr/bin/python3 -B - "$target_root" "$target_bin" "$CHILD_TMP" "$extra_env" "$@" <<'PY'
+import os, subprocess, sys
+root, binary, child_tmp, extra_kv = sys.argv[1:5]
+args = sys.argv[5:]
+env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
+env["EYEBUILD_ROOT"] = root
+env["EYEBUILD_DOCTOR_SKIP_LAUNCHCTL"] = "1"
+env["TMPDIR"] = child_tmp
+if extra_kv:
+    for pair in extra_kv.split("\x1f"):
+        if "=" in pair:
+            k, v = pair.split("=", 1)
+            env[k] = v
+p = subprocess.run([binary, *args], env=env)
+sys.exit(p.returncode)
+PY
+}
+
+run_cand() {
+    run_clean "$ROOT_CAND" "$CAND_BIN" "XBB_GOVERNOR=0"$'\x1f'"XBB_CAS=0" "$@"
+}
+
+run_cand_env() {
+    local extra="$1"; shift
+    run_clean "$ROOT_CAND" "$CAND_BIN" "XBB_GOVERNOR=0"$'\x1f'"XBB_CAS=0"$'\x1f'"$extra" "$@"
+}
+
+run_ref() {
+    run_clean "$ROOT_REF" "$REF_BIN" "" "$@"
+}
+
+run_ref_env() {
+    local extra="$1"; shift
+    run_clean "$ROOT_REF" "$REF_BIN" "$extra" "$@"
+}
 
 norm() {
     local root="$1"
@@ -76,8 +189,10 @@ sys.stdout.write(text)
 ' "$root"
 }
 
-fail() {
-    echo "qualifies_cutover=false"
+fail_parity() {
+    QUALIFIES_CUTOVER=false
+    FAILURE_KIND="parity_fail"
+    write_receipt "false" 1 "parity_fail"
     echo "FAIL: $*" >&2
     exit 1
 }
@@ -85,11 +200,19 @@ fail() {
 assert_eq() {
     local label="$1" a="$2" b="$3"
     if [ "$a" != "$b" ]; then
-        echo "qualifies_cutover=false"
         echo "FAIL [$label]: mismatch" >&2
         echo "  CAND: $a" >&2
         echo "  REF:  $b" >&2
-        exit 1
+        fail_parity "$label mismatch"
+    fi
+}
+
+assert_files_eq() {
+    local label="$1" f_cand="$2" f_ref="$3"
+    if ! cmp -s "$f_cand" "$f_ref"; then
+        echo "FAIL [$label]: byte mismatch between $f_cand and $f_ref" >&2
+        diff -u "$f_ref" "$f_cand" >&2 || true
+        fail_parity "$label byte mismatch"
     fi
 }
 
@@ -122,51 +245,53 @@ done
 SH
 chmod +x "$FAKE_BIN/swift"
 
-run_cand() {
-    env -u XBB_GOVERNOR -u XBB_CAS -u EYEBUILD_NO_GLOBAL_LOCK -u EYEBUILD_RAW_PASSTHROUGH -u EYEBUILD_SEAT \
-        EYEBUILD_ROOT="$ROOT_CAND" EYEBUILD_DOCTOR_SKIP_LAUNCHCTL=1 XBB_GOVERNOR=0 XBB_CAS=0 "$CAND_BIN" "$@"
-}
-run_ref() {
-    env -u XBB_GOVERNOR -u XBB_CAS -u EYEBUILD_NO_GLOBAL_LOCK -u EYEBUILD_RAW_PASSTHROUGH -u EYEBUILD_SEAT \
-        EYEBUILD_ROOT="$ROOT_REF" EYEBUILD_DOCTOR_SKIP_LAUNCHCTL=1 "$REF_BIN" "$@"
-}
-
-echo "==> 1. help / -h / --help / no-args & unknown command (exact text & exit 2)"
+echo "==> 1. help / -h / --help / no-args & unknown command (byte-exact files & exit 2)"
 for flag in "help" "-h" "--help"; do
-    out_c="$(run_cand "$flag")"
-    out_r="$(run_ref "$flag")"
-    [ -n "$out_c" ] || fail "empty usage for $flag"
-    assert_eq "usage $flag" "$out_c" "$out_r"
+    run_cand "$flag" > "$CAP_DIR/help-c.out"
+    run_ref "$flag" > "$CAP_DIR/help-r.out"
+    [ -s "$CAP_DIR/help-c.out" ] || fail_parity "empty usage for $flag"
+    assert_files_eq "usage $flag bytes" "$CAP_DIR/help-c.out" "$CAP_DIR/help-r.out"
 done
-out_c="$(run_cand)"
-out_r="$(run_ref)"
-assert_eq "usage no-args" "$out_c" "$out_r"
+run_cand > "$CAP_DIR/noarg-c.out"
+run_ref > "$CAP_DIR/noarg-r.out"
+assert_files_eq "usage no-args bytes" "$CAP_DIR/noarg-c.out" "$CAP_DIR/noarg-r.out"
 
 set +e
-err_c="$(run_cand no-such-subcommand 2>&1 >/dev/null)"; rc_c=$?
-err_r="$(run_ref no-such-subcommand 2>&1 >/dev/null)"; rc_r=$?
+run_cand no-such-subcommand > /dev/null 2> "$CAP_DIR/unk-c.err"; rc_c=$?
+run_ref no-such-subcommand > /dev/null 2> "$CAP_DIR/unk-r.err"; rc_r=$?
 set -e
-[ "$rc_c" -eq 2 ] && [ "$rc_r" -eq 2 ] || fail "unknown command exit: cand=$rc_c ref=$rc_r"
-assert_eq "unknown command stderr" "$err_c" "$err_r"
-echo "  PASS (exact help & unknown command exit=2)"
+[ "$rc_c" -eq 2 ] && [ "$rc_r" -eq 2 ] || fail_parity "unknown command exit: cand=$rc_c ref=$rc_r"
+assert_files_eq "unknown command stderr bytes" "$CAP_DIR/unk-c.err" "$CAP_DIR/unk-r.err"
+echo "  PASS (byte-exact help & unknown command exit=2)"
 
-echo "==> 2. dir <purpose>, exact marker content, reserved 'xcode', invalid name, unmarked adoption refusal"
+echo "==> 2. dir <purpose>, exact marker bytes (timestamp-only norm), reserved 'xcode', guards"
 p_c="$(run_cand -p GoldenProj dir alpha)"
 p_r="$(run_ref -p GoldenProj dir alpha)"
 assert_eq "dir path" "$(printf '%s' "$p_c" | norm "$ROOT_CAND")" "$(printf '%s' "$p_r" | norm "$ROOT_REF")"
-[ -f "$p_c/.eyebuild" ] && [ -f "$p_r/.eyebuild" ] || fail "missing .eyebuild marker"
-mk_c="$(cat "$p_c/.eyebuild" | norm "$ROOT_CAND")"
-mk_r="$(cat "$p_r/.eyebuild" | norm "$ROOT_REF")"
-assert_eq ".eyebuild marker content" "$mk_c" "$mk_r"
-printf '%s\n' "$mk_c" | grep -q '^created=<ISO8601>$' || fail "marker missing created=<ISO8601>: $mk_c"
-printf '%s\n' "$mk_c" | grep -q '^source=' || fail "marker missing source=: $mk_c"
+[ -f "$p_c/.eyebuild" ] && [ -f "$p_r/.eyebuild" ] || fail_parity "missing .eyebuild marker"
+
+# M6: Normalize ONLY the created=<ISO8601> timestamp; compare exact bytes including trailing newline.
+/usr/bin/python3 -B - "$p_c/.eyebuild" "$p_r/.eyebuild" <<'PY'
+import re, sys
+ts_re = re.compile(rb"^created=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n", re.M)
+raw_c = open(sys.argv[1], "rb").read()
+raw_r = open(sys.argv[2], "rb").read()
+if not ts_re.search(raw_c) or not ts_re.search(raw_r):
+    print(f"FAIL: marker missing ISO8601 created= line: cand={raw_c!r} ref={raw_r!r}", file=sys.stderr)
+    sys.exit(1)
+norm_c = ts_re.sub(b"created=<ISO8601>\n", raw_c, count=1)
+norm_r = ts_re.sub(b"created=<ISO8601>\n", raw_r, count=1)
+if norm_c != norm_r or b"source=" not in norm_c or not norm_c.endswith(b"\n"):
+    print(f"FAIL: marker byte mismatch cand={norm_c!r} ref={norm_r!r}", file=sys.stderr)
+    sys.exit(1)
+PY
 
 for bad in "xcode" "bad/name" "../escape"; do
     set +e
     run_cand -p GoldenProj dir "$bad" >/dev/null 2>&1; rc_c=$?
     run_ref -p GoldenProj dir "$bad" >/dev/null 2>&1; rc_r=$?
     set -e
-    [ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail "invalid dir '$bad' exit: cand=$rc_c ref=$rc_r"
+    [ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail_parity "invalid dir '$bad' exit: cand=$rc_c ref=$rc_r"
 done
 
 mkdir -p "$ROOT_CAND/GoldenProj/unmarked" "$ROOT_REF/GoldenProj/unmarked"
@@ -176,125 +301,141 @@ set +e
 run_cand -p GoldenProj dir unmarked >/dev/null 2>&1; rc_c=$?
 run_ref -p GoldenProj dir unmarked >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail "unmarked adoption exit: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail_parity "unmarked adoption exit: cand=$rc_c ref=$rc_r"
 rm -rf "$ROOT_CAND/GoldenProj/unmarked" "$ROOT_REF/GoldenProj/unmarked"
-echo "  PASS (dir contract, marker bytes & guards)"
+echo "  PASS (dir contract, byte-exact marker & guards)"
 
 echo "==> 3. xcodebuild <purpose> -- ... (argv injection, caller override, test resultBundle, query bypass)"
 for pools in 0 1; do
-    xc_c="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_POOLS="$pools" EYEBUILD_QUIET=1 run_cand -p GoldenProj xcodebuild xc1 -- -project App.xcodeproj -scheme App build 2>/dev/null | norm "$ROOT_CAND")"
-    xc_r="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_POOLS="$pools" EYEBUILD_QUIET=1 run_ref -p GoldenProj xcodebuild xc1 -- -project App.xcodeproj -scheme App build 2>/dev/null | norm "$ROOT_REF")"
+    xc_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=$pools"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj xcodebuild xc1 -- -project App.xcodeproj -scheme App build 2>/dev/null | norm "$ROOT_CAND")"
+    xc_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=$pools"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj xcodebuild xc1 -- -project App.xcodeproj -scheme App build 2>/dev/null | norm "$ROOT_REF")"
     assert_eq "xcodebuild argv pools=$pools" "$xc_c" "$xc_r"
 done
 
-xo_c="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_POOLS=0 EYEBUILD_QUIET=1 run_cand -p GoldenProj xcodebuild xc1 -- -derivedDataPath /custom/dd SYMROOT=/custom/sym build 2>/dev/null | norm "$ROOT_CAND")"
-xo_r="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_POOLS=0 EYEBUILD_QUIET=1 run_ref -p GoldenProj xcodebuild xc1 -- -derivedDataPath /custom/dd SYMROOT=/custom/sym build 2>/dev/null | norm "$ROOT_REF")"
+xo_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=0"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj xcodebuild xc1 -- -derivedDataPath /custom/dd SYMROOT=/custom/sym build 2>/dev/null | norm "$ROOT_CAND")"
+xo_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=0"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj xcodebuild xc1 -- -derivedDataPath /custom/dd SYMROOT=/custom/sym build 2>/dev/null | norm "$ROOT_REF")"
 assert_eq "xcodebuild caller override" "$xo_c" "$xo_r"
 
-xt_c="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_POOLS=0 EYEBUILD_QUIET=1 run_cand -p GoldenProj xcodebuild xc1 -- -scheme App test 2>/dev/null | norm "$ROOT_CAND")"
-xt_r="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_POOLS=0 EYEBUILD_QUIET=1 run_ref -p GoldenProj xcodebuild xc1 -- -scheme App test 2>/dev/null | norm "$ROOT_REF")"
+xt_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=0"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj xcodebuild xc1 -- -scheme App test 2>/dev/null | norm "$ROOT_CAND")"
+xt_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=0"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj xcodebuild xc1 -- -scheme App test 2>/dev/null | norm "$ROOT_REF")"
 assert_eq "xcodebuild test resultBundlePath" "$xt_c" "$xt_r"
-printf '%s\n' "$xt_c" | grep -q -- '-resultBundlePath' || fail "missing -resultBundlePath for test"
+printf '%s\n' "$xt_c" | grep -q -- '-resultBundlePath' || fail_parity "missing -resultBundlePath for test"
 
-EYEBUILD_ROOT="$ROOT_INTEROP" EYEBUILD_QUIET=1 "$CAND_BIN" -p HoldProj run hold -- /bin/sleep 2 >/dev/null 2>&1 &
-hold_pid=$!
-/usr/bin/python3 -B - "$ROOT_INTEROP/.locks/global-build.lock.owner" <<'PY'
-import os, sys, time
-p = sys.argv[1]
-deadline = time.monotonic() + 5.0
-while time.monotonic() < deadline:
-    if os.path.isfile(p):
-        sys.exit(0)
-    time.sleep(0.02)
-print(f"FAIL: lock owner never appeared at {p}", file=sys.stderr)
-sys.exit(1)
+# Bounded read-only query bypass check with scrubbed env + guaranteed holder cleanup
+/usr/bin/python3 -B - "$CAND_BIN" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" <<'PY'
+import os, subprocess, sys, time
+cbin, root, fbin, ctmp = sys.argv[1:5]
+base_env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
+base_env.update(EYEBUILD_ROOT=root, EYEBUILD_QUIET="1", TMPDIR=ctmp, XBB_GOVERNOR="0", XBB_CAS="0")
+owner = os.path.join(root, ".locks", "global-build.lock.owner")
+if os.path.exists(owner): os.unlink(owner)
+holder = subprocess.Popen([cbin, "-p", "HoldProj", "run", "hold", "--", "/bin/sleep", "3"],
+                          env=base_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not os.path.isfile(owner):
+        if holder.poll() is not None:
+            print("FAIL: query-bypass holder exited prematurely", file=sys.stderr)
+            sys.exit(1)
+        time.sleep(0.02)
+    if not os.path.isfile(owner):
+        print("FAIL: query-bypass owner file did not appear", file=sys.stderr)
+        sys.exit(1)
+    qenv = dict(base_env, PATH=f"{fbin}:{base_env.get('PATH', '/usr/bin:/bin')}")
+    t0 = time.monotonic()
+    p = subprocess.run([cbin, "-p", "GoldenProj", "xcodebuild", "xc1", "--", "-list", "-json"],
+                       env=qenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    if p.returncode != 0 or dt_ms >= 1000:
+        print(f"FAIL: xcodebuild -list rc={p.returncode} elapsed={dt_ms}ms", file=sys.stderr)
+        sys.exit(1)
+finally:
+    holder.terminate()
+    try: holder.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        holder.kill(); holder.wait(timeout=2)
 PY
-t0="$(/usr/bin/python3 -B -c 'import time; print(int(time.time()*1000))')"
-PATH="$FAKE_BIN:$PATH" EYEBUILD_ROOT="$ROOT_INTEROP" EYEBUILD_QUIET=1 "$CAND_BIN" -p GoldenProj xcodebuild xc1 -- -list -json >/dev/null 2>&1
-t1="$(/usr/bin/python3 -B -c 'import time; print(int(time.time()*1000))')"
-kill "$hold_pid" 2>/dev/null || true
-wait "$hold_pid" 2>/dev/null || true
-[ $((t1 - t0)) -lt 1000 ] || fail "xcodebuild -list blocked on global lock ($((t1 - t0))ms)"
 echo "  PASS (xcodebuild argv parity, overrides, resultBundle, query bypass)"
 
 echo "==> 4. swift <purpose> -- ... (--scratch-path injection, --version bypass, caller override)"
-sw_c="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_INDEX=1 EYEBUILD_QUIET=1 run_cand -p GoldenProj swift sw1 -- build -c debug 2>/dev/null | norm "$ROOT_CAND")"
-sw_r="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_INDEX=1 EYEBUILD_QUIET=1 run_ref -p GoldenProj swift sw1 -- build -c debug 2>/dev/null | norm "$ROOT_REF")"
+sw_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_INDEX=1"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj swift sw1 -- build -c debug 2>/dev/null | norm "$ROOT_CAND")"
+sw_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_INDEX=1"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj swift sw1 -- build -c debug 2>/dev/null | norm "$ROOT_REF")"
 assert_eq "swift build argv" "$sw_c" "$sw_r"
-printf '%s\n' "$sw_c" | grep -q -- '--scratch-path' || fail "missing --scratch-path"
+printf '%s\n' "$sw_c" | grep -q -- '--scratch-path' || fail_parity "missing --scratch-path"
 
-swv_c="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_QUIET=1 run_cand -p GoldenProj swift sw1 -- --version 2>/dev/null | norm "$ROOT_CAND")"
-swv_r="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_QUIET=1 run_ref -p GoldenProj swift sw1 -- --version 2>/dev/null | norm "$ROOT_REF")"
+swv_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj swift sw1 -- --version 2>/dev/null | norm "$ROOT_CAND")"
+swv_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj swift sw1 -- --version 2>/dev/null | norm "$ROOT_REF")"
 assert_eq "swift --version bypass" "$swv_c" "$swv_r"
-! printf '%s\n' "$swv_c" | grep -q -- '--scratch-path' || fail "--version must not inject --scratch-path"
+! printf '%s\n' "$swv_c" | grep -q -- '--scratch-path' || fail_parity "--version must not inject --scratch-path"
 
-swo_c="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_INDEX=1 EYEBUILD_QUIET=1 run_cand -p GoldenProj swift sw1 -- build --scratch-path /custom/sp 2>/dev/null | norm "$ROOT_CAND")"
-swo_r="$(PATH="$FAKE_BIN:$PATH" EYEBUILD_INDEX=1 EYEBUILD_QUIET=1 run_ref -p GoldenProj swift sw1 -- build --scratch-path /custom/sp 2>/dev/null | norm "$ROOT_REF")"
+swo_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_INDEX=1"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj swift sw1 -- build --scratch-path /custom/sp 2>/dev/null | norm "$ROOT_CAND")"
+swo_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_INDEX=1"$'\x1f'"EYEBUILD_QUIET=1" -p GoldenProj swift sw1 -- build --scratch-path /custom/sp 2>/dev/null | norm "$ROOT_REF")"
 assert_eq "swift caller --scratch-path override" "$swo_c" "$swo_r"
 echo "  PASS (swift parity)"
 
 echo "==> 5. run <purpose> -- <cmd> (env exports, stderr banner, exit 42/126/127 & signal 128+15)"
-env_c="$(EYEBUILD_QUIET=1 run_cand -p GoldenProj run r1 -- /bin/sh -c 'printf "DIR=%s\nCARGO=%s\nGOCACHE=%s\nHELD=%s\nTOKEN=%s\nRUNID=%s\n" "$EYEBUILD_DIR" "$CARGO_TARGET_DIR" "$GOCACHE" "$EYEBUILD_GLOBAL_LOCK_HELD" "${EYEBUILD_GLOBAL_LOCK_TOKEN:+set}" "${EYEBUILD_RUN_ID:+set}"' 2>/dev/null | norm "$ROOT_CAND")"
-env_r="$(EYEBUILD_QUIET=1 run_ref -p GoldenProj run r1 -- /bin/sh -c 'printf "DIR=%s\nCARGO=%s\nGOCACHE=%s\nHELD=%s\nTOKEN=%s\nRUNID=%s\n" "$EYEBUILD_DIR" "$CARGO_TARGET_DIR" "$GOCACHE" "$EYEBUILD_GLOBAL_LOCK_HELD" "${EYEBUILD_GLOBAL_LOCK_TOKEN:+set}" "${EYEBUILD_RUN_ID:+set}"' 2>/dev/null | norm "$ROOT_REF")"
+env_c="$(run_cand_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /bin/sh -c 'printf "DIR=%s\nCARGO=%s\nGOCACHE=%s\nHELD=%s\nTOKEN=%s\nRUNID=%s\n" "$EYEBUILD_DIR" "$CARGO_TARGET_DIR" "$GOCACHE" "$EYEBUILD_GLOBAL_LOCK_HELD" "${EYEBUILD_GLOBAL_LOCK_TOKEN:+set}" "${EYEBUILD_RUN_ID:+set}"' 2>/dev/null | norm "$ROOT_CAND")"
+env_r="$(run_ref_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /bin/sh -c 'printf "DIR=%s\nCARGO=%s\nGOCACHE=%s\nHELD=%s\nTOKEN=%s\nRUNID=%s\n" "$EYEBUILD_DIR" "$CARGO_TARGET_DIR" "$GOCACHE" "$EYEBUILD_GLOBAL_LOCK_HELD" "${EYEBUILD_GLOBAL_LOCK_TOKEN:+set}" "${EYEBUILD_RUN_ID:+set}"' 2>/dev/null | norm "$ROOT_REF")"
 assert_eq "run env exports" "$env_c" "$env_r"
 
 banner_c="$(run_cand -p GoldenProj run r1 -- /usr/bin/true 2>&1 >/dev/null | norm "$ROOT_CAND")"
 banner_r="$(run_ref -p GoldenProj run r1 -- /usr/bin/true 2>&1 >/dev/null | norm "$ROOT_REF")"
 assert_eq "run stderr banner" "$banner_c" "$banner_r"
-[[ "$banner_c" == "eyebuild: <ROOT>/GoldenProj/r1" ]] || fail "unexpected banner: $banner_c"
+[ "$banner_c" = "eyebuild: <ROOT>/GoldenProj/r1" ] || fail_parity "unexpected banner: $banner_c"
 
 set +e
-EYEBUILD_QUIET=1 run_cand -p GoldenProj run r1 -- /bin/sh -c 'exit 42' 2>/dev/null; rc_c=$?
-EYEBUILD_QUIET=1 run_ref -p GoldenProj run r1 -- /bin/sh -c 'exit 42' 2>/dev/null; rc_r=$?
+run_cand_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /bin/sh -c 'exit 42' 2>/dev/null; rc_c=$?
+run_ref_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /bin/sh -c 'exit 42' 2>/dev/null; rc_r=$?
 set -e
-[ "$rc_c" -eq 42 ] && [ "$rc_r" -eq 42 ] || fail "exit passthrough 42: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 42 ] && [ "$rc_r" -eq 42 ] || fail_parity "exit passthrough 42: cand=$rc_c ref=$rc_r"
 
 NON_EXEC="$TMP_ROOT/not-executable.sh"
 printf '#!/bin/sh\necho hi\n' > "$NON_EXEC"
 chmod 0644 "$NON_EXEC"
 set +e
-EYEBUILD_QUIET=1 run_cand -p GoldenProj run r1 -- "$NON_EXEC" >/dev/null 2>&1; rc_c=$?
-EYEBUILD_QUIET=1 run_ref -p GoldenProj run r1 -- "$NON_EXEC" >/dev/null 2>&1; rc_r=$?
+run_cand_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- "$NON_EXEC" >/dev/null 2>&1; rc_c=$?
+run_ref_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- "$NON_EXEC" >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 126 ] && [ "$rc_r" -eq 126 ] || fail "non-executable exit 126: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 126 ] && [ "$rc_r" -eq 126 ] || fail_parity "non-executable exit 126: cand=$rc_c ref=$rc_r"
 
 set +e
-EYEBUILD_QUIET=1 run_cand -p GoldenProj run r1 -- /nonexistent/eyebuild-golden-cmd >/dev/null 2>&1; rc_c=$?
-EYEBUILD_QUIET=1 run_ref -p GoldenProj run r1 -- /nonexistent/eyebuild-golden-cmd >/dev/null 2>&1; rc_r=$?
+run_cand_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /nonexistent/eyebuild-golden-cmd >/dev/null 2>&1; rc_c=$?
+run_ref_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /nonexistent/eyebuild-golden-cmd >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 127 ] && [ "$rc_r" -eq 127 ] || fail "missing exec exit 127: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 127 ] && [ "$rc_r" -eq 127 ] || fail_parity "missing exec exit 127: cand=$rc_c ref=$rc_r"
 
 set +e
-EYEBUILD_QUIET=1 run_cand -p GoldenProj run r1 -- /bin/sh -c 'kill -TERM $$' >/dev/null 2>&1; rc_c=$?
-EYEBUILD_QUIET=1 run_ref -p GoldenProj run r1 -- /bin/sh -c 'kill -TERM $$' >/dev/null 2>&1; rc_r=$?
+run_cand_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /bin/sh -c 'kill -TERM $$' >/dev/null 2>&1; rc_c=$?
+run_ref_env "EYEBUILD_QUIET=1" -p GoldenProj run r1 -- /bin/sh -c 'kill -TERM $$' >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 143 ] && [ "$rc_r" -eq 143 ] || fail "signal SIGTERM exit 143: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 143 ] && [ "$rc_r" -eq 143 ] || fail_parity "signal SIGTERM exit 143: cand=$rc_c ref=$rc_r"
 echo "  PASS (run contract, exit 42/126/127 & signal 143 passthrough)"
 
-echo "==> 6. list [--all] [--json] (PhoneHub regex, text parity & JSON schema)"
+echo "==> 6. list [--all] [--json] (PhoneHub regex, row/size/order byte parity & JSON schema)"
 dd if=/dev/zero of="$p_c/blob.bin" bs=1024 count=64 2>/dev/null
 dd if=/dev/zero of="$p_r/blob.bin" bs=1024 count=64 2>/dev/null
-list_c="$(run_cand -p GoldenProj list)"
-list_r="$(run_ref -p GoldenProj list)"
-/usr/bin/python3 -B - "$list_c" "$list_r" <<'PY'
+run_cand -p GoldenProj list > "$CAP_DIR/list-c.out"
+run_ref -p GoldenProj list > "$CAP_DIR/list-r.out"
+/usr/bin/python3 -B - "$CAP_DIR/list-c.out" "$CAP_DIR/list-r.out" <<'PY'
 import re, sys
 pat = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*([BKMGTP])?i?B?\s+\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s+([^/\s][^/]*/[^/]+?)\s*$')
-keys = []
-for label, out in [("cand", sys.argv[1]), ("ref", sys.argv[2])]:
-    lines = [ln for ln in out.splitlines() if ln.strip()]
+date_re = re.compile(rb"\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}")
+raw_c = open(sys.argv[1], "rb").read()
+raw_r = open(sys.argv[2], "rb").read()
+for label, raw in [("cand", raw_c), ("ref", raw_r)]:
+    lines = [ln for ln in raw.decode("utf-8").splitlines() if ln.strip()]
     if not lines:
         print(f"FAIL: {label} list empty", file=sys.stderr)
         sys.exit(1)
-    parsed = []
     for ln in lines:
-        m = pat.match(ln)
-        if not m:
+        if not pat.match(ln):
             print(f"FAIL: {label} PhoneHub regex rejected: {ln!r}", file=sys.stderr)
             sys.exit(1)
-        parsed.append(m.group(3))
-    keys.append(sorted(parsed))
-if keys[0] != keys[1]:
-    print(f"FAIL: list text keys mismatch cand={keys[0]} ref={keys[1]}", file=sys.stderr)
+# M6: Compare exact row order, displayed sizes, and trailing newline (date-only normalized).
+norm_c = date_re.sub(b"<DATE>", raw_c)
+norm_r = date_re.sub(b"<DATE>", raw_r)
+if norm_c != norm_r:
+    print(f"FAIL: list text row/size/order mismatch:\nCAND: {norm_c!r}\nREF:  {norm_r!r}", file=sys.stderr)
     sys.exit(1)
 PY
 list_jc="$(run_cand list --all --json)"
@@ -312,11 +453,11 @@ for row in c:
     if missing:
         print(f"FAIL: missing list json keys: {missing}", file=sys.stderr)
         sys.exit(1)
-if sorted(x["key"] for x in c) != sorted(x["key"] for x in r):
-    print("FAIL: list json keys differ", file=sys.stderr)
+if [x["key"] for x in c] != [x["key"] for x in r]:
+    print("FAIL: list json key order differs", file=sys.stderr)
     sys.exit(1)
 PY
-echo "  PASS (list text & JSON parity)"
+echo "  PASS (list row/size/order & JSON parity)"
 
 echo "==> 7. rm & prune [--days N] [--all]"
 old_c="$(run_cand -p GoldenProj dir stale-dir)"
@@ -335,19 +476,19 @@ PY
 pr_c="$(run_cand -p GoldenProj prune --days 3 | norm "$ROOT_CAND")"
 pr_r="$(run_ref -p GoldenProj prune --days 3 | norm "$ROOT_REF")"
 assert_eq "prune output" "$pr_c" "$pr_r"
-[ ! -d "$old_c" ] && [ ! -d "$old_r" ] || fail "prune did not remove stale-dir"
-[ -d "$p_c" ] && [ -d "$p_r" ] || fail "prune wrongly removed fresh alpha dir"
+[ ! -d "$old_c" ] && [ ! -d "$old_r" ] || fail_parity "prune did not remove stale-dir"
+[ -d "$p_c" ] && [ -d "$p_r" ] || fail_parity "prune wrongly removed fresh alpha dir"
 
 rm_c="$(run_cand -p GoldenProj rm alpha | norm "$ROOT_CAND")"
 rm_r="$(run_ref -p GoldenProj rm alpha | norm "$ROOT_REF")"
 assert_eq "rm output" "$rm_c" "$rm_r"
-[[ "$rm_c" == "removed <ROOT>/GoldenProj/alpha" ]] || fail "unexpected rm text: $rm_c"
+[ "$rm_c" = "removed <ROOT>/GoldenProj/alpha" ] || fail_parity "unexpected rm text: $rm_c"
 echo "  PASS (rm & prune parity)"
 
 echo "==> 8. usage [--json] & clean [--dry-run] [--background]"
 usage_c="$(run_cand usage)"
 usage_r="$(run_ref usage)"
-printf '%s\n' "$usage_c" | grep -q 'Filesystem' || fail "usage text missing df header"
+printf '%s\n' "$usage_c" | grep -q 'Filesystem' || fail_parity "usage text missing df header"
 usage_jc="$(run_cand usage --json)"
 usage_jr="$(run_ref usage --json)"
 /usr/bin/python3 -B - "$usage_jc" "$usage_jr" <<'PY'
@@ -361,17 +502,18 @@ PY
 
 cd_c="$(run_cand clean --dry-run 2>/dev/null)"
 cd_r="$(run_ref clean --dry-run 2>/dev/null)"
-[[ "$cd_c" == free:* ]] && [[ "$cd_r" == free:* ]] || fail "clean --dry-run stdout: cand='$cd_c' ref='$cd_r'"
+case "$cd_c" in free:*) ;; *) fail_parity "clean --dry-run stdout: cand='$cd_c'" ;; esac
+case "$cd_r" in free:*) ;; *) fail_parity "clean --dry-run stdout: ref='$cd_r'" ;; esac
 
 bg_c="$(run_cand clean --background)"
 bg_r="$(run_ref clean --background)"
-[ -z "$bg_c" ] && [ -z "$bg_r" ] || fail "clean --background printed stdout"
+[ -z "$bg_c" ] && [ -z "$bg_r" ] || fail_parity "clean --background printed stdout"
 
 set +e
 run_cand clean --bogus-flag >/dev/null 2>&1; rc_c=$?
 run_ref clean --bogus-flag >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail "clean unknown flag exit: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail_parity "clean unknown flag exit: cand=$rc_c ref=$rc_r"
 echo "  PASS (usage & clean parity)"
 
 echo "==> 9. seat [list|add|rm] [--json] & --seat flag"
@@ -383,7 +525,7 @@ set +e
 run_cand seat add global GoldenProj >/dev/null 2>&1; rc_c=$?
 run_ref seat add global GoldenProj >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail "seat add global must exit 1: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail_parity "seat add global must exit 1: cand=$rc_c ref=$rc_r"
 
 sa_c="$(run_cand seat add s1 GoldenProj)"
 sa_r="$(run_ref seat add s1 GoldenProj)"
@@ -417,55 +559,73 @@ for key in ("state", "processes", "seats"):
 if not (c["state"] == r["state"] == "free"):
     print(f"FAIL: lock status not free: cand={c['state']} ref={r['state']}", file=sys.stderr)
     sys.exit(1)
-print(len(r["processes"]))
+print(max(len(c["processes"]), len(r["processes"])))
 PY
 )"
 lst_c="$(run_cand lock status)"
 lst_r="$(run_ref lock status)"
-printf '%s\n' "$lst_c" | grep -q '^build lock: free$' || fail "lock status text: $lst_c"
-printf '%s\n' "$lst_r" | grep -q '^build lock: free$' || fail "ref lock status text: $lst_r"
+printf '%s\n' "$lst_c" | grep -q '^build lock: free$' || fail_parity "lock status text: $lst_c"
+printf '%s\n' "$lst_r" | grep -q '^build lock: free$' || fail_parity "ref lock status text: $lst_r"
 
 set +e
 run_cand lock missing-sep >/dev/null 2>&1; rc_c=$?
 run_ref lock missing-sep >/dev/null 2>&1; rc_r=$?
 set -e
-[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail "lock missing -- exit: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 1 ] && [ "$rc_r" -eq 1 ] || fail_parity "lock missing -- exit: cand=$rc_c ref=$rc_r"
 
 if [ "$host_external_count" -eq 0 ]; then
-    lk_c="$(run_cand lock golden-lk -- /bin/echo ok-lock)"
-    lk_r="$(run_ref lock golden-lk -- /bin/echo ok-lock)"
-    assert_eq "lock echo" "$lk_c" "$lk_r"
-    set +e
-    run_cand lock golden-lk-42 -- /bin/sh -c 'exit 42' >/dev/null 2>&1; rc_c=$?
-    run_ref lock golden-lk-42 -- /bin/sh -c 'exit 42' >/dev/null 2>&1; rc_r=$?
-    set -e
-    [ "$rc_c" -eq 42 ] && [ "$rc_r" -eq 42 ] || fail "lock exit 42: cand=$rc_c ref=$rc_r"
-    echo "  PASS (lock status & live unnested lock parity)"
+    # M6: Bounded 15 s outer deadline around live lock parity tests
+    /usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_CAND" "$ROOT_REF" "$CHILD_TMP" <<'PY'
+import os, subprocess, sys
+cbin, rbin, rcand, rref, ctmp = sys.argv[1:6]
+def mk_env(root, is_cand):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
+    e.update(EYEBUILD_ROOT=root, EYEBUILD_DOCTOR_SKIP_LAUNCHCTL="1", TMPDIR=ctmp)
+    if is_cand:
+        e.update(XBB_GOVERNOR="0", XBB_CAS="0")
+    return e
+pc = subprocess.run([cbin, "lock", "golden-lk", "--", "/bin/echo", "ok-lock"], env=mk_env(rcand, True),
+                    capture_output=True, text=True, timeout=15)
+pr = subprocess.run([rbin, "lock", "golden-lk", "--", "/bin/echo", "ok-lock"], env=mk_env(rref, False),
+                    capture_output=True, text=True, timeout=15)
+if pc.returncode != 0 or pr.returncode != 0 or pc.stdout != pr.stdout:
+    print(f"FAIL: lock echo mismatch cand=({pc.returncode},{pc.stdout!r}) ref=({pr.returncode},{pr.stdout!r})", file=sys.stderr)
+    sys.exit(1)
+pc42 = subprocess.run([cbin, "lock", "golden-lk-42", "--", "/bin/sh", "-c", "exit 42"], env=mk_env(rcand, True),
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+pr42 = subprocess.run([rbin, "lock", "golden-lk-42", "--", "/bin/sh", "-c", "exit 42"], env=mk_env(rref, False),
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+if pc42.returncode != 42 or pr42.returncode != 42:
+    print(f"FAIL: lock exit 42 mismatch cand={pc42.returncode} ref={pr42.returncode}", file=sys.stderr)
+    sys.exit(1)
+PY
+    echo "  PASS (lock status & bounded live unnested lock parity)"
 else
+    BUSY_HOST=true
     QUALIFIES_CUTOVER=false
     if [ "$ALLOW_BUSY_HOST" -eq 0 ]; then
-        echo "qualifies_cutover=false"
+        write_receipt "false" 2 "busy_host"
         echo "INCOMPLETE: $host_external_count external host build process(es) active; cannot run strict live lock parity test (pass --allow-busy-host for non-qualifying diagnostic run)" >&2
         exit 2
     fi
-    echo "  DIAG-BUSY-HOST: skipped unnested live lock wait ($host_external_count active host build(s); qualifies_cutover=false)"
+    echo "  DIAG-BUSY-HOST: skipped unnested live lock wait ($host_external_count active host build(s); qualifies_cutover: false)"
 fi
 
 echo "==> 11. xcode-check & xcode-pin"
 WD_CAND="$TMP_ROOT/wd-cand"
 WD_REF="$TMP_ROOT/wd-ref"
-cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$WD_CAND"
-cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$WD_REF"
+cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$WD_CAND" || fail_parity "cp WeatherDesk cand failed"
+cp -R "$REPO_DIR/Fixtures/WeatherDesk" "$WD_REF" || fail_parity "cp WeatherDesk ref failed"
 
 set +e
-chk_fail_c="$(PATH="$FAKE_BIN:$PATH" FAKE_XCODE_CHECK_MODE=fail run_cand xcode-check "$WD_CAND/WeatherDesk.xcodeproj" WeatherDesk)"; rc_c=$?
-chk_fail_r="$(PATH="$FAKE_BIN:$PATH" FAKE_XCODE_CHECK_MODE=fail run_ref xcode-check "$WD_REF/WeatherDesk.xcodeproj" WeatherDesk)"; rc_r=$?
+chk_fail_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=fail" xcode-check "$WD_CAND/WeatherDesk.xcodeproj" WeatherDesk)"; rc_c=$?
+chk_fail_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=fail" xcode-check "$WD_REF/WeatherDesk.xcodeproj" WeatherDesk)"; rc_r=$?
 set -e
-[ "$rc_c" -eq 3 ] && [ "$rc_r" -eq 3 ] || fail "xcode-check fail exit must be 3: cand=$rc_c ref=$rc_r"
+[ "$rc_c" -eq 3 ] && [ "$rc_r" -eq 3 ] || fail_parity "xcode-check fail exit must be 3: cand=$rc_c ref=$rc_r"
 assert_eq "xcode-check fail text" "$(printf '%s' "$chk_fail_c" | norm "$ROOT_CAND")" "$(printf '%s' "$chk_fail_r" | norm "$ROOT_REF")"
 
-chk_ok_c="$(PATH="$FAKE_BIN:$PATH" FAKE_XCODE_CHECK_MODE=ok FAKE_XCODE_OK_BASE="$ROOT_CAND/WeatherDesk" run_cand xcode-check "$WD_CAND/WeatherDesk.xcodeproj" WeatherDesk --json)"
-chk_ok_r="$(PATH="$FAKE_BIN:$PATH" FAKE_XCODE_CHECK_MODE=ok FAKE_XCODE_OK_BASE="$ROOT_REF/WeatherDesk" run_ref xcode-check "$WD_REF/WeatherDesk.xcodeproj" WeatherDesk --json)"
+chk_ok_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=ok"$'\x1f'"FAKE_XCODE_OK_BASE=$ROOT_CAND/WeatherDesk" xcode-check "$WD_CAND/WeatherDesk.xcodeproj" WeatherDesk --json)"
+chk_ok_r="$(run_ref_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"FAKE_XCODE_CHECK_MODE=ok"$'\x1f'"FAKE_XCODE_OK_BASE=$ROOT_REF/WeatherDesk" xcode-check "$WD_REF/WeatherDesk.xcodeproj" WeatherDesk --json)"
 /usr/bin/python3 -B - "$chk_ok_c" "$chk_ok_r" <<'PY'
 import json, sys
 c, r = json.loads(sys.argv[1]), json.loads(sys.argv[2])
@@ -480,8 +640,8 @@ PY
 
 pin_c="$(run_cand xcode-pin "$WD_CAND/WeatherDesk.xcodeproj" 2>/dev/null)"
 pin_r="$(run_ref xcode-pin "$WD_REF/WeatherDesk.xcodeproj" 2>/dev/null)"
-printf '%s\n' "$pin_c" | grep -q '^pinned ' || fail "xcode-pin output: $pin_c"
-printf '%s\n' "$pin_r" | grep -q '^pinned ' || fail "ref xcode-pin output: $pin_r"
+printf '%s\n' "$pin_c" | grep -q '^pinned ' || fail_parity "xcode-pin output: $pin_c"
+printf '%s\n' "$pin_r" | grep -q '^pinned ' || fail_parity "ref xcode-pin output: $pin_r"
 /usr/bin/python3 -B - "$WD_CAND" "$WD_REF" <<'PY'
 import os, plistlib, sys
 user = os.environ.get("USER") or os.getlogin()
@@ -498,7 +658,6 @@ PY
 echo "  PASS (xcode-check & xcode-pin parity)"
 
 echo "==> 12. status / last / history / insights / thrash hint / doctor --fix"
-# Seed 3 identical piped failures to exercise last, history, insights, AND thrash hint on stderr.
 thrash_err_c=""
 thrash_err_r=""
 for n in 1 2 3; do
@@ -507,8 +666,8 @@ for n in 1 2 3; do
     thrash_err_r="$(run_ref -p ObsProj run diag -- /bin/sh -c 'echo "Foo.swift:10:5: warning: unused variable [-Wunused-variable]"; echo "Foo.swift:12:1: error: cannot find foo in scope"; exit 1' 2>&1 >/dev/null)"
     set -e
 done
-printf '%s\n' "$thrash_err_c" | grep -q 'eyebuild: same failure 3x in ' || fail "candidate missing thrash hint: $thrash_err_c"
-printf '%s\n' "$thrash_err_r" | grep -q 'eyebuild: same failure 3x in ' || fail "reference missing thrash hint: $thrash_err_r"
+printf '%s\n' "$thrash_err_c" | grep -q 'eyebuild: same failure 3x in ' || fail_parity "candidate missing thrash hint: $thrash_err_c"
+printf '%s\n' "$thrash_err_r" | grep -q 'eyebuild: same failure 3x in ' || fail_parity "reference missing thrash hint: $thrash_err_r"
 assert_eq "thrash hint stderr" "$(printf '%s' "$thrash_err_c" | norm "$ROOT_CAND")" "$(printf '%s' "$thrash_err_r" | norm "$ROOT_REF")"
 
 st_jc="$(run_cand status --json)"
@@ -525,7 +684,7 @@ if not (c["lockState"] == r["lockState"] == "free"):
     sys.exit(1)
 PY
 st_tc="$(run_cand status)"
-printf '%s\n' "$st_tc" | grep -q '^build lock:' || fail "status text missing build lock line"
+printf '%s\n' "$st_tc" | grep -q '^build lock:' || fail_parity "status text missing build lock line"
 
 last_jc="$(run_cand -p ObsProj last diag --json)"
 last_jr="$(run_ref -p ObsProj last diag --json)"
@@ -555,7 +714,6 @@ ins_tc="$(run_cand -p ObsProj insights --days 14 | norm "$ROOT_CAND")"
 ins_tr="$(run_ref -p ObsProj insights --days 14 | norm "$ROOT_REF")"
 assert_eq "insights text" "$ins_tc" "$ins_tr"
 
-# Disposable doctor --fix stale hash lock test
 mkdir -p "$ROOT_CAND/.locks" "$ROOT_REF/.locks"
 : > "$ROOT_CAND/.locks/xcodebuild-deadbeef00000000.lock"
 : > "$ROOT_REF/.locks/xcodebuild-deadbeef00000000.lock"
@@ -563,9 +721,9 @@ set +e
 doc_jc="$(run_cand doctor --fix --json)"; rc_c=$?
 doc_jr="$(run_ref doctor --fix --json)"; rc_r=$?
 set -e
-[ "$rc_c" -eq "$rc_r" ] || fail "doctor --fix exit code mismatch: cand=$rc_c ref=$rc_r"
-[ ! -e "$ROOT_CAND/.locks/xcodebuild-deadbeef00000000.lock" ] || fail "candidate doctor --fix did not remove stale hash lock"
-[ ! -e "$ROOT_REF/.locks/xcodebuild-deadbeef00000000.lock" ] || fail "reference doctor --fix did not remove stale hash lock"
+[ "$rc_c" -eq "$rc_r" ] || fail_parity "doctor --fix exit code mismatch: cand=$rc_c ref=$rc_r"
+[ ! -e "$ROOT_CAND/.locks/xcodebuild-deadbeef00000000.lock" ] || fail_parity "candidate doctor --fix did not remove stale hash lock"
+[ ! -e "$ROOT_REF/.locks/xcodebuild-deadbeef00000000.lock" ] || fail_parity "reference doctor --fix did not remove stale hash lock"
 /usr/bin/python3 -B - "$doc_jc" "$doc_jr" <<'PY'
 import json, sys
 c, r = json.loads(sys.argv[1]), json.loads(sys.argv[2])
@@ -582,69 +740,91 @@ if not c_stale.get("fixed"):
 PY
 echo "  PASS (status, last, history, insights, thrash hint, doctor --fix parity)"
 
-echo "==> 13. Bidirectional flock interop (wait-line, readiness, bounded timeouts) + nested-lock reuse"
-check_interlock() {
-    local label="$1" holder_bin="$2" waiter_bin="$3" seat_flag="$4" owner_file="$5"
-    rm -f "$owner_file"
-    # shellcheck disable=SC2086
-    EYEBUILD_ROOT="$ROOT_INTEROP" EYEBUILD_QUIET=1 "$holder_bin" $seat_flag -p InteropA run hold -- /bin/sleep 1.2 >/dev/null 2>&1 &
-    local hpid=$!
-    # Wait for holder readiness (.owner written) with bounded 5 s timeout.
-    /usr/bin/python3 -B - "$owner_file" "$hpid" <<'PY'
-import os, sys, time
-owner, hpid = sys.argv[1], int(sys.argv[2])
-deadline = time.monotonic() + 5.0
-while time.monotonic() < deadline:
-    if os.path.isfile(owner):
-        sys.exit(0)
+echo "==> 13. Bidirectional flock interop (strict wait-line, readiness, bounded outer deadlines) + nested reuse"
+/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_INTEROP" "$CHILD_TMP" <<'PY'
+import os, re, subprocess, sys, time
+cand_bin, ref_bin, root, ctmp = sys.argv[1:5]
+wait_re = re.compile(r"^eyebuild: waiting for lock .+ held by [0-9]+ \| .+ \| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
+
+def clean_env(is_cand):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
+    e.update(EYEBUILD_ROOT=root, EYEBUILD_QUIET="1", TMPDIR=ctmp)
+    if is_cand:
+        e.update(XBB_GOVERNOR="0", XBB_CAS="0")
+    return e
+
+def norm_wait(line):
+    line = re.sub(r"held by [0-9]+ \|", "held by <PID> |", line)
+    line = re.sub(r"\| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$", "| <DATE>", line)
+    return line
+
+def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name):
+    owner_path = os.path.join(root, ".locks", owner_name)
+    if os.path.exists(owner_path):
+        os.unlink(owner_path)
+    holder = subprocess.Popen(
+        [hbin, *seat_args, "-p", "InteropA", "run", "hold", "--", "/bin/sleep", "1.2"],
+        env=clean_env(h_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
     try:
-        os.kill(hpid, 0)
-    except OSError:
-        print(f"FAIL: holder pid {hpid} exited prematurely before writing {owner}", file=sys.stderr)
-        sys.exit(1)
-    time.sleep(0.02)
-print(f"FAIL: holder did not write owner file {owner} within 5s", file=sys.stderr)
-sys.exit(1)
-PY
-    local waiter_err="$TMP_ROOT/waiter-err.log"
-    local elapsed
-    elapsed="$(/usr/bin/python3 -B - "$waiter_bin" "$ROOT_INTEROP" "$seat_flag" "$waiter_err" <<'PY'
-import os, subprocess, sys, time
-wbin, root, seat_flag, err_path = sys.argv[1:5]
-cmd = [wbin] + (seat_flag.split() if seat_flag else []) + ["-p", "InteropB", "run", "wait", "--", "/usr/bin/true"]
-env = dict(os.environ, EYEBUILD_ROOT=root, EYEBUILD_QUIET="1")
-t0 = time.monotonic()
-with open(err_path, "wb") as ef:
-    p = subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=ef, timeout=15)
-dt_ms = int((time.monotonic() - t0) * 1000)
-if p.returncode != 0:
-    print(f"FAIL: waiter exited {p.returncode}", file=sys.stderr)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not os.path.isfile(owner_path):
+            if holder.poll() is not None:
+                print(f"FAIL [{label}]: holder exited prematurely ({holder.returncode})", file=sys.stderr)
+                sys.exit(1)
+            time.sleep(0.02)
+        if not os.path.isfile(owner_path):
+            print(f"FAIL [{label}]: holder never wrote {owner_path}", file=sys.stderr)
+            sys.exit(1)
+        t0 = time.monotonic()
+        waiter = subprocess.run(
+            [wbin, *seat_args, "-p", "InteropB", "run", "wait", "--", "/usr/bin/true"],
+            env=clean_env(w_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=15,
+        )
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        if waiter.returncode != 0:
+            print(f"FAIL [{label}]: waiter exited {waiter.returncode}: {waiter.stderr}", file=sys.stderr)
+            sys.exit(1)
+        h_rc = holder.wait(timeout=15)
+        if h_rc != 0:
+            print(f"FAIL [{label}]: holder exited {h_rc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"  {label}: waited {elapsed_ms}ms")
+        if elapsed_ms < 650:
+            print(f"FAIL [{label}]: waiter did not block ({elapsed_ms}ms)", file=sys.stderr)
+            sys.exit(1)
+        wlines = [ln.strip() for ln in waiter.stderr.splitlines() if "waiting for lock" in ln]
+        if not wlines or not wait_re.match(wlines[0]):
+            print(f"FAIL [{label}]: invalid wait line stderr={waiter.stderr!r}", file=sys.stderr)
+            sys.exit(1)
+        return norm_wait(wlines[0])
+    finally:
+        if holder.poll() is None:
+            holder.terminate()
+            try: holder.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                holder.kill(); holder.wait(timeout=2)
+
+w_rc = run_interlock("ref -> cand (global)", ref_bin, False, cand_bin, True, [], "global-build.lock.owner")
+w_cr = run_interlock("cand -> ref (global)", cand_bin, True, ref_bin, False, [], "global-build.lock.owner")
+if w_rc != w_cr:
+    print(f"FAIL: normalized global wait-line mismatch:\n  cand={w_rc}\n  ref ={w_cr}", file=sys.stderr)
     sys.exit(1)
-print(dt_ms)
-PY
-)"
-    wait "$hpid" || fail "$label holder exited non-zero"
-    echo "  $label: waited ${elapsed}ms"
-    [ "$elapsed" -ge 650 ] || fail "$label did not block on lock (${elapsed}ms)"
-    grep -q 'eyebuild: waiting for lock .* held by [0-9]* | ' "$waiter_err" \
-        || fail "$label missing wait line on stderr: $(cat "$waiter_err")"
-}
 
-check_interlock "ref -> cand (global)" "$REF_BIN" "$CAND_BIN" "" "$ROOT_INTEROP/.locks/global-build.lock.owner"
-check_interlock "cand -> ref (global)" "$CAND_BIN" "$REF_BIN" "" "$ROOT_INTEROP/.locks/global-build.lock.owner"
-check_interlock "ref -> cand (seat interopseat)" "$REF_BIN" "$CAND_BIN" "--seat interopseat" "$ROOT_INTEROP/.locks/seat-interopseat.lock.owner"
-check_interlock "cand -> ref (seat interopseat)" "$CAND_BIN" "$REF_BIN" "--seat interopseat" "$ROOT_INTEROP/.locks/seat-interopseat.lock.owner"
+ws_rc = run_interlock("ref -> cand (seat interopseat)", ref_bin, False, cand_bin, True, ["--seat", "interopseat"], "seat-interopseat.lock.owner")
+ws_cr = run_interlock("cand -> ref (seat interopseat)", cand_bin, True, ref_bin, False, ["--seat", "interopseat"], "seat-interopseat.lock.owner")
+if ws_rc != ws_cr:
+    print(f"FAIL: normalized seat wait-line mismatch:\n  cand={ws_rc}\n  ref ={ws_cr}", file=sys.stderr)
+    sys.exit(1)
 
-# Bidirectional nested-lock reuse with bounded 10 s timeout (catches deadlocks fast)
-/usr/bin/python3 -B - "$REF_BIN" "$CAND_BIN" "$ROOT_INTEROP" <<'PY'
-import os, subprocess, sys, time
-ref_bin, cand_bin, root = sys.argv[1:4]
-env = dict(os.environ, EYEBUILD_ROOT=root, EYEBUILD_QUIET="1")
-for label, outer, inner in [("nested ref -> cand", ref_bin, cand_bin), ("nested cand -> ref", cand_bin, ref_bin)]:
+for label, outer, o_cand, inner in [
+    ("nested ref -> cand", ref_bin, False, cand_bin),
+    ("nested cand -> ref", cand_bin, True, ref_bin),
+]:
     t0 = time.monotonic()
     p = subprocess.run(
         [outer, "-p", "NestOuter", "run", "outer", "--", inner, "-p", "NestInner", "run", "inner", "--", "/usr/bin/true"],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10,
+        env=clean_env(o_cand), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10,
     )
     dt = int((time.monotonic() - t0) * 1000)
     if p.returncode != 0:
@@ -652,15 +832,18 @@ for label, outer, inner in [("nested ref -> cand", ref_bin, cand_bin), ("nested 
         sys.exit(1)
     print(f"  {label}: {dt}ms")
 PY
-echo "  PASS (bidirectional flock, wait-line & bounded nested-lock reuse)"
+echo "  PASS (bidirectional flock, normalized wait-line & bounded nested-lock reuse)"
 
 echo "==> 14. dir startup latency gate: 100x interleaved cand vs ref dir (strict cutover target p50 < 15ms)"
 set +e
-/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_CAND" "$ROOT_REF" "$ALLOW_BUSY_HOST" <<'PY'
-import os, sys, time
-cand_bin, ref_bin, root_cand, root_ref, allow_busy = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1"
-env_c = dict(os.environ, EYEBUILD_ROOT=root_cand)
-env_r = dict(os.environ, EYEBUILD_ROOT=root_ref)
+/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_CAND" "$ROOT_REF" "$ALLOW_BUSY_HOST" "$CHILD_TMP" <<'PY'
+import os, signal, sys, time
+cand_bin, ref_bin, root_cand, root_ref, allow_busy, ctmp = (
+    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1", sys.argv[6]
+)
+base = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
+env_c = dict(base, EYEBUILD_ROOT=root_cand, TMPDIR=ctmp, XBB_GOVERNOR="0", XBB_CAS="0")
+env_r = dict(base, EYEBUILD_ROOT=root_ref, TMPDIR=ctmp)
 devnull = os.open(os.devnull, os.O_RDWR)
 fa = [(os.POSIX_SPAWN_DUP2, devnull, 1), (os.POSIX_SPAWN_DUP2, devnull, 2)]
 argv_c = [cand_bin, "-p", "LatencyProj", "dir", "bench"]
@@ -669,7 +852,18 @@ argv_r = [ref_bin, "-p", "LatencyProj", "dir", "bench"]
 def run_once(binary, argv, env):
     t0 = time.perf_counter()
     pid = os.posix_spawn(binary, argv, env, file_actions=fa)
-    _, st = os.waitpid(pid, 0)
+    deadline = time.monotonic() + 15.0
+    while True:
+        wpid, st = os.waitpid(pid, os.WNOHANG)
+        if wpid == pid:
+            break
+        if time.monotonic() >= deadline:
+            try: os.kill(pid, signal.SIGKILL)
+            except OSError: pass
+            os.waitpid(pid, 0)
+            print(f"FAIL: {binary} dir timed out (>15s)", file=sys.stderr)
+            sys.exit(1)
+        time.sleep(0.001)
     dt = (time.perf_counter() - t0) * 1000.0
     if st != 0:
         print(f"FAIL: {binary} dir failed with wait status {st}", file=sys.stderr)
@@ -704,10 +898,9 @@ if load_max < 2.0:
     if c_p50 >= 15.0:
         print(f"FAIL: dir p50 {c_p50:.2f}ms >= strict 15.0ms gate", file=sys.stderr)
         sys.exit(1)
-    print("  PASS (strict idle-host dir p50 < 15ms)")
+    print("  PASS (idle-host dir p50 < 15ms)")
     sys.exit(0)
 
-# Busy host (loadavg_1m >= 2.0)
 if not allow_busy:
     print(f"INCOMPLETE: host busy (loadavg_1m={load_max:.2f} >= 2.0); strict <15ms cutover gate requires idle host (pass --allow-busy-host for diagnostic run)", file=sys.stderr)
     sys.exit(2)
@@ -716,25 +909,35 @@ limit = max(15.0, r_p50 * 1.15)
 if c_p50 > limit:
     print(f"FAIL: dir p50 {c_p50:.2f}ms regressed vs ref {r_p50:.2f}ms (limit {limit:.2f}ms)", file=sys.stderr)
     sys.exit(1)
-print(f"  DIAG-BUSY-HOST (loadavg_1m={load_max:.2f} >= 2.0; cand p50={c_p50:.2f}ms within 1.15x ref {r_p50:.2f}ms; qualifies_cutover=false)")
+print(f"  DIAG-BUSY-HOST (loadavg_1m={load_max:.2f} >= 2.0; cand p50={c_p50:.2f}ms within 1.15x ref {r_p50:.2f}ms; qualifies_cutover: false)")
 sys.exit(3)
 PY
 lat_rc=$?
 set -e
 
-if [ "$lat_rc" -eq 1 ]; then
-    echo "qualifies_cutover=false"
-    exit 1
+# H5: Accept ONLY explicit rc==0 (or rc==3 in diagnostic mode); any other non-zero rc fails!
+if [ "$lat_rc" -eq 0 ]; then
+    :
 elif [ "$lat_rc" -eq 2 ]; then
-    echo "qualifies_cutover=false"
-    exit 2
-elif [ "$lat_rc" -eq 3 ]; then
+    BUSY_HOST=true
     QUALIFIES_CUTOVER=false
+    write_receipt "false" 2 "busy_host"
+    exit 2
+elif [ "$lat_rc" -eq 3 ] && [ "$ALLOW_BUSY_HOST" -eq 1 ]; then
+    BUSY_HOST=true
+    QUALIFIES_CUTOVER=false
+else
+    QUALIFIES_CUTOVER=false
+    fkind="latency_fail"
+    [ "$lat_rc" -ne 1 ] && fkind="error"
+    write_receipt "false" 1 "$fkind"
+    echo "FAIL: latency probe exited unexpectedly with rc=$lat_rc" >&2
+    exit 1
 fi
 
-echo "qualifies_cutover=$QUALIFIES_CUTOVER"
+write_receipt "true" 0 "none"
 if [ "$QUALIFIES_CUTOVER" = "true" ]; then
     echo "==> ALL HOST GOLDEN PARITY CHECKS PASSED (QUALIFIES FOR CUTOVER)"
 else
-    echo "==> DIAGNOSTIC HOST GOLDEN CHECKS PASSED (NON-QUALIFYING BUSY HOST)"
+    echo "==> DIAGNOSTIC HOST GOLDEN CHECKS PASSED (NON-QUALIFYING)"
 fi

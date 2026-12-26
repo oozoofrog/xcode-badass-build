@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
 """Host benchmark harness comparing installed eyebuild (A) vs xbb-as-eyebuild (B0/B1/B).
 
-Implements architecture-and-roadmap.md §6.1-§6.4:
-  - Subjects: A (installed eyebuild), B0 (XBB_GOVERNOR=0 XBB_CAS=0), B1 (defaults + XBB_CAS=1),
-              B (default, for S5 contention). Immutable staged binaries + isolated private
-              EYEBUILD_ROOT per subject on /Volumes/InternalFast.
-  - Fixtures: F1 (this repo SwiftPM debug --product xbb),
-              F2 (Fixtures/WeatherDesk/WeatherDesk.xcodeproj, pinned via git archive),
-              F3 (RunnersHeart disposable clone, matching Scripts/benchmark-runners-heart.py).
-  - Scenarios: S1 (cold w/ warm pools + optional isolated cold-zero), S2 (1-file incremental
-               edit/revert with balanced baseline before S3), S3 (no-op), S4 (fresh-worktree),
-               S5 (contended two-seat barrier-launched pair), plus P1/P2/P3/C4.
-  - Idle gate: enforces all 7 checks of §6.3 strictly (including S5 start/end pressure == 1
-               and peak swap growth <= 256 MB); refuses to record any sample when a gate fails.
+Qualification matrix (scenario-specific per architecture-and-roadmap.md §6.1-§6.5):
+  - S1-S4: fixtures {F1, F2, F3} x subjects {A, B0, B1} (>= 6 alternating pairs each)
+  - S5:    contended two-fixture pairing {F1, F2} x subjects {A, B} in fresh dedicated S5 roots
+  - Micro: P1 (100 interleaved pairs + peak gate), P2 (exact 1,073,741,824 B payload + capture),
+           P3 (60 s silent child root-only CPU & peak), C4 (strict host-golden.sh receipt).
 """
 
 import argparse
@@ -52,7 +45,6 @@ SAMPLER_SOURCE = SCRIPTS_DIR / "proctree-sampler.swift"
 GOLDEN_SCRIPT = SCRIPTS_DIR / "host-golden.sh"
 RH_VERIFIER = SCRIPTS_DIR / "verify-runners-heart.py"
 
-# Exact tool set from Sources/XBB/BuildActivity.swift:23-26
 BUILD_ACTIVITY_TOOLS = frozenset({
     "xbb", "xcodebuild", "swift-build", "swift-test", "swift-package",
     "bazel", "swiftc", "swift-frontend", "clang", "clang++",
@@ -64,8 +56,11 @@ MAX_SWAP_PCT_START = 10.0
 MAX_SWAP_GROWTH_MB = 256.0
 MIN_FREE_SPACE_GIB = 40.0
 MAX_A_S1_SPREAD = 0.10
+MAX_MONITOR_GAP_S = 3.0
+EXACT_P2_BYTES = 1073741824
 
-# S2 probe literals
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[\x40-\x7e]")
+
 F1_PROBE_REL = Path("Sources/XBB/CLI.swift")
 F1_PROBE_ORIG = "Only build trusted projects."
 F1_PROBE_MARKER = "Only build trusted projects. [xbb-host-s2-probe]"
@@ -78,11 +73,11 @@ F3_PROBE_LITERAL = '"text.page"'
 F3_PROBE_MARKER = "text.page.xbbProbe"
 
 
-class SessionIncompleteError(RuntimeError):
-    """Raised when idle gate failure, ledger gap, or invalidation forces exit 2."""
+class BenchmarkIncompleteError(RuntimeError):
+    """Raised when idle gate failure, ledger gap, cancellation, or invalidation forces exit 2."""
 
 
-# MARK: - Containment & Environment Hygiene (M1)
+# MARK: - Containment, Atomic Write & Environment Hygiene (M1, M5, M7)
 
 def assert_not_live_eyebuild_path(path, label):
     """Reject any path (including via symlinks) inside live .locks/.state/.pools."""
@@ -94,27 +89,52 @@ def assert_not_live_eyebuild_path(path, label):
     return resolved
 
 
-def sanitized_child_env(extra_overrides):
-    """Strip inherited XBB_* and EYEBUILD_* variables before applying explicit subject overrides."""
+def write_json_atomic(dest_path, payload, mode=None):
+    dest = Path(dest_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=dest.parent, prefix=f".{dest.name}.", delete=False) as tf:
+            tmp_path = Path(tf.name)
+            if mode is not None:
+                os.chmod(tmp_path, mode)
+            json.dump(payload, tf, indent=2)
+            tf.write("\n")
+        os.replace(tmp_path, dest)
+        if mode is not None:
+            os.chmod(dest, mode)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def sanitized_child_env(extra_overrides, isolated_tmpdir=None):
     clean = {
         k: v for k, v in os.environ.items()
         if not k.startswith("XBB_") and not k.startswith("EYEBUILD_")
     }
+    if isolated_tmpdir is not None:
+        clean["TMPDIR"] = str(isolated_tmpdir)
     clean.update(extra_overrides)
     return clean
 
 
 def effective_cache_limit_gb():
+    """Normalized integer GiB cap matching M3 CacheLayout.swift (default 20)."""
     raw = os.environ.get("XBB_CACHE_LIMIT_GB", "").strip()
     if not raw:
-        return 20.0
-    val = float(raw)
+        return 20
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"XBB_CACHE_LIMIT_GB must be a positive integer GiB (got {raw!r})") from exc
     if val <= 0:
         raise ValueError(f"XBB_CACHE_LIMIT_GB must be positive (got {raw!r})")
     return val
 
 
-# MARK: - Host & Idle Gate Probes (§6.3)
+# MARK: - Host & Idle Gate Probes (§6.3, M1)
 
 def _run_out(*args, cwd=None, timeout=30):
     res = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -125,7 +145,6 @@ def _run_out(*args, cwd=None, timeout=30):
 
 
 def check_build_activity(owner_pid=None):
-    """Port of Sources/XBB/BuildActivity.swift:23-63."""
     owner = owner_pid if owner_pid is not None else os.getpid()
     try:
         out = subprocess.check_output(
@@ -213,7 +232,6 @@ def read_ac_power():
 
 
 def read_free_space_gib(path):
-    """Measure free space on the actual target filesystem (walking to nearest existing ancestor)."""
     target = Path(path).expanduser()
     while not target.exists() and target != target.parent:
         target = target.parent
@@ -224,7 +242,6 @@ def read_free_space_gib(path):
 
 
 def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE):
-    """Evaluate §6.3 idle-gate checks 1-6 before starting a sample (unrounded loadavg_1m)."""
     activity, offenders = check_build_activity()
     pressure = read_vm_pressure_level()
     load_1m = float(os.getloadavg()[0])
@@ -287,7 +304,7 @@ def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE):
 
 
 class SampleActivityMonitor:
-    """Fail-closed 1 s monitor tracking build activity, peak VM pressure, and peak swap growth."""
+    """Fail-closed 1 Hz monitor tracking build activity, peak pressure, peak swap, and probe gaps (M1)."""
 
     def __init__(self, owner_pid, initial_swap_bytes):
         self.owner_pid = owner_pid
@@ -295,29 +312,36 @@ class SampleActivityMonitor:
         self.worst_status = "noMatch"
         self.max_pressure = 1
         self.max_swap_bytes = initial_swap_bytes
-        self.probes_completed = 0
-        self.last_probe_monotonic = None
+        self.probe_count = 0
+        self.start_monotonic = time.monotonic()
+        self.last_probe_monotonic = self.start_monotonic
+        self.max_probe_gap_s = 0.0
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
     def start(self):
+        self.start_monotonic = time.monotonic()
+        self.last_probe_monotonic = self.start_monotonic
         self.thread.start()
 
     def stop(self):
         self.stop_event.set()
-        # Wait longer than the 10s ps subprocess timeout; fail closed if still stuck.
         self.thread.join(timeout=12.0)
         clean = not self.thread.is_alive()
+        now = time.monotonic()
+        self.max_probe_gap_s = max(self.max_probe_gap_s, now - self.last_probe_monotonic)
         status = self.worst_status if clean else "unavailable"
         return {
             "worst_activity": status,
             "max_pressure": self.max_pressure,
             "max_swap_bytes": self.max_swap_bytes,
-            "probes_completed": self.probes_completed,
+            "probe_count": self.probe_count,
+            "max_probe_gap_s": self.max_probe_gap_s,
+            "elapsed_s": now - self.start_monotonic,
             "clean_shutdown": clean,
         }
 
     def _loop(self):
-        next_tick = time.monotonic() + 1.0
+        next_tick = self.start_monotonic + 1.0
         while True:
             wait_s = max(0.0, next_tick - time.monotonic())
             if self.stop_event.wait(wait_s):
@@ -339,13 +363,15 @@ class SampleActivityMonitor:
                     self.max_swap_bytes = sw
             except Exception:
                 self.worst_status = "unavailable"
-            self.probes_completed += 1
-            self.last_probe_monotonic = time.monotonic()
-            next_tick = max(next_tick + 1.0, time.monotonic() + 0.1)
+            now = time.monotonic()
+            self.max_probe_gap_s = max(self.max_probe_gap_s, now - self.last_probe_monotonic)
+            self.last_probe_monotonic = now
+            self.probe_count += 1
+            next_tick = max(next_tick + 1.0, now + 0.1)
 
 
 def finalize_idle_gate(start_gate, monitor_res):
-    """Finalize §6.3 idle gate strictly for ALL scenarios including S5 (no end-pressure waiver)."""
+    """Finalize §6.3 idle gate strictly for ALL scenarios including S5 + monitor gap check."""
     end_activity, _ = check_build_activity()
     worst_activity = "noMatch"
     for st in (start_gate["external_build_activity"], monitor_res["worst_activity"], end_activity):
@@ -358,9 +384,13 @@ def finalize_idle_gate(start_gate, monitor_res):
     end_swap = read_swap_used_bytes()
     peak_swap = max(end_swap, monitor_res["max_swap_bytes"])
     peak_swap_growth_mb = max(0.0, (peak_swap - start_gate["swap_used_bytes_start"]) / (1024.0 ** 2))
+    coverage_ok = True
+    if monitor_res["elapsed_s"] >= 2.0:
+        coverage_ok = (monitor_res["probe_count"] >= 1) and (monitor_res["max_probe_gap_s"] <= MAX_MONITOR_GAP_S)
     passed = (
         start_gate["passed"]
         and monitor_res["clean_shutdown"]
+        and coverage_ok
         and worst_activity == "noMatch"
         and end_pressure == 1
         and peak_swap_growth_mb <= MAX_SWAP_GROWTH_MB
@@ -377,12 +407,13 @@ def finalize_idle_gate(start_gate, monitor_res):
         "swap_used_pct_start": start_gate["swap_used_pct_start"],
         "swap_growth_mb": peak_swap_growth_mb,
         "free_space_gib": start_gate["free_space_gib"],
-        "monitor_probes_completed": monitor_res["probes_completed"],
+        "probe_count": monitor_res["probe_count"],
+        "max_probe_gap_s": monitor_res["max_probe_gap_s"],
         "monitor_clean_shutdown": monitor_res["clean_shutdown"],
     }
 
 
-# MARK: - Helpers (Disk, Ledger, Log Warnings, Product Verification, Sampler)
+# MARK: - Helpers (Disk, Strict Ledger Binding, Scanner-Aligned Warnings, Arch-Indexed Product)
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -392,13 +423,16 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def du_gb(path):
+def du_bytes(path):
     p = Path(path)
     if not p.exists():
-        return 0.0
+        return 0
     out = _run_out("/usr/bin/du", "-sk", str(p))
-    kb = int(out.split()[0])
-    return kb / (1024.0 * 1024.0)
+    return int(out.split()[0]) * 1024
+
+
+def du_gb(path):
+    return du_bytes(path) / (1024.0 ** 3)
 
 
 def compile_sampler(scratch_dir):
@@ -419,68 +453,124 @@ def latest_ledger_run_id(eyebuild_root):
         con.close()
 
 
-def read_bound_ledger_run(eyebuild_root, prev_max_id, project, purpose, expected_exit_code):
-    """H3: Bind strictly to one newly created, finished SQLite runs row; never fabricate zeros."""
+def read_bound_ledger_run(eyebuild_root, prev_max_id, project, purpose, expected_pid, expected_exit_code):
+    """H3: Query LIMIT 2, require len==1, match root_pid, exact int types, top_codes & pools_json."""
     db_path = Path(eyebuild_root) / ".state" / "eyebuild.sqlite"
     if not db_path.is_file():
-        raise SessionIncompleteError(f"Missing ledger database at {db_path}")
+        raise BenchmarkIncompleteError(f"Missing ledger database at {db_path}")
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        row = con.execute(
-            "SELECT id, exit_code, duration_ms, lock_wait_ms, warnings, errors, top_codes_json "
-            "FROM runs WHERE id > ? AND project = ? AND purpose = ? ORDER BY id DESC LIMIT 1",
+        rows = con.execute(
+            "SELECT id, pid, exit_code, duration_ms, lock_wait_ms, warnings, errors, top_codes_json, pools_json "
+            "FROM runs WHERE id > ? AND project = ? AND purpose = ? ORDER BY id DESC LIMIT 2",
             (prev_max_id, project, purpose),
-        ).fetchone()
-        if not row:
-            raise SessionIncompleteError(
-                f"No new ledger row found after id={prev_max_id} for {project}/{purpose}"
+        ).fetchall()
+        if len(rows) != 1:
+            raise BenchmarkIncompleteError(
+                f"Expected exactly 1 new ledger row after id={prev_max_id} for {project}/{purpose}, got {len(rows)}"
             )
-        run_id, exit_code, duration_ms, lock_wait_ms, warnings, errors, top_codes_json = row
-        if any(v is None for v in (exit_code, duration_ms, lock_wait_ms, warnings, errors)):
-            raise SessionIncompleteError(
-                f"Unfinished or NULL ledger columns on run id={run_id}: {row}"
+        run_id, pid, exit_code, duration_ms, lock_wait_ms, warnings, errors, top_codes_json, pools_json = rows[0]
+        for col_name, val in (
+            ("id", run_id), ("pid", pid), ("exit_code", exit_code),
+            ("duration_ms", duration_ms), ("lock_wait_ms", lock_wait_ms),
+            ("warnings", warnings), ("errors", errors),
+        ):
+            if type(val) is not int:
+                raise BenchmarkIncompleteError(
+                    f"Ledger column {col_name} on run {run_id} is not exact int: {val!r}"
+                )
+        if pid != expected_pid:
+            raise BenchmarkIncompleteError(
+                f"Ledger pid={pid} != sampler root_pid={expected_pid} on run {run_id}"
             )
-        if int(exit_code) != int(expected_exit_code):
-            raise SessionIncompleteError(
-                f"Ledger exit_code={exit_code} disagrees with observed rc={expected_exit_code} on run id={run_id}"
+        if exit_code != expected_exit_code:
+            raise BenchmarkIncompleteError(
+                f"Ledger exit_code={exit_code} != observed rc={expected_exit_code} on run {run_id}"
             )
+        if duration_ms < 0 or lock_wait_ms < 0 or warnings < 0 or errors < 0:
+            raise BenchmarkIncompleteError(f"Negative ledger metric on run {run_id}")
+
+        if not isinstance(top_codes_json, str) or not top_codes_json.strip():
+            raise BenchmarkIncompleteError(f"Missing top_codes_json on run {run_id}")
         try:
-            parsed = json.loads(top_codes_json) if top_codes_json else []
-            if not isinstance(parsed, list):
-                raise ValueError("top_codes_json is not a list")
-            top_codes = [item["code"] for item in parsed if isinstance(item, dict) and isinstance(item.get("code"), str)]
+            parsed_codes = json.loads(top_codes_json)
         except Exception as exc:
-            raise SessionIncompleteError(f"Malformed top_codes_json on run id={run_id}: {exc}") from exc
+            raise BenchmarkIncompleteError(f"Malformed top_codes_json on run {run_id}: {exc}") from exc
+        if not isinstance(parsed_codes, list):
+            raise BenchmarkIncompleteError(f"top_codes_json is not a JSON list on run {run_id}")
+        codes = []
+        for item in parsed_codes:
+            if not (isinstance(item, dict) and isinstance(item.get("code"), str) and item["code"]
+                    and type(item.get("count")) is int and item["count"] > 0):
+                raise BenchmarkIncompleteError(f"Invalid top_codes_json entry {item!r} on run {run_id}")
+            codes.append(item["code"])
+
+        if not isinstance(pools_json, str) or not pools_json.strip():
+            raise BenchmarkIncompleteError(f"Missing pools_json on run {run_id}")
+        try:
+            parsed_pools = json.loads(pools_json)
+        except Exception as exc:
+            raise BenchmarkIncompleteError(f"Malformed pools_json on run {run_id}: {exc}") from exc
+        if not (isinstance(parsed_pools, list) and all(isinstance(p, str) for p in parsed_pools)):
+            raise BenchmarkIncompleteError(f"pools_json is not a list of strings on run {run_id}")
+
         return {
-            "id": int(run_id),
-            "exit_code": int(exit_code),
-            "duration_ms": int(duration_ms),
-            "lock_wait_ms": int(lock_wait_ms),
-            "warnings": int(warnings),
-            "errors": int(errors),
-            "warning_codes": sorted(set(top_codes)),
+            "id": run_id,
+            "pid": pid,
+            "exit_code": exit_code,
+            "duration_ms": duration_ms,
+            "lock_wait_ms": lock_wait_ms,
+            "warnings": warnings,
+            "errors": errors,
+            "warning_codes": sorted(set(codes)),
+            "pools_used": list(parsed_pools),
         }
     finally:
         con.close()
 
 
 def extract_log_warning_codes(log_path):
-    """Extract full warning-code set from captured build log (covers >5 codes beyond ledger top 5)."""
+    """H3: Require captured log file and match Scanner.swift:220-250 diagnostic & warning-code grammar."""
     p = Path(log_path)
     if not p.is_file():
-        return []
-    text = p.read_text(errors="replace")
+        raise BenchmarkIncompleteError(f"Missing captured build log at {p}")
     codes = set()
-    for line in text.splitlines():
-        if "warning:" not in line.lower():
+    for raw_line in p.read_text(errors="replace").splitlines():
+        line = ANSI_RE.sub("", raw_line).rstrip("\r\n ")
+        if not line:
             continue
-        for m in re.finditer(r"\[(-W[A-Za-z0-9_+-]+|[A-Za-z0-9_.-]+)\]", line):
-            codes.add(m.group(1))
+        # Mirror Scanner.swift diagnosticLevel(of:)
+        best_off = None
+        best_lvl = None
+        for needle, lvl in ((": fatal error: ", "error"), (": error: ", "error"), (": warning: ", "warning")):
+            pos = line.find(needle)
+            if pos != -1 and (best_off is None or pos < best_off):
+                best_off = pos
+                best_lvl = lvl
+        if best_lvl is None:
+            if line.startswith("error:") or line.startswith("fatal error:") or line.startswith("ld: "):
+                best_lvl = "error"
+            elif line.startswith("warning:"):
+                best_lvl = "warning"
+        if best_lvl != "warning":
+            continue
+        # Mirror Scanner.swift warningCode(of:): trailing `[-W...]` or `[#...]`, comma-qualified -> first token
+        if not line.endswith("]"):
+            continue
+        open_idx = line.rfind("[")
+        if open_idx == -1:
+            continue
+        inner = line[open_idx + 1:-1]
+        if not (inner.startswith("-W") or inner.startswith("#")):
+            continue
+        first = inner.split(",", 1)[0].strip()
+        if first:
+            codes.add(first)
     return sorted(codes)
 
 
 def inspect_product(product_path, fixture, marker_expected=None):
-    """H3: Strict product provenance — every probe must succeed; explicit 'adhoc'/'none'; all slices."""
+    """H3: Strict arch-indexed Mach-O slices, verified codesign/team/entitlements, fixture probe."""
     p = Path(product_path)
     result = {
         "product_ok": False,
@@ -488,9 +578,7 @@ def inspect_product(product_path, fixture, marker_expected=None):
         "signing_id": "",
         "team_id": "",
         "entitlements_sha256": "",
-        "macho_platform": "",
-        "macho_minos": "",
-        "macho_slices": [],
+        "macho_slices": {},
     }
     if marker_expected is not None:
         result["marker_expected"] = marker_expected
@@ -525,13 +613,16 @@ def inspect_product(product_path, fixture, marker_expected=None):
         m_sig = re.search(r"^Signature=(.+)$", dv_text, re.M)
         if m_id:
             result["signing_id"] = m_id.group(1).strip()
-        if m_team:
-            team_val = m_team.group(1).strip()
-            if team_val == "not set" and m_sig and m_sig.group(1).strip() == "adhoc":
+        sig_val = m_sig.group(1).strip() if m_sig else ""
+        team_val = m_team.group(1).strip() if m_team else ""
+        if team_val == "not set":
+            if sig_val == "adhoc":
                 result["team_id"] = "adhoc"
             else:
-                result["team_id"] = team_val
-        elif m_sig and m_sig.group(1).strip() == "adhoc":
+                result["team_id"] = ""  # Reject literal "not set" without adhoc signature!
+        elif team_val:
+            result["team_id"] = team_val
+        elif sig_val == "adhoc":
             result["team_id"] = "adhoc"
 
     ent = subprocess.run(["/usr/bin/codesign", "-d", "--xml", "--entitlements", "-", str(p)],
@@ -542,27 +633,45 @@ def inspect_product(product_path, fixture, marker_expected=None):
             hashlib.sha256(ent.stdout).hexdigest() if ent.stdout else "none"
         )
 
-    vt = subprocess.run(["/usr/bin/xcrun", "vtool", "-show-build", str(binary)],
-                        capture_output=True, text=True)
-    vt_ok = (vt.returncode == 0)
-    if vt_ok:
-        platforms = re.findall(r"^\s*platform\s+(\S+)", vt.stdout, re.M)
-        minoses = re.findall(r"^\s*minos\s+(\S+)", vt.stdout, re.M)
-        slices = sorted(f"{pl}:{mn}" for pl, mn in zip(platforms, minoses))
-        if slices:
+    # H3: Architecture-indexed Mach-O slices via `lipo -archs` + `vtool -arch <arch> -show-build`
+    lipo = subprocess.run(["/usr/bin/xcrun", "lipo", "-archs", str(binary)],
+                          capture_output=True, text=True)
+    slices_ok = False
+    if lipo.returncode == 0:
+        archs = lipo.stdout.strip().split()
+        slices = {}
+        all_arch_ok = len(archs) > 0
+        for arch in archs:
+            vt = subprocess.run(["/usr/bin/xcrun", "vtool", "-arch", arch, "-show-build", str(binary)],
+                                capture_output=True, text=True)
+            if vt.returncode != 0:
+                all_arch_ok = False
+                break
+            m_plat = re.search(r"^\s*platform\s+(\S+)", vt.stdout, re.M)
+            m_min = re.search(r"^\s*minos\s+(\S+)", vt.stdout, re.M)
+            m_sdk = re.search(r"^\s*sdk\s+(\S+)", vt.stdout, re.M)
+            if not (m_plat and m_min and m_sdk):
+                all_arch_ok = False
+                break
+            slices[arch] = {
+                "platform": m_plat.group(1),
+                "minos": m_min.group(1),
+                "sdk": m_sdk.group(1),
+            }
+        if all_arch_ok:
             result["macho_slices"] = slices
-            result["macho_platform"] = ",".join(sorted(set(platforms)))
-            result["macho_minos"] = ",".join(sorted(set(minoses)))
+            slices_ok = True
+            if fixture == "F3" and "arm64" not in slices:
+                slices_ok = False
 
     probes_ok = (
         result["codesign_ok"]
         and dv_ok
         and ent_ok
-        and vt_ok
+        and slices_ok
         and bool(result["signing_id"])
         and bool(result["team_id"])
         and bool(result["entitlements_sha256"])
-        and bool(result["macho_slices"])
     )
 
     if fixture == "F1":
@@ -587,7 +696,6 @@ def inspect_product(product_path, fixture, marker_expected=None):
 # MARK: - Fixture Configuration & Validation
 
 def validate_f2_weatherdesk():
-    """Read-only validation of Fixtures/WeatherDesk/WeatherDesk.xcodeproj target & config."""
     proj = REPO_ROOT / "Fixtures" / "WeatherDesk" / "WeatherDesk.xcodeproj"
     pbx = proj / "project.pbxproj"
     rev_file = REPO_ROOT / "Fixtures" / "WeatherDesk" / F2_PROBE_REL
@@ -614,7 +722,6 @@ def validate_f2_weatherdesk():
 
 
 def validate_f3_runners_heart(rh_path):
-    """Read-only check of F3 RunnersHeart checkout matching benchmark-runners-heart.py."""
     repo = Path(rh_path).expanduser().resolve()
     available = (repo / "RunnersHeart.xcodeproj" / "project.xcproj").is_file() and (repo / ".tools").is_dir()
     info = {
@@ -624,7 +731,7 @@ def validate_f3_runners_heart(rh_path):
             "-project", "<clone>/RunnersHeart.xcodeproj",
             "-scheme", "RunnersHeart", "-configuration", "Debug",
             "-destination", "generic/platform=iOS Simulator",
-            "ENABLE_DEBUG_DYLIB=NO", "build",
+            "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "ENABLE_DEBUG_DYLIB=NO", "build",
         ],
         "verifier": str(RH_VERIFIER),
         "anonymized_publication_name": "App3",
@@ -635,10 +742,9 @@ def validate_f3_runners_heart(rh_path):
     return info
 
 
-# MARK: - Immutable Subject Staging (H7)
+# MARK: - Immutable Subject Staging & Dedicated S5 Roots (H4, H7, M5)
 
-def stage_subjects(session_dir, subject_a_path, xbb_path):
-    """H7: Stage immutable chmod 0555 copies of A and B with pre-run SHA-256 digests."""
+def stage_subjects(session_dir, subject_a_path, xbb_path, cache_limit_gb):
     staged_dir = session_dir / "staged"
     staged_a_dir = staged_dir / "bin-a"
     staged_b_dir = staged_dir / "bin-b"
@@ -659,9 +765,10 @@ def stage_subjects(session_dir, subject_a_path, xbb_path):
 
     sha_a = sha256_file(staged_a)
     sha_b = sha256_file(staged_xbb)
+    cap_str = str(cache_limit_gb)
 
     roots = {}
-    for subj in ("A", "B0", "B1", "B"):
+    for subj in ("A", "B0", "B1", "s5_A", "s5_B"):
         r = session_dir / "roots" / subj
         r.mkdir(parents=True, exist_ok=True)
         roots[subj] = r
@@ -669,6 +776,7 @@ def stage_subjects(session_dir, subject_a_path, xbb_path):
     return {
         "staged_a_path": staged_a,
         "staged_xbb_path": staged_xbb,
+        "staged_b_symlink": b_symlink,
         "sha_a_before": sha_a,
         "sha_b_before": sha_b,
         "A": {
@@ -696,29 +804,39 @@ def stage_subjects(session_dir, subject_a_path, xbb_path):
                 "EYEBUILD_ROOT": str(roots["B1"]),
                 "EYEBUILD_QUIET": "1",
                 "XBB_CAS": "1",
+                "XBB_CACHE_LIMIT_GB": cap_str,
             },
         },
-        "B": {
+        "s5_A": {
+            "bin": str(staged_a),
+            "root": roots["s5_A"],
+            "sha256": sha_a,
+            "env": {"EYEBUILD_ROOT": str(roots["s5_A"]), "EYEBUILD_QUIET": "1"},
+        },
+        "s5_B": {
             "bin": str(b_symlink),
-            "root": roots["B"],
+            "root": roots["s5_B"],
             "sha256": sha_b,
             "env": {
-                "EYEBUILD_ROOT": str(roots["B"]),
+                "EYEBUILD_ROOT": str(roots["s5_B"]),
                 "EYEBUILD_QUIET": "1",
+                "XBB_CACHE_LIMIT_GB": cap_str,
             },
         },
     }
 
 
 def verify_staged_digests_after(subjects):
+    if not subjects["staged_b_symlink"].is_symlink() or subjects["staged_b_symlink"].resolve() != subjects["staged_xbb_path"].resolve():
+        raise BenchmarkIncompleteError("Staged B symlink target mutated during benchmark")
     sha_a_after = sha256_file(subjects["staged_a_path"])
     sha_b_after = sha256_file(subjects["staged_xbb_path"])
     if sha_a_after != subjects["sha_a_before"]:
-        raise SessionIncompleteError(
+        raise BenchmarkIncompleteError(
             f"Staged A binary digest mutated during run: {subjects['sha_a_before']} -> {sha_a_after}"
         )
     if sha_b_after != subjects["sha_b_before"]:
-        raise SessionIncompleteError(
+        raise BenchmarkIncompleteError(
             f"Staged B binary digest mutated during run: {subjects['sha_b_before']} -> {sha_b_after}"
         )
     return sha_a_after, sha_b_after
@@ -734,16 +852,17 @@ def wait_for_idle_or_fail(fs_path, wait_max_s):
             return gate
         if time.monotonic() >= deadline:
             failing = [k for k, v in gate["checks"].items() if not v["passed"]]
-            raise SessionIncompleteError(f"Idle gate failed after waiting {wait_max_s}s; failing checks: {failing}")
+            raise BenchmarkIncompleteError(f"Idle gate failed after waiting {wait_max_s}s; failing checks: {failing}")
         time.sleep(5.0)
 
 
-def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, log_path, fs_path, idle_wait_max_s, timeout_s=1800):
+def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_path,
+                     fs_path, idle_wait_max_s, child_tmp, timeout_s=1800):
     """Run one command once under strict idle gate + proctree-sampler. Never retries in place (H2)."""
     start_gate = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
     monitor = SampleActivityMonitor(os.getpid(), start_gate["swap_used_bytes_start"])
-    sample_json = Path(str(log_path) + ".sample.json")
-    full_env = sanitized_child_env(env_overrides)
+    sample_json = Path(str(stdout_path) + ".sample.json")
+    full_env = sanitized_child_env(env_overrides, isolated_tmpdir=child_tmp)
 
     monitor.start()
     proc = subprocess.run(
@@ -752,8 +871,8 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, log_path, fs_path, id
             "--interval-ms", "100",
             "--timeout-s", str(timeout_s),
             "--output", str(sample_json),
-            "--stdout", str(log_path),
-            "--stderr", str(log_path),
+            "--stdout", str(stdout_path),
+            "--stderr", str(stderr_path),
             "--cwd", str(cwd),
             "--",
             *cmd,
@@ -764,10 +883,16 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, log_path, fs_path, id
     gate_record = finalize_idle_gate(start_gate, mon_res)
     if not gate_record["passed"]:
         sample_json.unlink(missing_ok=True)
-        return None, gate_record, proc.returncode
+        raise BenchmarkIncompleteError(f"Post-run idle gate failed (aborting to avoid primed retry): {gate_record}")
+    if not sample_json.is_file():
+        raise BenchmarkIncompleteError(f"Sampler failed to produce output JSON at {sample_json} (rc={proc.returncode})")
     sampler_data = json.loads(sample_json.read_text())
+    if sampler_data.get("timed_out") or sampler_data.get("interrupted"):
+        raise BenchmarkIncompleteError(
+            f"Sample aborted by sampler (timed_out={sampler_data.get('timed_out')}, interrupted={sampler_data.get('interrupted')})"
+        )
     sampler_data["max_vm_pressure_level"] = max(
-        sampler_data.get("maxVmPressureLevel", 1),
+        sampler_data.get("max_vm_pressure_level", 1),
         mon_res["max_pressure"],
         gate_record["vm_pressure_end"],
     )
@@ -785,108 +910,114 @@ def alternating_orders(subjects, count):
 
 # MARK: - Micro-benchmarks (P1, P2, P3)
 
-def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_max_s):
+def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_max_s, child_tmp):
     micro = {}
 
-    # P1 (M1 & M4): Interleaved 100x A vs B `run p1 -- /usr/bin/true` + B wrapper peak
+    # P1 (M1): Interleaved 100 pairs retained + peak run with its own idle gate
+    for key in ("A", "s5_B"):
+        subprocess.run(
+            [subjects[key]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
+            env=sanitized_child_env(subjects[key]["env"], isolated_tmpdir=child_tmp),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
     p1_gate_start = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
     mon = SampleActivityMonitor(os.getpid(), p1_gate_start["swap_used_bytes_start"])
     mon.start()
-    for key in ("A", "B"):
-        subprocess.run(
-            [subjects[key]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-            env=sanitized_child_env(subjects[key]["env"]),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-        )
-    samples = {"A": [], "B": []}
+    retained_pairs = []
     for i in range(100):
-        pair_order = ("A", "B") if i % 2 == 0 else ("B", "A")
-        for key in pair_order:
-            env = sanitized_child_env(subjects[key]["env"])
+        row = {}
+        order = (("A", "A"), ("B", "s5_B")) if i % 2 == 0 else (("B", "s5_B"), ("A", "A"))
+        for label, sk in order:
+            env = sanitized_child_env(subjects[sk]["env"], isolated_tmpdir=child_tmp)
             t0 = time.perf_counter_ns()
             subprocess.run(
-                [subjects[key]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
+                [subjects[sk]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
             )
-            samples[key].append((time.perf_counter_ns() - t0) / 1e6)
+            row[f"{label}_ms"] = (time.perf_counter_ns() - t0) / 1e6
+        retained_pairs.append(row)
     p1_mon_res = mon.stop()
     p1_gate = finalize_idle_gate(p1_gate_start, p1_mon_res)
     if not p1_gate["passed"]:
-        raise SessionIncompleteError(f"P1 micro-benchmark idle gate failed: {p1_gate}")
+        raise BenchmarkIncompleteError(f"P1 micro-benchmark idle gate failed: {p1_gate}")
 
-    # Sample B's wrapper peak footprint on the P1 launch command.
+    p1_log = session_dir / "p1-b-peak.log"
     p1_b_data, p1_b_gate, p1_b_rc = run_sampled_once(
         sampler_bin,
-        [subjects["B"]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-        session_dir, subjects["B"]["env"], session_dir / "p1-b-peak.log", fs_path, idle_wait_max_s,
+        [subjects["s5_B"]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
+        session_dir, subjects["s5_B"]["env"], p1_log, p1_log, fs_path, idle_wait_max_s, child_tmp,
     )
-    if p1_b_data is None or p1_b_rc != 0:
-        raise SessionIncompleteError(f"P1 B peak sample failed (rc={p1_b_rc}, gate={p1_b_gate})")
+    if p1_b_rc != 0:
+        raise BenchmarkIncompleteError(f"P1 B peak sample exited {p1_b_rc}")
 
+    a_vals = [r["A_ms"] for r in retained_pairs]
+    b_vals = [r["B_ms"] for r in retained_pairs]
     micro["p1_startup"] = {
-        "runs": 100,
+        "runs": len(retained_pairs),
         "interleaved": True,
-        "A_p50_ms": statistics.median(samples["A"]),
-        "A_min_ms": min(samples["A"]),
-        "A_max_ms": max(samples["A"]),
-        "B_p50_ms": statistics.median(samples["B"]),
-        "B_min_ms": min(samples["B"]),
-        "B_max_ms": max(samples["B"]),
-        "B_wrapper_peak_mb": p1_b_data["wrapperLifetimeMaxFootprintMB"],
+        "pairs": retained_pairs,
+        "A_p50_ms": statistics.median(a_vals),
+        "A_min_ms": min(a_vals),
+        "A_max_ms": max(a_vals),
+        "B_p50_ms": statistics.median(b_vals),
+        "B_min_ms": min(b_vals),
+        "B_max_ms": max(b_vals),
+        "B_wrapper_peak_mb": p1_b_data["wrapper_lifetime_max_footprint_mb"],
         "idle_gate": p1_gate,
+        "peak_idle_gate": p1_b_gate,
     }
 
-    # P2 (M4): EXACT >= 1,073,741,824 B (1 GiB) synthetic output through B wrapper; verify bytes & capture log
+    # P2 (M4): Separate stdout & stderr files so actual_payload_bytes == 1,073,741,824 is exact!
     gen_script = session_dir / "gen_1gib.py"
     gen_script.write_text(
         "import sys\n"
         "line = b'line: synthetic build output 0123456789abcdef0123456789abcdef\\n'\n"
         "chunk = (line * ((65536 // len(line)) + 2))[:65536]\n"
-        "assert len(chunk) == 65536\n"
+        "if len(chunk) != 65536:\n"
+        "    sys.exit(2)\n"
         "total = 0\n"
         "for _ in range(16384):\n"
         "    sys.stdout.buffer.write(chunk)\n"
         "    total += len(chunk)\n"
         "sys.stdout.buffer.flush()\n"
-        "assert total == 1073741824\n"
+        "if total != 1073741824:\n"
+        "    sys.exit(3)\n"
     )
-    p2_log = session_dir / "p2-1gib.log"
-    p2_data, p2_gate, p2_rc = run_sampled_once(
-        sampler_bin,
-        [subjects["B"]["bin"], "-p", "MicroP2", "run", "p2", "--", sys.executable, str(gen_script)],
-        session_dir, subjects["B"]["env"], p2_log, fs_path, idle_wait_max_s,
-    )
-    if p2_data is None:
-        p2_log.unlink(missing_ok=True)
-        raise SessionIncompleteError(f"P2 micro-benchmark idle gate failed: {p2_gate}")
-    actual_bytes = p2_log.stat().st_size if p2_log.is_file() else 0
-    runs_dir = subjects["B"]["root"] / "MicroP2" / "p2" / ".eyebuild-runs"
+    p2_stdout = session_dir / "p2-1gib.stdout"
+    p2_stderr = session_dir / "p2-1gib.stderr"
+    try:
+        p2_data, p2_gate, p2_rc = run_sampled_once(
+            sampler_bin,
+            [subjects["s5_B"]["bin"], "-p", "MicroP2", "run", "p2", "--", sys.executable, str(gen_script)],
+            session_dir, subjects["s5_B"]["env"], p2_stdout, p2_stderr, fs_path, idle_wait_max_s, child_tmp,
+        )
+        actual_payload_bytes = p2_stdout.stat().st_size if p2_stdout.is_file() else 0
+    finally:
+        p2_stdout.unlink(missing_ok=True)
+    runs_dir = subjects["s5_B"]["root"] / "MicroP2" / "p2" / ".eyebuild-runs"
     capture_logs = list(runs_dir.glob("*.log*")) if runs_dir.is_dir() else []
     capture_active = any(f.stat().st_size > 0 for f in capture_logs)
-    p2_log.unlink(missing_ok=True)
     micro["p2_1gib_output"] = {
-        "output_bytes": 1024 ** 3,
-        "output_bytes_actual": actual_bytes,
+        "actual_payload_bytes": actual_payload_bytes,
         "capture_active": capture_active,
-        "wrapper_peak_mb": p2_data["wrapperLifetimeMaxFootprintMB"],
+        "duration_s": p2_data["wrapper_wall_seconds"],
+        "wrapper_peak_mb": p2_data["wrapper_lifetime_max_footprint_mb"],
         "exit_code": p2_rc,
         "idle_gate": p2_gate,
     }
 
-    # P3 (M4): 60 s silent child through B wrapper — root-only wrapper CPU & wrapper peak!
+    # P3 (M4): 60 s silent child — root-only wrapper CPU & wrapper peak!
     p3_log = session_dir / "p3-silent.log"
     p3_data, p3_gate, p3_rc = run_sampled_once(
         sampler_bin,
-        [subjects["B"]["bin"], "-p", "MicroP3", "run", "p3", "--", "/bin/sleep", "60"],
-        session_dir, subjects["B"]["env"], p3_log, fs_path, idle_wait_max_s,
+        [subjects["s5_B"]["bin"], "-p", "MicroP3", "run", "p3", "--", "/bin/sleep", "60"],
+        session_dir, subjects["s5_B"]["env"], p3_log, p3_log, fs_path, idle_wait_max_s, child_tmp,
     )
-    if p3_data is None:
-        raise SessionIncompleteError(f"P3 micro-benchmark idle gate failed: {p3_gate}")
     micro["p3_silent_child"] = {
-        "duration_s": p3_data["wrapperWallSeconds"],
-        "wrapper_cpu_s": p3_data["wrapperTotalCpuSeconds"],
-        "tree_cpu_s": p3_data["samplerTotalCpuSeconds"],
-        "wrapper_peak_mb": p3_data["wrapperLifetimeMaxFootprintMB"],
+        "duration_s": p3_data["wrapper_wall_seconds"],
+        "wrapper_cpu_s": p3_data["wrapper_total_cpu_seconds"],
+        "tree_cpu_s": p3_data["sampler_total_cpu_seconds"],
+        "wrapper_peak_mb": p3_data["wrapper_lifetime_max_footprint_mb"],
         "exit_code": p3_rc,
         "idle_gate": p3_gate,
     }
@@ -896,7 +1027,6 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
 # MARK: - Fixture Checkout, Commands, Edits & Verification
 
 def setup_fixture_checkout(fixture, session_dir, runners_heart_path):
-    """Create isolated disposable git checkout for fixture F1, F2 (git-pinned), or F3."""
     base = session_dir / "checkouts" / fixture
     base.mkdir(parents=True, exist_ok=True)
     if fixture == "F1":
@@ -906,13 +1036,12 @@ def setup_fixture_checkout(fixture, session_dir, runners_heart_path):
         _run_out("git", "-C", str(src), "checkout", "--quiet", "--detach", commit)
         return {"source": src, "commit": commit, "name": "xcode-badass-build"}
     if fixture == "F2":
-        # Low: extract WeatherDesk from git-pinned HEAD archive, never dirty working tree.
-        commit = _run_out("git", "-C", str(REPO_ROOT), "rev-parse", "HEAD")
+        repo_commit = _run_out("git", "-C", str(REPO_ROOT), "rev-parse", "HEAD")
         src = base / "main"
         src.mkdir(parents=True, exist_ok=True)
         archive_tar = base / "weatherdesk.tar"
         subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", "-o", str(archive_tar), commit, "Fixtures/WeatherDesk"],
+            ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", "-o", str(archive_tar), repo_commit, "Fixtures/WeatherDesk"],
             check=True,
         )
         with tarfile.open(archive_tar, "r") as tf:
@@ -928,7 +1057,7 @@ def setup_fixture_checkout(fixture, session_dir, runners_heart_path):
         _run_out("git", "-C", str(src), "-c", "user.name=Bench", "-c", "user.email=bench@local",
                  "-c", "commit.gpgSign=false", "commit", "--quiet", "--no-gpg-sign", "-m", "WeatherDesk pinned fixture")
         f2_commit = _run_out("git", "-C", str(src), "rev-parse", "HEAD")
-        return {"source": src, "commit": f2_commit, "repo_commit": commit, "name": "WeatherDesk"}
+        return {"source": src, "commit": f2_commit, "repo_commit": repo_commit, "name": "WeatherDesk"}
     if fixture == "F3":
         repo = Path(runners_heart_path).expanduser().resolve()
         if not (repo / "RunnersHeart.xcodeproj" / "project.xcproj").is_file() or not (repo / ".tools").is_dir():
@@ -940,8 +1069,6 @@ def setup_fixture_checkout(fixture, session_dir, runners_heart_path):
         _run_out("git", "clone", "--quiet", "--local", "--shared", str(repo), str(src))
         _run_out("git", "-C", str(src), "checkout", "--quiet", "--detach", commit)
         (src / ".tools").symlink_to(repo / ".tools", target_is_directory=True)
-        # H3: Prepare a clean temporary probe commit for S2 so verify-runners-heart.py
-        # can check clean git provenance on both edited and base revisions.
         matches = _run_out("git", "-C", str(src), "grep", "-lF", F3_PROBE_LITERAL, "--", "*.swift").splitlines()
         if len(matches) != 1:
             raise RuntimeError(f"Expected 1 F3 S2 probe literal match, found {len(matches)}")
@@ -979,7 +1106,7 @@ def fixture_build_command(fixture, subj_bin, purpose, checkout_dir):
             "-project", str(checkout_dir / "RunnersHeart.xcodeproj"),
             "-scheme", "RunnersHeart", "-configuration", "Debug",
             "-destination", "generic/platform=iOS Simulator",
-            "ENABLE_DEBUG_DYLIB=NO", "build",
+            "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "ENABLE_DEBUG_DYLIB=NO", "build",
         ]
     raise ValueError(fixture)
 
@@ -1038,26 +1165,26 @@ def verify_f3_pair(a_product, cand_product, commit):
 
 
 def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkout_dir,
-                      log_path, fs_path, idle_wait_max_s, marker_expected=None):
+                      log_path, fs_path, idle_wait_max_s, child_tmp, marker_expected=None):
     project_name = f"Bench{fixture}"
     cache_dir = subj_cfg["root"] / ".cache"
     pools_dir = subj_cfg["root"] / ".pools"
-    before_cache_gb = du_gb(cache_dir)
     prev_run_id = latest_ledger_run_id(subj_cfg["root"])
 
     cmd = fixture_build_command(fixture, subj_cfg["bin"], purpose, checkout_dir)
     sdata, gate, rc = run_sampled_once(
-        sampler_bin, cmd, checkout_dir, subj_cfg["env"], log_path, fs_path, idle_wait_max_s
+        sampler_bin, cmd, checkout_dir, subj_cfg["env"], log_path, log_path,
+        fs_path, idle_wait_max_s, child_tmp,
     )
-    if sdata is None:
-        return None, None, gate
 
-    after_cache_gb = du_gb(cache_dir)
-    pools_total_gb = du_gb(pools_dir)
+    after_cache_bytes = du_bytes(cache_dir)
+    pools_bytes = du_bytes(pools_dir)
     purpose_dir = subj_cfg["root"] / project_name / purpose
     purpose_gb = du_gb(purpose_dir)
 
-    ledger = read_bound_ledger_run(subj_cfg["root"], prev_run_id, project_name, purpose, rc)
+    ledger = read_bound_ledger_run(
+        subj_cfg["root"], prev_run_id, project_name, purpose, sdata["root_pid"], rc
+    )
     log_codes = extract_log_warning_codes(log_path)
     merged_codes = sorted(set(ledger["warning_codes"]) | set(log_codes))
 
@@ -1070,59 +1197,51 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
         "warning_codes": merged_codes,
         **prod,
     }
-    largest = sdata.get("largestProcess") or {}
+    largest = sdata.get("largest_process") or {}
     rec = {
         "ledger_run_id": ledger["id"],
-        "wall_s": sdata["wrapperWallSeconds"],
-        "cpu_s": sdata["samplerTotalCpuSeconds"],
-        "wait4_cpu_s": sdata["wait4TotalCpuSeconds"],
-        "cpu_crosscheck_within_10pct": sdata["cpuCrossCheckWithin10Pct"],
-        "tree_peak_mb": sdata["treePeakFootprintMB"],
-        "largest_process_mb": largest.get("peakFootprintMB", 0.0),
-        "largest_process_lifetime_max_mb": largest.get("lifetimeMaxFootprintMB", 0.0),
-        "wrapper_peak_mb": sdata["wrapperLifetimeMaxFootprintMB"],
-        "wrapper_cpu_s": sdata["wrapperTotalCpuSeconds"],
+        "root_pid": sdata["root_pid"],
+        "wall_s": sdata["wrapper_wall_seconds"],
+        "cpu_s": sdata["sampler_total_cpu_seconds"],
+        "wait4_cpu_s": sdata["wait4_total_cpu_seconds"],
+        "cpu_accounting_consistent": sdata["cpu_accounting_consistent"],
+        "low_cpu_magnitude": sdata["low_cpu_magnitude"],
+        "missed_proc_reads": sdata["missed_proc_reads"],
+        "timed_out": sdata["timed_out"],
+        "interrupted": sdata["interrupted"],
+        "tree_peak_mb": sdata["tree_peak_footprint_mb"],
+        "largest_process_mb": largest.get("peak_footprint_mb", 0.0),
+        "largest_process_lifetime_max_mb": largest.get("lifetime_max_footprint_mb", 0.0),
+        "wrapper_peak_mb": sdata["wrapper_lifetime_max_footprint_mb"],
+        "wrapper_cpu_s": sdata["wrapper_total_cpu_seconds"],
         "purpose_disk_gb": purpose_gb,
-        "pools_total_gb": pools_total_gb,
-        "cache_total_gb": after_cache_gb,
-        "cache_net_growth_gb": after_cache_gb - before_cache_gb,
+        "pools_total_bytes": pools_bytes,
+        "cache_total_bytes": after_cache_bytes,
+        "pools_used": ledger["pools_used"],
         "lock_wait_ms": ledger["lock_wait_ms"],
         "max_vm_pressure_level": sdata["max_vm_pressure_level"],
-        "spawn_start_s": sdata["spawnStartMonotonicS"],
-        "exit_observed_s": sdata["exitObservedMonotonicS"],
+        "start_monotonic_ns": sdata["spawn_start_monotonic_ns"],
+        "end_monotonic_ns": sdata["exit_observed_monotonic_ns"],
         "idle_gate": gate,
         "correctness": correctness,
     }
-    return rec, product_path, gate
+    return rec, product_path
 
 
-def execute_cold_with_clean_retry(sampler_bin, fixture, subj_key, subj_cfg, base_purpose,
-                                  checkout_dir, log_prefix, fs_path, idle_wait_max_s, max_attempts=2):
-    """H2: For cold S1 builds, any retry uses a brand-new purpose name (never mutating in place)."""
-    for attempt in range(max_attempts):
-        purpose = base_purpose if attempt == 0 else f"{base_purpose}-r{attempt}"
-        rec, prod, gate = execute_one_build(
-            sampler_bin, fixture, subj_key, subj_cfg, purpose, checkout_dir,
-            Path(f"{log_prefix}-a{attempt}.log"), fs_path, idle_wait_max_s,
-        )
-        if rec is not None:
-            return rec, prod, purpose
-    raise SessionIncompleteError(f"{fixture} {subj_key} cold build discarded after {max_attempts} attempts (idle gate)")
-
-
-# MARK: - S5 Contended Runner (H4, M3)
+# MARK: - S5 Contended Runner in Fresh Dedicated Roots (H4, M3)
 
 def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_count,
-                     session_dir, fs_path, idle_wait_max_s):
-    """H4 & M3: Barrier-launched two-seat S5 with strict end pressure == 1 and per-fixture records."""
-    # Warm up default B identically to A before S5 (M3).
-    for fix_name in fixtures_pair:
-        warm_rec, _, warm_gate = execute_one_build(
-            sampler_bin, fix_name, "B", subjects["B"], "warmup-s5", checkouts[fix_name]["source"],
-            session_dir / f"s5-warmup-{fix_name}-B.log", fs_path, idle_wait_max_s,
-        )
-        if warm_rec is None or warm_rec["correctness"]["exit_code"] != 0 or not warm_rec["correctness"]["product_ok"]:
-            raise SessionIncompleteError(f"S5 warmup failed for B/{fix_name}: gate={warm_gate}")
+                     session_dir, fs_path, idle_wait_max_s, child_tmp):
+    """H4 & M3: Fresh dedicated s5_A/s5_B roots with symmetric checked F1+F2 warmups & barrier launch."""
+    s5_map = {"A": subjects["s5_A"], "B": subjects["s5_B"]}
+    for subj_key, subj_cfg in s5_map.items():
+        for fix_name in fixtures_pair:
+            w_rec, _ = execute_one_build(
+                sampler_bin, fix_name, subj_key, subj_cfg, "warmup-s5", checkouts[fix_name]["source"],
+                session_dir / f"s5-warmup-{fix_name}-{subj_key}.log", fs_path, idle_wait_max_s, child_tmp,
+            )
+            if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
+                raise BenchmarkIncompleteError(f"S5 warmup failed for {subj_key}/{fix_name}")
 
     orders = alternating_orders(["A", "B"], pairs_count)
     pairs = []
@@ -1130,7 +1249,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
         pair_samples = {}
         pair_products = {"A": {}, "B": {}}
         for subj_key in order:
-            subj_cfg = subjects[subj_key]
+            subj_cfg = s5_map[subj_key]
             start_gate = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
             mon = SampleActivityMonitor(os.getpid(), start_gate["swap_used_bytes_start"])
             barrier = threading.Barrier(len(fixtures_pair))
@@ -1142,7 +1261,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                 purpose = f"s5-p{idx}-{seat_idx}"
                 project_name = f"Bench{fix_name}"
                 prev_id = latest_ledger_run_id(subj_cfg["root"])
-                env = sanitized_child_env({**subj_cfg["env"], "EYEBUILD_SEAT": seat_name})
+                env = sanitized_child_env({**subj_cfg["env"], "EYEBUILD_SEAT": seat_name}, isolated_tmpdir=child_tmp)
                 log_p = session_dir / f"s5-{idx}-{subj_key}-{fix_name}.log"
                 sample_json = Path(str(log_p) + ".sample.json")
                 cmd = fixture_build_command(fix_name, subj_cfg["bin"], purpose, checkouts[fix_name]["source"])
@@ -1158,25 +1277,38 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                         env=env,
                     )
                     sdata = json.loads(sample_json.read_text())
-                    ledger = read_bound_ledger_run(subj_cfg["root"], prev_id, project_name, purpose, p.returncode)
+                    if sdata.get("timed_out") or sdata.get("interrupted"):
+                        raise BenchmarkIncompleteError("S5 child timed out or interrupted")
+                    ledger = read_bound_ledger_run(
+                        subj_cfg["root"], prev_id, project_name, purpose, sdata["root_pid"], p.returncode
+                    )
                     log_codes = extract_log_warning_codes(log_p)
                     prod_path = fixture_product_path(fix_name, subj_cfg["root"], purpose)
                     prod = inspect_product(prod_path, fix_name)
+                    purpose_gb = du_gb(subj_cfg["root"] / project_name / purpose)
                     results_box[fix_name] = {
-                        "seat": seat_name,
                         "sdata": sdata,
-                        "ledger": ledger,
                         "prod_path": prod_path,
                         "record": {
                             "seat": seat_name,
                             "ledger_run_id": ledger["id"],
+                            "root_pid": sdata["root_pid"],
                             "lock_wait_ms": ledger["lock_wait_ms"],
-                            "wall_s": sdata["wrapperWallSeconds"],
-                            "cpu_s": sdata["samplerTotalCpuSeconds"],
-                            "tree_peak_mb": sdata["treePeakFootprintMB"],
-                            "wrapper_peak_mb": sdata["wrapperLifetimeMaxFootprintMB"],
-                            "spawn_start_s": sdata["spawnStartMonotonicS"],
-                            "exit_observed_s": sdata["exitObservedMonotonicS"],
+                            "wall_s": sdata["wrapper_wall_seconds"],
+                            "cpu_s": sdata["sampler_total_cpu_seconds"],
+                            "wait4_cpu_s": sdata["wait4_total_cpu_seconds"],
+                            "cpu_accounting_consistent": sdata["cpu_accounting_consistent"],
+                            "low_cpu_magnitude": sdata["low_cpu_magnitude"],
+                            "missed_proc_reads": sdata["missed_proc_reads"],
+                            "timed_out": sdata["timed_out"],
+                            "interrupted": sdata["interrupted"],
+                            "tree_peak_mb": sdata["tree_peak_footprint_mb"],
+                            "wrapper_peak_mb": sdata["wrapper_lifetime_max_footprint_mb"],
+                            "purpose_disk_gb": purpose_gb,
+                            "max_vm_pressure_level": sdata["max_vm_pressure_level"],
+                            "start_monotonic_ns": sdata["spawn_start_monotonic_ns"],
+                            "end_monotonic_ns": sdata["exit_observed_monotonic_ns"],
+                            "pools_used": ledger["pools_used"],
                             "correctness": {
                                 "exit_code": p.returncode,
                                 "errors": ledger["errors"],
@@ -1198,21 +1330,21 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
             mon_res = mon.stop()
             gate_rec = finalize_idle_gate(start_gate, mon_res)
             if errors_box or not gate_rec["passed"]:
-                raise SessionIncompleteError(f"S5 {subj_key} pair {idx} invalid: errors={errors_box}, gate={gate_rec}")
+                raise BenchmarkIncompleteError(f"S5 {subj_key} pair {idx} invalid: errors={errors_box}, gate={gate_rec}")
 
-            starts = [results_box[fn]["sdata"]["spawnStartMonotonicS"] for fn in fixtures_pair]
-            exits = [results_box[fn]["sdata"]["exitObservedMonotonicS"] for fn in fixtures_pair]
-            pair_wall_s = max(exits) - min(starts)
-            overlap_s = min(exits) - max(starts)
-            if overlap_s <= 0:
-                raise SessionIncompleteError(f"S5 {subj_key} pair {idx} did not overlap (overlap_s={overlap_s:.4f})")
+            starts = [results_box[fn]["sdata"]["spawn_start_monotonic_ns"] for fn in fixtures_pair]
+            exits = [results_box[fn]["sdata"]["exit_observed_monotonic_ns"] for fn in fixtures_pair]
+            pair_wall_s = (max(exits) - min(starts)) / 1e9
+            overlap_s = (min(exits) - max(starts)) / 1e9
+            if overlap_s <= 0.0:
+                raise BenchmarkIncompleteError(f"S5 {subj_key} pair {idx} did not overlap (overlap_s={overlap_s:.4f})")
 
-            summed_mem = sum(results_box[fn]["sdata"]["treePeakFootprintMB"] for fn in fixtures_pair)
-            max_wrapper = max(results_box[fn]["sdata"]["wrapperLifetimeMaxFootprintMB"] for fn in fixtures_pair)
+            summed_mem = sum(results_box[fn]["sdata"]["tree_peak_footprint_mb"] for fn in fixtures_pair)
+            max_wrapper = max(results_box[fn]["sdata"]["wrapper_lifetime_max_footprint_mb"] for fn in fixtures_pair)
             max_press = max(
                 mon_res["max_pressure"],
                 gate_rec["vm_pressure_end"],
-                *(results_box[fn]["sdata"].get("maxVmPressureLevel", 1) for fn in fixtures_pair),
+                *(results_box[fn]["sdata"].get("max_vm_pressure_level", 1) for fn in fixtures_pair),
             )
             for fn in fixtures_pair:
                 pair_products[subj_key][fn] = results_box[fn]["prod_path"]
@@ -1226,36 +1358,37 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                 "fixtures": {fn: results_box[fn]["record"] for fn in fixtures_pair},
             }
 
-        # Run independent F3 bundle verifier if F3 participated in S5.
+        row = {"pair_index": idx, "order": order, "samples": pair_samples}
         if "F3" in fixtures_pair:
-            f3_ok = verify_f3_pair(pair_products["A"]["F3"], pair_products["B"]["F3"], checkouts["F3"]["commit"])
-            pair_samples["A"]["fixtures"]["F3"]["correctness"]["bundle_verify_ok"] = f3_ok
-            pair_samples["B"]["fixtures"]["F3"]["correctness"]["bundle_verify_ok"] = f3_ok
-
-        pairs.append({"pair_index": idx, "order": order, "samples": pair_samples})
+            row["f3_comparisons"] = {
+                "B_vs_A": verify_f3_pair(pair_products["A"]["F3"], pair_products["B"]["F3"], checkouts["F3"]["commit"])
+            }
+        pairs.append(row)
     return {"fixtures": list(fixtures_pair), "pairs": pairs}
 
 
 # MARK: - Redaction for Publication (M7)
 
 def redact_for_publication(payload):
-    """Strip local paths and anonymize F3 commit/name for committed Benchmarks/Host JSON."""
     pub = json.loads(json.dumps(payload))
+    pub.pop("private_provenance", None)
     for sk, sdata in pub.get("subjects", {}).items():
         sdata.pop("path", None)
         sdata.pop("xbb_path", None)
     if "F3" in pub.get("fixtures", {}):
         pub["fixtures"]["F3"]["name"] = "App3"
         pub["fixtures"]["F3"]["commit"] = "revision-A"
-    if "golden" in pub and "command" in pub["golden"]:
-        pub["golden"]["command"] = "bash Scripts/host-golden.sh <staged-B-eyebuild> <staged-A-eyebuild>"
+        pub["fixtures"]["F3"].pop("probe_commit", None)
+    if "golden_parity" in pub and "command" in pub["golden_parity"]:
+        pub["golden_parity"]["command"] = "bash Scripts/host-golden.sh <staged-B-eyebuild> <staged-A-eyebuild>"
     return pub
 
 
 # MARK: - CLI Modes (--check-idle, --dry-run, Full Run)
 
 def cmd_check_idle(args):
-    fs_target = args.scratch_base if args.scratch_base else args.volume
+    # M1: Run canonical containment check in --check-idle too.
+    fs_target = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
     gate = check_idle_start(fs_target)
     if args.json:
         print(json.dumps(gate, indent=2))
@@ -1271,6 +1404,8 @@ def cmd_check_idle(args):
 def cmd_dry_run(args):
     assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
     assert_not_live_eyebuild_path(args.output, "--output")
+    if args.private_out:
+        assert_not_live_eyebuild_path(args.private_out, "--private-out")
     f2_info = validate_f2_weatherdesk()
     f3_info = validate_f3_runners_heart(args.runners_heart)
     gate = check_idle_start(args.scratch_base)
@@ -1285,6 +1420,10 @@ def cmd_dry_run(args):
         "mode": "dry-run",
         "repo_commit": f1_commit,
         "full_qualifying_matrix": full_matrix,
+        "qualification_matrix": {
+            "S1_to_S4": {"fixtures": ["F1", "F2", "F3"], "subjects": ["A", "B0", "B1"]},
+            "S5": {"fixtures": ["F1", "F2"], "subjects": ["A", "B"], "dedicated_roots": ["s5_A", "s5_B"]},
+        },
         "effective_cache_limit_gb": effective_cache_limit_gb(),
         "sampler_source": str(SAMPLER_SOURCE),
         "sampler_exists": SAMPLER_SOURCE.is_file(),
@@ -1296,29 +1435,14 @@ def cmd_dry_run(args):
                 "executable": os.access(args.subject_a, os.X_OK),
                 "sha256": sha256_file(args.subject_a) if args.subject_a.is_file() else None,
                 "staging": "immutable chmod 0555 copy + pre/post sha256 verify",
-                "private_root_pattern": str(args.scratch_base / "xbb-bench-host-<session>" / "roots" / "A"),
             },
-            "B0": {
-                "xbb_path": str(args.xbb),
-                "executable": os.access(args.xbb, os.X_OK),
-                "env": {"XBB_GOVERNOR": "0", "XBB_CAS": "0"},
-                "private_root_pattern": str(args.scratch_base / "xbb-bench-host-<session>" / "roots" / "B0"),
-            },
-            "B1": {
-                "xbb_path": str(args.xbb),
-                "executable": os.access(args.xbb, os.X_OK),
-                "env": {"XBB_CAS": "1"},
-                "private_root_pattern": str(args.scratch_base / "xbb-bench-host-<session>" / "roots" / "B1"),
-            },
+            "B0": {"xbb_path": str(args.xbb), "executable": os.access(args.xbb, os.X_OK),
+                   "env": {"XBB_GOVERNOR": "0", "XBB_CAS": "0"}},
+            "B1": {"xbb_path": str(args.xbb), "executable": os.access(args.xbb, os.X_OK),
+                   "env": {"XBB_CAS": "1", "XBB_CACHE_LIMIT_GB": str(effective_cache_limit_gb())}},
         },
         "fixtures": {
-            "F1": {
-                "name": "xcode-badass-build",
-                "commit": f1_commit,
-                "invocation": ["swift", "<purpose>", "--", "build", "-c", "debug", "--product", "xbb"],
-                "s2_probe_file": str(F1_PROBE_REL),
-                "selected": "F1" in args.fixtures,
-            },
+            "F1": {"name": "xcode-badass-build", "commit": f1_commit, "selected": "F1" in args.fixtures},
             "F2": {**f2_info, "selected": "F2" in args.fixtures},
             "F3": {**f3_info, "selected": "F3" in args.fixtures},
         },
@@ -1328,6 +1452,7 @@ def cmd_dry_run(args):
         "alternating_orders": orders,
         "s5_orders": s5_orders,
         "output_path": str(args.output),
+        "private_out": str(args.private_out) if args.private_out else None,
         "idle_gate_snapshot": {
             "passed": gate["passed"],
             "failing_checks": [k for k, v in gate["checks"].items() if not v["passed"]],
@@ -1354,8 +1479,16 @@ def cmd_run(args):
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     scratch_base = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
     output_path = assert_not_live_eyebuild_path(args.output, "--output")
-    if args.private_output:
-        assert_not_live_eyebuild_path(args.private_output, "--private-output")
+    assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
+    assert_not_live_eyebuild_path(args.xbb, "--xbb")
+    assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart")
+    private_out = None
+    if args.private_out:
+        private_out = assert_not_live_eyebuild_path(args.private_out, "--private-out")
+        if private_out == output_path:
+            raise RuntimeError("--private-out must be distinct from --output")
+
+    cache_limit_gb = effective_cache_limit_gb()
 
     if args.pairs < 6:
         raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
@@ -1368,17 +1501,25 @@ def cmd_run(args):
 
     scratch_base.mkdir(parents=True, exist_ok=True)
     session_dir = Path(tempfile.mkdtemp(prefix="xbb-bench-host-", dir=scratch_base))
+    child_tmp = session_dir / "child-tmp"
+    child_tmp.mkdir(parents=True, exist_ok=True)
     active_worktrees = []
 
     def cleanup_worktrees():
+        remaining = []
         for repo_dir, wt_path in list(active_worktrees):
             res = subprocess.run(
                 ["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt_path)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
+            if wt_path.exists():
+                shutil.rmtree(wt_path, ignore_errors=True)
+            subprocess.run(["git", "-C", str(repo_dir), "worktree", "prune"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if res.returncode != 0 and wt_path.exists():
                 print(f"WARN: failed to remove worktree {wt_path}: {res.stderr.strip()}", file=sys.stderr)
-            active_worktrees.remove((repo_dir, wt_path))
+                remaining.append((repo_dir, wt_path))
+        active_worktrees[:] = remaining
 
     def on_term(signum, _frame):
         cleanup_worktrees()
@@ -1389,25 +1530,47 @@ def cmd_run(args):
 
     try:
         sampler_bin = compile_sampler(session_dir)
-        subjects = stage_subjects(session_dir, args.subject_a, args.xbb)
+        subjects = stage_subjects(session_dir, args.subject_a, args.xbb, cache_limit_gb)
 
-        # H5: Strict cutover golden parity run (never --allow-busy-host)
+        # H5 & H7: Strict cutover golden parity run with structured JSON receipt
+        receipt_path = session_dir / "golden-receipt.json"
         golden_proc = subprocess.run(
-            ["/bin/bash", str(GOLDEN_SCRIPT), subjects["B"]["bin"], subjects["A"]["bin"]],
+            ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
+             subjects["s5_B"]["bin"], subjects["A"]["bin"]],
+            env=sanitized_child_env({}, isolated_tmpdir=child_tmp),
             capture_output=True, text=True,
         )
-        qualifies_cutover = (
-            golden_proc.returncode == 0
-            and "qualifies_cutover=true" in (golden_proc.stdout + "\n" + golden_proc.stderr)
-        )
-        golden_rec = {
-            "passed": golden_proc.returncode == 0,
-            "exit_code": golden_proc.returncode,
-            "qualifies_cutover": qualifies_cutover,
-            "command": f"bash Scripts/host-golden.sh {subjects['B']['bin']} {subjects['A']['bin']}",
-        }
+        if receipt_path.is_file():
+            golden_rec = json.loads(receipt_path.read_text())
+        else:
+            golden_rec = {
+                "ran": True,
+                "strict_mode": True,
+                "allow_busy_host": False,
+                "busy_host": golden_proc.returncode == 2,
+                "passed": False,
+                "exit_code": golden_proc.returncode,
+                "qualifies_cutover": False,
+                "failure_kind": "busy_host" if golden_proc.returncode == 2 else "error",
+                "candidate_sha256": subjects["sha_b_before"],
+            }
+        golden_rec["command"] = f"bash Scripts/host-golden.sh {subjects['s5_B']['bin']} {subjects['A']['bin']}"
 
-        micro = run_micro_benchmarks(sampler_bin, subjects, session_dir, scratch_base, args.idle_wait_max)
+        # H5: Stop early on strict golden failure, persisting the strict failure record.
+        if golden_rec["exit_code"] == 1 and not golden_rec["busy_host"]:
+            fail_payload = {
+                "schema_version": 3,
+                "started_at": started_at,
+                "completed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "golden_parity": golden_rec,
+            }
+            write_json_atomic(output_path, redact_for_publication(fail_payload))
+            print(f"Strict host-golden.sh failed ({golden_rec['failure_kind']}); stopped early -> {output_path}", file=sys.stderr)
+            return 1
+        if not golden_rec["qualifies_cutover"]:
+            raise BenchmarkIncompleteError(f"host-golden.sh did not qualify for cutover: {golden_rec}")
+
+        micro = run_micro_benchmarks(sampler_bin, subjects, session_dir, scratch_base, args.idle_wait_max, child_tmp)
 
         selected_fixtures = list(args.fixtures)
         checkouts = {f: setup_fixture_checkout(f, session_dir, args.runners_heart) for f in selected_fixtures}
@@ -1423,7 +1586,7 @@ def cmd_run(args):
             co = checkouts[fix]
             f_dir = co["source"]
 
-            # H2: Optional cold-zero info sample in a dedicated isolated root per fixture & subject
+            # H2: Optional isolated cold-zero per fixture & subject
             cold_zero_info = None
             if args.include_cold_zero and "S1" in args.scenarios:
                 cold_zero_info = {}
@@ -1431,27 +1594,25 @@ def cmd_run(args):
                     cz_root = session_dir / "cold-zero-roots" / fix / sk
                     cz_root.mkdir(parents=True, exist_ok=True)
                     cz_cfg = {**subjects[sk], "root": cz_root, "env": {**subjects[sk]["env"], "EYEBUILD_ROOT": str(cz_root)}}
-                    rec, _, gate = execute_one_build(
+                    rec, _ = execute_one_build(
                         sampler_bin, fix, sk, cz_cfg, "s1-cold-zero", f_dir,
-                        session_dir / f"{fix}-cold-zero-{sk}.log", scratch_base, args.idle_wait_max,
+                        session_dir / f"{fix}-cold-zero-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                     )
-                    if rec is None:
-                        raise SessionIncompleteError(f"{fix} cold-zero {sk} failed idle gate: {gate}")
                     cold_zero_info[sk] = rec
 
-            # H2 & Low (F2 U4): Verify warm-up build succeeds and produces valid product before measuring
-            b1_cache_before_s1 = du_gb(subjects["B1"]["root"] / ".cache")
+            # Checked warm-up per subject; capture B1 after_warmup_bytes right after warm-up (M5)
             for sk in subjs_list:
-                w_rec, _, w_gate = execute_one_build(
+                w_rec, _ = execute_one_build(
                     sampler_bin, fix, sk, subjects[sk], "warmup-s1", f_dir,
-                    session_dir / f"{fix}-warmup-{sk}.log", scratch_base, args.idle_wait_max,
+                    session_dir / f"{fix}-warmup-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                 )
-                if w_rec is None or w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
-                    raise SessionIncompleteError(
-                        f"{fix} warmup failed for {sk}: rc={w_rec['correctness']['exit_code'] if w_rec else 'gate-fail'} gate={w_gate}"
-                    )
+                if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
+                    raise BenchmarkIncompleteError(f"{fix} warmup failed for {sk}")
 
-            # S1: cold w/ warm pools
+            b1_cache_after_warmup = du_bytes(subjects["B1"]["root"] / ".cache")
+            b1_max_cache_bytes = b1_cache_after_warmup
+
+            # S1: cold w/ warm pools (H2: never retry on post-build discard -> exit 2)
             s1_purposes = {}
             if "S1" in args.scenarios:
                 s1_pairs = []
@@ -1459,33 +1620,32 @@ def cmd_run(args):
                     ps = {}
                     prods = {}
                     for sk in order:
-                        rec, prod, used_purpose = execute_cold_with_clean_retry(
-                            sampler_bin, fix, sk, subjects[sk], f"s1-p{idx}", f_dir,
-                            session_dir / f"{fix}-s1-{idx}-{sk}", scratch_base, args.idle_wait_max,
+                        purpose = f"s1-p{idx}"
+                        rec, prod = execute_one_build(
+                            sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
+                            session_dir / f"{fix}-s1-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                         )
+                        if sk == "B1":
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
                         ps[sk] = rec
                         prods[sk] = prod
-                        s1_purposes[sk] = used_purpose
+                        s1_purposes[sk] = purpose
+                    row = {"pair_index": idx, "order": order, "samples": ps}
                     if fix == "F3":
-                        ok_b0 = verify_f3_pair(prods["A"], prods["B0"], co["commit"])
-                        ok_b1 = verify_f3_pair(prods["A"], prods["B1"], co["commit"])
-                        ps["A"]["correctness"]["bundle_verify_ok"] = ok_b0 and ok_b1
-                        ps["B0"]["correctness"]["bundle_verify_ok"] = ok_b0
-                        ps["B1"]["correctness"]["bundle_verify_ok"] = ok_b1
-                    s1_pairs.append({"pair_index": idx, "order": order, "samples": ps})
+                        row["f3_comparisons"] = {
+                            "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], co["commit"]),
+                            "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], co["commit"]),
+                        }
+                    s1_pairs.append(row)
                 a_walls = [p["samples"]["A"]["wall_s"] for p in s1_pairs]
                 a_med = statistics.median(a_walls)
                 a_spread = (max(a_walls) - min(a_walls)) / a_med if a_med > 0 else float("inf")
                 if a_spread > MAX_A_S1_SPREAD:
                     session_invalid = True
                     session_invalid_reasons.append(f"{fix}.S1 A spread {a_spread * 100:.2f}% > 10%")
-                scenarios_out[fix]["S1"] = {
-                    "pairs": s1_pairs,
-                    "a_s1_spread": a_spread,
-                    "cold_zero_info": cold_zero_info,
-                }
+                scenarios_out[fix]["S1"] = {"pairs": s1_pairs, "a_s1_spread": a_spread, "cold_zero_info": cold_zero_info}
 
-            # S2: 1-file incremental (edit and revert as separate samples; never retry in place)
+            # S2: 1-file incremental + verified odd-S2 revert rebuild before S3 (H2)
             if "S2" in args.scenarios:
                 s2_pairs = []
                 last_edited = False
@@ -1497,37 +1657,39 @@ def cmd_run(args):
                     prods = {}
                     for sk in order:
                         purpose = s1_purposes.get(sk, "warmup-s1")
-                        rec, prod, gate = execute_one_build(
+                        rec, prod = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s2-{idx}-{sk}.log", scratch_base, args.idle_wait_max,
+                            session_dir / f"{fix}-s2-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                             marker_expected=edited,
                         )
-                        if rec is None:
-                            raise SessionIncompleteError(f"{fix}.S2[{idx}].{sk} aborted on post-run idle gate: {gate}")
+                        if sk == "B1":
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
                         ps[sk] = rec
                         prods[sk] = prod
+                    row = {"pair_index": idx, "order": order, "samples": ps}
                     if fix == "F3":
-                        ok_b0 = verify_f3_pair(prods["A"], prods["B0"], active_commit)
-                        ok_b1 = verify_f3_pair(prods["A"], prods["B1"], active_commit)
-                        ps["A"]["correctness"]["bundle_verify_ok"] = ok_b0 and ok_b1
-                        ps["B0"]["correctness"]["bundle_verify_ok"] = ok_b0
-                        ps["B1"]["correctness"]["bundle_verify_ok"] = ok_b1
-                    s2_pairs.append({"pair_index": idx, "order": order, "samples": ps})
-                # H2: If odd pair count left checkout edited, revert AND rebuild unmeasured before S3.
+                        row["f3_comparisons"] = {
+                            "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], active_commit),
+                            "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], active_commit),
+                        }
+                    s2_pairs.append(row)
                 if last_edited:
                     apply_s2_state(fix, co, False)
                     for sk in subjs_list:
                         purpose = s1_purposes.get(sk, "warmup-s1")
-                        r_rec, _, r_gate = execute_one_build(
+                        r_rec, _ = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s2-rebalance-{sk}.log", scratch_base, args.idle_wait_max,
+                            session_dir / f"{fix}-s2-rebalance-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                             marker_expected=False,
                         )
-                        if r_rec is None or r_rec["correctness"]["exit_code"] != 0:
-                            raise SessionIncompleteError(f"{fix} S2 rebalance failed for {sk}: gate={r_gate}")
+                        c = r_rec["correctness"]
+                        if c["exit_code"] != 0 or not c["product_ok"] or c.get("marker_present") is not False:
+                            raise BenchmarkIncompleteError(
+                                f"{fix} odd-S2 revert verification failed for {sk}: {c}"
+                            )
                 scenarios_out[fix]["S2"] = {"pairs": s2_pairs}
 
-            # S3: true no-op on reverted+built baseline
+            # S3: true no-op on verified reverted+built baseline
             if "S3" in args.scenarios:
                 s3_pairs = []
                 for idx, order in enumerate(orders):
@@ -1535,70 +1697,76 @@ def cmd_run(args):
                     prods = {}
                     for sk in order:
                         purpose = s1_purposes.get(sk, "warmup-s1")
-                        rec, prod, gate = execute_one_build(
+                        rec, prod = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s3-{idx}-{sk}.log", scratch_base, args.idle_wait_max,
+                            session_dir / f"{fix}-s3-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                         )
-                        if rec is None:
-                            raise SessionIncompleteError(f"{fix}.S3[{idx}].{sk} aborted on post-run idle gate: {gate}")
+                        if sk == "B1":
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
                         ps[sk] = rec
                         prods[sk] = prod
+                    row = {"pair_index": idx, "order": order, "samples": ps}
                     if fix == "F3":
-                        ok_b0 = verify_f3_pair(prods["A"], prods["B0"], co["commit"])
-                        ok_b1 = verify_f3_pair(prods["A"], prods["B1"], co["commit"])
-                        ps["A"]["correctness"]["bundle_verify_ok"] = ok_b0 and ok_b1
-                        ps["B0"]["correctness"]["bundle_verify_ok"] = ok_b0
-                        ps["B1"]["correctness"]["bundle_verify_ok"] = ok_b1
-                    s3_pairs.append({"pair_index": idx, "order": order, "samples": ps})
+                        row["f3_comparisons"] = {
+                            "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], co["commit"]),
+                            "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], co["commit"]),
+                        }
+                    s3_pairs.append(row)
                 scenarios_out[fix]["S3"] = {"pairs": s3_pairs}
 
-            # S4: fresh worktree via git worktree add (setup inside try...finally; Low)
+            # S4: fresh worktree registered BEFORE git worktree add (Low); abort on post-build discard (H2)
             if "S4" in args.scenarios:
                 s4_pairs = []
                 for idx, order in enumerate(orders):
                     wt_path = session_dir / "worktrees" / f"{fix}-wt-{idx}"
                     ps = {}
                     prods = {}
+                    wt_path.parent.mkdir(parents=True, exist_ok=True)
+                    active_worktrees.append((f_dir, wt_path))
                     try:
-                        wt_path.parent.mkdir(parents=True, exist_ok=True)
                         _run_out("git", "-C", str(f_dir), "worktree", "add", "--quiet", "--detach", str(wt_path), co["commit"])
-                        active_worktrees.append((f_dir, wt_path))
                         if fix == "F3":
                             (wt_path / ".tools").symlink_to(co["repo"] / ".tools", target_is_directory=True)
                         for sk in order:
-                            rec, prod, _ = execute_cold_with_clean_retry(
+                            rec, prod = execute_one_build(
                                 sampler_bin, fix, sk, subjects[sk], f"s4-wt{idx}", wt_path,
-                                session_dir / f"{fix}-s4-{idx}-{sk}", scratch_base, args.idle_wait_max,
+                                session_dir / f"{fix}-s4-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                             )
+                            if sk == "B1":
+                                b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
                             ps[sk] = rec
                             prods[sk] = prod
+                        row = {"pair_index": idx, "order": order, "samples": ps}
                         if fix == "F3":
-                            ok_b0 = verify_f3_pair(prods["A"], prods["B0"], co["commit"])
-                            ok_b1 = verify_f3_pair(prods["A"], prods["B1"], co["commit"])
-                            ps["A"]["correctness"]["bundle_verify_ok"] = ok_b0 and ok_b1
-                            ps["B0"]["correctness"]["bundle_verify_ok"] = ok_b0
-                            ps["B1"]["correctness"]["bundle_verify_ok"] = ok_b1
+                            row["f3_comparisons"] = {
+                                "B0_vs_A": verify_f3_pair(prods["A"], prods["B0"], co["commit"]),
+                                "B1_vs_A": verify_f3_pair(prods["A"], prods["B1"], co["commit"]),
+                            }
+                        s4_pairs.append(row)
                     finally:
                         cleanup_worktrees()
-                    s4_pairs.append({"pair_index": idx, "order": order, "samples": ps})
                 scenarios_out[fix]["S4"] = {"pairs": s4_pairs}
 
-            b1_cache_after_s4 = du_gb(subjects["B1"]["root"] / ".cache")
-            scenarios_out[fix]["cache_s1_s4_net_growth_gb"] = b1_cache_after_s4 - b1_cache_before_s1
+            b1_cache_after_s4 = du_bytes(subjects["B1"]["root"] / ".cache")
+            b1_max_cache_bytes = max(b1_max_cache_bytes, b1_cache_after_s4)
+            scenarios_out[fix]["cache_after_warmup_bytes"] = b1_cache_after_warmup
+            scenarios_out[fix]["cache_after_s4_bytes"] = b1_cache_after_s4
+            scenarios_out[fix]["max_observed_cache_bytes"] = b1_max_cache_bytes
 
-        # S5: contended two-seat pair
+        # S5: contended two-seat pair in fresh dedicated s5_A/s5_B roots
         s5_out = {}
         if "S5" in args.scenarios and len(selected_fixtures) >= 2:
             s5_out = run_contended_s5(
                 sampler_bin, subjects, checkouts, selected_fixtures[:2],
-                args.pairs, session_dir, scratch_base, args.idle_wait_max,
+                args.pairs, session_dir, scratch_base, args.idle_wait_max, child_tmp,
             )
 
         sha_a_after, sha_b_after = verify_staged_digests_after(subjects)
         completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        cap_str = str(cache_limit_gb)
 
         private_payload = {
-            "schema_version": 2,
+            "schema_version": 3,
             "started_at": started_at,
             "completed_at": completed_at,
             "session_invalid": session_invalid,
@@ -1612,36 +1780,40 @@ def cmd_run(args):
                 "memory_bytes": read_memsize_bytes(),
             },
             "subjects": {
-                "A": {"path": str(args.subject_a), "sha256": subjects["sha_a_before"], "sha256_after": sha_a_after},
+                "A": {"path": str(args.subject_a), "sha256": subjects["sha_a_before"], "sha256_after": sha_a_after,
+                      "env": {"EYEBUILD_QUIET": "1"}},
                 "B0": {"xbb_path": str(args.xbb), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
-                       "env": {"XBB_GOVERNOR": "0", "XBB_CAS": "0"}},
+                       "env": {"EYEBUILD_QUIET": "1", "XBB_GOVERNOR": "0", "XBB_CAS": "0"}},
                 "B1": {"xbb_path": str(args.xbb), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
-                       "env": {"XBB_CAS": "1"}},
+                       "env": {"EYEBUILD_QUIET": "1", "XBB_CAS": "1", "XBB_CACHE_LIMIT_GB": cap_str}},
                 "B": {"xbb_path": str(args.xbb), "sha256": subjects["sha_b_before"], "sha256_after": sha_b_after,
-                      "env": {}},
+                      "env": {"EYEBUILD_QUIET": "1", "XBB_CACHE_LIMIT_GB": cap_str}},
             },
             "fixtures": {
-                f: {"name": checkouts[f]["name"], "commit": checkouts[f]["commit"]}
+                f: {
+                    "name": checkouts[f]["name"],
+                    "commit": checkouts[f]["commit"],
+                    **({"probe_commit": checkouts[f]["probe_commit"]} if "probe_commit" in checkouts[f] else {}),
+                    **({"repo_commit": checkouts[f]["repo_commit"]} if "repo_commit" in checkouts[f] else {}),
+                }
                 for f in selected_fixtures
             },
-            "cache_limit_gb": effective_cache_limit_gb(),
-            "golden": golden_rec,
+            "private_provenance": {
+                "session_dir": str(session_dir),
+                "runners_heart_repo": str(args.runners_heart),
+            },
+            "cache_limit_gb": cache_limit_gb,
+            "golden_parity": golden_rec,
             "micro": micro,
             "scenarios": scenarios_out,
             "contended_s5": s5_out,
         }
 
-        if args.private_output:
-            args.private_output.parent.mkdir(parents=True, exist_ok=True)
-            tmp_p = args.private_output.with_suffix(".tmp")
-            tmp_p.write_text(json.dumps(private_payload, indent=2) + "\n")
-            tmp_p.replace(args.private_output)
+        if private_out is not None:
+            write_json_atomic(private_out, private_payload, mode=0o600)
+            print(f"Wrote private reproducible record (0600) to {private_out}")
 
-        pub_payload = redact_for_publication(private_payload)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = output_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(pub_payload, indent=2) + "\n")
-        tmp.replace(output_path)
+        write_json_atomic(output_path, redact_for_publication(private_payload))
         print(f"Wrote publication benchmark results to {output_path}")
         if session_invalid:
             print(f"Session invalid: {'; '.join(session_invalid_reasons)}", file=sys.stderr)
@@ -1677,10 +1849,11 @@ def parse_args():
     parser.add_argument("--volume", type=Path, default=DEFAULT_BUILD_VOLUME, help="Legacy alias; free space checks --scratch-base")
     parser.add_argument("--scratch-base", type=Path, default=DEFAULT_SCRATCH_BASE, help="Base dir for temporary private roots")
     parser.add_argument("--idle-wait-max", type=int, default=0, help="Max seconds to wait for idle gate before refusing")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_DIR / f"host-bench-{ts}.json",
+    parser.add_argument("--output", "--out", dest="output", type=Path,
+                        default=DEFAULT_OUTPUT_DIR / f"host-bench-{ts}.json",
                         help="Output redacted publication JSON path under Benchmarks/Host/")
-    parser.add_argument("--private-output", type=Path, default=None,
-                        help="Optional path for unredacted reproducible JSON record")
+    parser.add_argument("--private-out", "--private-output", dest="private_out", type=Path, default=None,
+                        help="Optional distinct path for 0600 unredacted reproducible JSON record")
     parser.add_argument("--keep-scratch", action="store_true", help="Retain temporary private EYEBUILD_ROOTs")
     parser.add_argument("--json", action="store_true", help="Emit JSON for --check-idle / --dry-run")
     return parser.parse_args()
@@ -1698,7 +1871,7 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except SessionIncompleteError as exc:
+    except BenchmarkIncompleteError as exc:
         print(f"bench-host incomplete (exit 2): {exc}", file=sys.stderr)
         sys.exit(2)
     except Exception as exc:

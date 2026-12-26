@@ -11,14 +11,21 @@ No real `A` (`~/.local/bin/eyebuild`) vs `B0`/`B1`/`B` (`xbb` invoked via an `ey
 Idle Gate (§6.3): FAIL
   [FAIL] 1_external_build_activity: value=detected (req: noMatch)
   [PASS] 2_vm_pressure_level: value=1 (req: == 1)
-  [FAIL] 3_loadavg_1m: value=9.34814453125 (req: < 2.0)
+  [FAIL] 3_loadavg_1m: value=16.4541015625 (req: < 2.0)
   [PASS] 4_thermal_power: value={'thermal_state': 'nominal', 'ac_power': True, 'low_power_mode': False} (req: nominal + AC Power + low_power_mode=false)
-  [FAIL] 5_swap_used_pct: value=45.81 (req: <= 10.0% of physical RAM)
-  [PASS] 6_free_space_gib: value=135.79 (req: >= 40.0 GiB)
+  [FAIL] 5_swap_used_pct: value=45.74 (req: <= 10.0% of physical RAM)
+  [PASS] 6_free_space_gib: value=135.47 (req: >= 40.0 GiB)
   [INFO] 7_a_s1_spread: evaluated per session (req: (max-min)/median <= 10%)
 ```
 
 Per §5.5 Done 5 and §6.3, no benchmark sample is recorded while any idle gate fails, and no idle-gate threshold is weakened.
+
+## Qualification Matrix
+
+Per `architecture-and-roadmap.md` §6.1–§6.5, cutover qualification requires the scenario-specific matrix:
+- **S1–S4:** `{F1, F2, F3}` × `{A, B0, B1}` (`>= 6` alternating pairs each).
+- **S5:** `{F1, F2}` × `{A, B}` in dedicated fresh `s5_A`/`s5_B` roots (`>= 6` alternating pairs with verified concurrency overlap and start/end `vm_pressure_level == 1`).
+- **Micro & C4:** P1 (100 interleaved pairs + peak gate), P2 (exact `1,073,741,824` B payload + capture active), P3 (60 s silent child root-only CPU & peak), and strict `host-golden.sh` (`qualifies_cutover: true`, matching `B` binary SHA-256).
 
 ## Reproduction Plan (Once Integrated Binary Exists and Host Is Idle)
 
@@ -30,7 +37,8 @@ python3 -B Scripts/bench-host.py \
   --fixtures F1 F2 F3 \
   --scenarios S1 S2 S3 S4 S5 \
   --pairs 6 \
-  --output "Benchmarks/Host/host-bench.json"
+  --output "Benchmarks/Host/host-bench.json" \
+  --private-out "/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private.json"
 python3 -B Scripts/check-host-performance.py "Benchmarks/Host/host-bench.json"
 ```
 
@@ -41,11 +49,11 @@ python3 -B Scripts/check-host-performance.py "Benchmarks/Host/host-bench.json"
 | F1 (`xcode-badass-build`) | S1–S4 | `not measured` | `not measured` | `not measured` | — | — | `not measured` |
 | F2 (`WeatherDesk`) | S1–S4 | `not measured` | `not measured` | `not measured` | — | — | `not measured` |
 | F3 (`App3`, anonymized) | S1–S4 | `not measured` | `not measured` | `not measured` | — | — | `not measured` |
-| S5 (two-seat contended) | S5 | `not measured` | — | `not measured` (B default) | — | — | `not measured` |
+| S5 (`F1 + F2`, dedicated `s5_A`/`s5_B` roots) | S5 | `not measured` | — | `not measured` (B default) | — | — | `not measured` |
 
 | Gate / Claim | Criterion | Verdict |
 | --- | --- | --- |
-| C1–C4 | Exit/warning/codesign/marker/strict golden parity | `not measured` |
+| C1–C4 | Exit/warning/codesign/arch-slices/marker/F3-per-comparison/strict-golden parity | `not measured` |
 | B0 vs A | Wall ≤ 1.03, CPU ≤ 1.03, tree peak ≤ 1.05, disk ≤ 1.01 | `not measured` |
 | P1–P8 | Overhead, RSS, idle CPU, S4 CAS, S2/S3 cost, `.cache` disk, S5 contention, stall tests | `not measured` |
-| G3 (CAS default) | Full matrix + B1 C1–C3 + P4 (F2 & F3) + P5 | `not measured` |
+| G3 (CAS default) | Full matrix + B1 C1–C3 + `"xcode-cas"` pool proof + P4 (F2 & F3) + P5 | `not measured` |

@@ -4,30 +4,37 @@ This runbook covers the phased cutover of `~/.local/bin/eyebuild` to the unified
 
 > **Owner actions:** Phases B and C modify `~/.local/bin/eyebuild`, `~/.agents/hooks/*`, and `~/.agents/skills/build-run/SKILL.md`. They are **never** executed automatically by agent scripts or tests.
 
+## Qualification Matrix
+
+The cutover benchmark qualification matrix is scenario-specific (matching `architecture-and-roadmap.md` §6.1–§6.5):
+- **S1–S4 (idle single-build):** fixtures `{F1, F2, F3}` × subjects `{A, B0, B1}` (`>= 6` alternating pairs each; `B0` has `XBB_GOVERNOR=0 XBB_CAS=0`; `B1` has `XBB_CAS=1` and verified `"xcode-cas"` pool activation on F2/F3).
+- **S5 (contended two-seat pair):** fixtures `{F1, F2}` × subjects `{A, B}` in fresh dedicated `s5_A`/`s5_B` roots (`>= 6` alternating pairs with verified concurrency overlap and start/end `vm_pressure_level == 1`).
+- **Micro & C4:** P1 (100 interleaved pairs + peak gate), P2 (exact `1,073,741,824` B payload + capture active), P3 (60 s silent child root-only CPU & peak), and strict `host-golden.sh` (`qualifies_cutover: true`, `candidate_sha256 == B_sha256`).
+
 ## Preconditions (Before Phase B)
 
 1. All M1–M4 unit and integration tests pass (`T-stall-1`…`T-stall-5` included).
-2. Strict golden parity gate passes on an **idle host** against the currently installed `eyebuild` (must exit `0` and emit `qualifies_cutover=true`; `--allow-busy-host` is diagnostic-only and never qualifies cutover):
+2. Stage a fixed immutable candidate copy, record its SHA-256, and pass strict `host-golden.sh` on an **idle host** (must exit `0` and emit `qualifies_cutover: true`; `--allow-busy-host` is diagnostic-only and unconditionally emits `qualifies_cutover: false`):
    ```bash
+   STAGE_QUAL="$(mktemp -d /Volumes/InternalFast/build/xbb-qualify.XXXXXX)"
+   install -m 0555 "$HOME/.local/bin/xbb" "$STAGE_QUAL/xbb"
+   ln -s "$STAGE_QUAL/xbb" "$STAGE_QUAL/eyebuild"
+   QUALIFIED_SHA="$(shasum -a 256 "$STAGE_QUAL/xbb" | awk '{print $1}')"
+   test -n "$QUALIFIED_SHA"
    (
-     CANARY_DIR="$(mktemp -d /Volumes/InternalFast/build/xbb-canary.XXXXXX)"
-     trap 'rm -rf "$CANARY_DIR"' EXIT
-     ln -s "$HOME/.local/bin/xbb" "$CANARY_DIR/eyebuild"
-     bash Scripts/host-golden.sh "$CANARY_DIR/eyebuild" "$HOME/.local/bin/eyebuild"
+     trap 'rm -f "$STAGE_QUAL/golden-receipt.json"' EXIT
+     bash Scripts/host-golden.sh --json-receipt "$STAGE_QUAL/golden-receipt.json" \
+       "$STAGE_QUAL/eyebuild" "$HOME/.local/bin/eyebuild"
    )
    ```
-   Record the exact qualified binary digest:
-   ```bash
-   QUALIFIED_SHA="$(shasum -a 256 "$HOME/.local/bin/xbb" | awk '{print $1}')"
-   ```
-3. Idle-gated full-matrix (`F1 + F2 + F3` × `S1–S5` × `A/B0/B1/B`) host benchmarks (`Scripts/bench-host.py` + `Scripts/check-host-performance.py`) pass C1–C4 and the `B0 vs A` no-regression gates (`exit 0`, or owner-approved `TARGET_NOT_MET` on non-blocking claims), with `subjects.B0.sha256 == subjects.B1.sha256 == subjects.B.sha256 == "$QUALIFIED_SHA"`.
-4. **CAS default decision (D2):** Flip `XBB_CAS` default from opt-in to on **only** if gate `G3` (`C1–C3` with `XBB_CAS=1` + `P4` across both F2 and F3 + `P5`) passes on the complete matrix.
+3. Run idle-gated host benchmarks (`Scripts/bench-host.py` + `Scripts/check-host-performance.py`) against the same `$STAGE_QUAL/xbb` binary; verify C1–C4 and `B0 vs A` no-regression gates pass (`exit 0`, or owner-approved `TARGET_NOT_MET` on non-blocking claims), with `golden_parity.candidate_sha256 == subjects.B0.sha256 == subjects.B1.sha256 == subjects.B.sha256 == "$QUALIFIED_SHA"`.
+4. **CAS default decision (D2):** Flip `XBB_CAS` default from opt-in to on **only** if gate `G3` (`C1–C3` with `XBB_CAS=1` + `P4` across both F2 and F3 + `P5`) passes on the full matrix.
 
 ---
 
 ## Phase A — Side-by-Side Installation (Canary)
 
-Installs `xbb` into `~/.local/bin/xbb` without touching `~/.local/bin/eyebuild` (only safe while `~/.local/bin/eyebuild` is still the legacy binary; once Phase B links `eyebuild -> xbb`, replacing `~/.local/bin/xbb` immediately updates `eyebuild` too). Self-build uses direct `swift build -c release --scratch-path /Volumes/InternalFast/build/xbb/self` and never invokes the `eyebuild` shim (§3.6 step 6).
+Installs `xbb` into `~/.local/bin/xbb` without touching `~/.local/bin/eyebuild`. Once Phase B links `eyebuild -> xbb`, updating `~/.local/bin/xbb` updates the live shim too and therefore **requires `--expected-sha256 <64-hex>`**. Self-build uses direct `swift build -c release --scratch-path /Volumes/InternalFast/build/xbb/self` and never invokes the `eyebuild` shim (§3.6 step 6).
 
 ```bash
 bash Scripts/install-host.sh
@@ -50,19 +57,24 @@ PATH="$HOME/.local/share/xbb-canary:$PATH" eyebuild status --json
 
 ## Phase B — Digest-Pinned Atomic Cutover (Owner Action)
 
-Activate the **exact binary digest** (`QUALIFIED_SHA`) verified in Preconditions 2–3 without rebuilding a different binary. `Scripts/install-host.sh` uses same-filesystem `mktemp -d` staging, validates destination types, preserves the regular legacy `eyebuild` binary once to `eyebuild.v2` with a verified `eyebuild.v2.sha256` sidecar, treats an existing `eyebuild -> xbb` symlink as idempotent without overwriting `eyebuild.v2`, and refuses unexpected symlinks, directories, or digest mismatches.
+Activate the **exact qualified binary copy** (`$STAGE_QUAL/xbb`) and digest (`$QUALIFIED_SHA`) verified in Preconditions 2–3. `Scripts/install-host.sh`:
+- Requires a non-empty 64-hex `--expected-sha256` whenever `--install-eyebuild-shim` is passed OR whenever `~/.local/bin/eyebuild` is already a symlink to `xbb`.
+- Uses same-filesystem `mktemp -d` staging, verifies/publishes the regular non-symlink backup pair `eyebuild.before-xbb` + `eyebuild.before-xbb.sha256` matching the live legacy binary (safely recovering a half-published pair if digests match, and refusing stale/corrupt/symlink backups), skips replacing `xbb` when its digest already matches, and atomically links `eyebuild -> xbb`.
+- Refuses to create a shim when `~/.local/bin/eyebuild` does not exist and no verified backup pair exists unless `--allow-fresh-shim` is explicitly passed.
 
 ```bash
+test -n "$QUALIFIED_SHA"
 bash Scripts/install-host.sh \
-  --from-binary "$HOME/.local/bin/xbb" \
+  --from-binary "$STAGE_QUAL/xbb" \
   --expected-sha256 "$QUALIFIED_SHA" \
   --install-eyebuild-shim
+rm -rf "$STAGE_QUAL"
 ```
 
 Verify immediately after cutover:
 ```bash
-ls -la "$HOME/.local/bin/eyebuild" "$HOME/.local/bin/eyebuild.v2" "$HOME/.local/bin/eyebuild.v2.sha256" "$HOME/.local/bin/xbb"
-shasum -a 256 "$HOME/.local/bin/xbb" "$HOME/.local/bin/eyebuild.v2"
+ls -la "$HOME/.local/bin/eyebuild" "$HOME/.local/bin/eyebuild.before-xbb" "$HOME/.local/bin/eyebuild.before-xbb.sha256" "$HOME/.local/bin/xbb"
+shasum -a 256 "$HOME/.local/bin/xbb" "$HOME/.local/bin/eyebuild.before-xbb"
 eyebuild status
 eyebuild doctor
 ```
@@ -73,7 +85,7 @@ eyebuild doctor
 
 ## Verified Atomic Rollback
 
-Because the lock files, `.owner` format, and SQLite `user_version = 1` schema remain bidirectionally compatible, rollback verifies `eyebuild.v2` against `eyebuild.v2.sha256` and restores `~/.local/bin/eyebuild` atomically via same-filesystem `mktemp -d` staging:
+Rollback validates `eyebuild.before-xbb` (`-f && ! -L && -x`) against `eyebuild.before-xbb.sha256` (`-f && ! -L`), exits `0` idempotently if `~/.local/bin/eyebuild` is already restored with that exact digest, otherwise requires `~/.local/bin/eyebuild` to be a live symlink to `xbb` (refusing dangling, directory, or unrelated targets), stages and verifies the restore copy before `mv -f`, and re-verifies the restored executable:
 
 ```bash
 bash Scripts/install-host.sh --rollback
@@ -81,7 +93,7 @@ eyebuild status
 eyebuild doctor
 ```
 
-(Keep `eyebuild.v2` and `eyebuild.v2.sha256` in place until a full weekly clean cycle has succeeded on the new binary.)
+(Keep `eyebuild.before-xbb` and `eyebuild.before-xbb.sha256` in place until a full weekly clean cycle has succeeded on the new binary.)
 
 ---
 

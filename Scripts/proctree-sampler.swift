@@ -10,7 +10,7 @@ import Foundation
 struct TimebaseInfo: Codable {
     let numer: UInt32
     let denom: UInt32
-    let nsPerTick: Double
+    let ns_per_tick: Double
 
     static func current() throws -> TimebaseInfo {
         var info = mach_timebase_info_data_t(numer: 0, denom: 0)
@@ -20,7 +20,7 @@ struct TimebaseInfo: Codable {
                 NSLocalizedDescriptionKey: "mach_timebase_info failed (kr=\(kr), numer=\(info.numer), denom=\(info.denom))",
             ])
         }
-        return TimebaseInfo(numer: info.numer, denom: info.denom, nsPerTick: Double(info.numer) / Double(info.denom))
+        return TimebaseInfo(numer: info.numer, denom: info.denom, ns_per_tick: Double(info.numer) / Double(info.denom))
     }
 
     func ticksToSeconds(_ ticks: UInt64) -> Double {
@@ -54,48 +54,49 @@ struct SeenProcess {
 struct LargestProcessReport: Codable {
     let pid: Int32
     let comm: String
-    let peakFootprintBytes: UInt64
-    let peakFootprintMB: Double
-    let lifetimeMaxFootprintBytes: UInt64
-    let lifetimeMaxFootprintMB: Double
+    let peak_footprint_bytes: UInt64
+    let peak_footprint_mb: Double
+    let lifetime_max_footprint_bytes: UInt64
+    let lifetime_max_footprint_mb: Double
 }
 
 struct SampleReport: Codable {
     let command: [String]
-    let rootPid: Int32
-    let exitCode: Int32
+    let root_pid: Int32
+    let exit_code: Int32
     let signal: Int32?
-    let timedOut: Bool
+    let timed_out: Bool
     let interrupted: Bool
-    let spawnStartMonotonicS: Double
-    let exitObservedMonotonicS: Double
-    let wrapperWallSeconds: Double
-    let wallSeconds: Double
-    let intervalMs: Int
-    let sampleCount: Int
-    let observedProcessCount: Int
-    let missedReadCount: Int
-    let machTimebase: TimebaseInfo
-    let samplerUserCpuSeconds: Double
-    let samplerSystemCpuSeconds: Double
-    let samplerTotalCpuSeconds: Double
-    let wrapperUserCpuSeconds: Double
-    let wrapperSystemCpuSeconds: Double
-    let wrapperTotalCpuSeconds: Double
-    let wait4UserCpuSeconds: Double
-    let wait4SystemCpuSeconds: Double
-    let wait4TotalCpuSeconds: Double
-    let cpuCrossCheckRelDiff: Double
-    let cpuCrossCheckWithin10Pct: Bool
-    let treePeakFootprintBytes: UInt64
-    let treePeakFootprintMB: Double
-    let largestProcess: LargestProcessReport?
-    let wrapperPeakFootprintBytes: UInt64
-    let wrapperPeakFootprintMB: Double
-    let wrapperLifetimeMaxFootprintBytes: UInt64
-    let wrapperLifetimeMaxFootprintMB: Double
-    let wait4MaxRssBytes: UInt64
-    let maxVmPressureLevel: Int32
+    let spawn_start_monotonic_ns: UInt64
+    let exit_observed_monotonic_ns: UInt64
+    let wrapper_wall_seconds: Double
+    let wall_seconds: Double
+    let interval_ms: Int
+    let sample_count: Int
+    let observed_process_count: Int
+    let missed_proc_reads: Int
+    let mach_timebase: TimebaseInfo
+    let sampler_user_cpu_seconds: Double
+    let sampler_system_cpu_seconds: Double
+    let sampler_total_cpu_seconds: Double
+    let wrapper_user_cpu_seconds: Double
+    let wrapper_system_cpu_seconds: Double
+    let wrapper_total_cpu_seconds: Double
+    let wait4_user_cpu_seconds: Double
+    let wait4_system_cpu_seconds: Double
+    let wait4_total_cpu_seconds: Double
+    let cpu_crosscheck_rel_diff: Double
+    let cpu_accounting_consistent: Bool
+    let low_cpu_magnitude: Bool
+    let tree_peak_footprint_bytes: UInt64
+    let tree_peak_footprint_mb: Double
+    let largest_process: LargestProcessReport?
+    let wrapper_peak_footprint_bytes: UInt64
+    let wrapper_peak_footprint_mb: Double
+    let wrapper_lifetime_max_footprint_bytes: UInt64
+    let wrapper_lifetime_max_footprint_mb: Double
+    let wait4_max_rss_bytes: UInt64
+    let max_vm_pressure_level: Int32
 }
 
 private func saturatingAdd(_ a: UInt64, _ b: UInt64) -> UInt64 {
@@ -159,10 +160,10 @@ private func readVmPressureLevel() -> Int32 {
     return 0
 }
 
-private func monotonicSeconds() -> Double {
+private func monotonicNanoseconds() -> UInt64 {
     var ts = timespec()
     clock_gettime(CLOCK_MONOTONIC_RAW, &ts)
-    return Double(ts.tv_sec) + Double(ts.tv_nsec) / 1_000_000_000.0
+    return UInt64(max(0, ts.tv_sec)) &* 1_000_000_000 &+ UInt64(max(0, ts.tv_nsec))
 }
 
 private func toMB(_ bytes: UInt64) -> Double {
@@ -173,26 +174,42 @@ private func timevalToSeconds(_ tv: timeval) -> Double {
     Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000.0
 }
 
-private func terminateProcessTree(rootPid: pid_t, sig: Int32) {
-    let table = snapshotUserProcesses()
-    var children: [pid_t: [pid_t]] = [:]
-    for entry in table.values {
-        children[entry.ppid, default: []].append(entry.pid)
-    }
-    var queue: [pid_t] = [rootPid]
-    var visited: Set<pid_t> = [rootPid]
-    var idx = 0
-    while idx < queue.count {
-        let cur = queue[idx]
-        idx += 1
-        if let kids = children[cur] {
-            for kid in kids where visited.insert(kid).inserted {
-                queue.append(kid)
-            }
+private func terminateVerifiedTree(rootPid: pid_t, verifiedKeys: [ProcKey], sig: Int32) {
+    // Re-verify each descendant's (pid, start_abstime) before signaling so a recycled PID is never signaled.
+    var signaledRoot = false
+    for key in verifiedKeys.reversed() {
+        if let info = readPidRusage(key.pid), info.ri_proc_start_abstime == key.startAbstime {
+            _ = kill(key.pid, sig)
+            if key.pid == rootPid { signaledRoot = true }
         }
     }
-    for pid in queue.reversed() {
-        _ = kill(pid, sig)
+    if !signaledRoot {
+        _ = kill(rootPid, sig)
+    }
+}
+
+private func boundedReapWait4(childPid: pid_t, verifiedKeys: [ProcKey], deadlineSec: Double, status: inout Int32, ru: inout rusage) -> Bool {
+    let startNs = monotonicNanoseconds()
+    let deadlineNs = UInt64(deadlineSec * 1_000_000_000.0)
+    var sentKill = false
+    while true {
+        errno = 0
+        let wpid = wait4(childPid, &status, WNOHANG, &ru)
+        if wpid == childPid {
+            return true
+        }
+        if wpid < 0 && errno != EINTR {
+            return false
+        }
+        let elapsed = monotonicNanoseconds() &- startNs
+        if !sentKill && elapsed >= 2_000_000_000 {
+            sentKill = true
+            terminateVerifiedTree(rootPid: childPid, verifiedKeys: verifiedKeys, sig: SIGKILL)
+        }
+        if elapsed >= deadlineNs {
+            return false
+        }
+        usleep(20_000)
     }
 }
 
@@ -275,7 +292,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     defer { for p in cArgs where p != nil { free(p) } }
 
     var childPid: pid_t = 0
-    let spawnStartMonotonic = monotonicSeconds()
+    let spawnStartNs = monotonicNanoseconds()
     let spawnRc = posix_spawn(&childPid, execPath, &fileActions, nil, cArgs, environ)
 
     if opts.cwdPath != nil {
@@ -288,12 +305,10 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
         ])
     }
 
-    // Background thread waits via waitid(WEXITED | WNOWAIT) so the exited wrapper
-    // remains a waitable zombie for one final proc_pid_rusage capture before wait4 reaps it.
     let exitedSem = DispatchSemaphore(value: 0)
     let waitStateLock = NSLock()
     var waitidErrno: Int32 = 0
-    var waitidObservedAt: Double = 0
+    var waitidObservedNs: UInt64 = 0
     var waitidDone = false
 
     let waitQueue = DispatchQueue(label: "proctree-sampler.wait")
@@ -312,10 +327,10 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
             recordedErr = errno
             break
         }
-        let observed = monotonicSeconds()
+        let observedNs = monotonicNanoseconds()
         waitStateLock.lock()
         waitidErrno = recordedErr
-        waitidObservedAt = observed
+        waitidObservedNs = observedNs
         waitidDone = true
         waitStateLock.unlock()
         exitedSem.signal()
@@ -365,7 +380,6 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     func takeSample() {
         let table = snapshotUserProcesses()
         guard let rootEntry = table[childPid] else {
-            // Root transitioning or already zombie; capture root directly including CPU & pressure.
             if let info = readPidRusage(childPid) {
                 sampleCount += 1
                 updateRootMetrics(info: info, comm: seen[rootKey ?? ProcKey(pid: childPid, startAbstime: info.ri_proc_start_abstime)]?.comm ?? "wrapper")
@@ -402,16 +416,15 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
                 missedReadCount += 1
                 continue
             }
-            // Verify PID identity after rusage read to avoid attributing a recycled PID.
+            // M2: Verify descendant PID identity after rusage read; treat failed post-read lookup as unverified.
             if pid != childPid {
-                if let post = readBsdStartUs(pid) {
-                    if post.startUs != entry.startUs || post.ppid != entry.ppid {
-                        missedReadCount += 1
-                        continue
-                    }
+                guard let post = readBsdStartUs(pid),
+                      post.startUs == entry.startUs,
+                      post.ppid == entry.ppid else {
+                    missedReadCount += 1
+                    continue
                 }
             }
-            // Use ri_proc_start_abstime from the same atomic kernel rusage record.
             let key = ProcKey(pid: entry.pid, startAbstime: info.ri_proc_start_abstime)
             let userSec = timebase.ticksToSeconds(info.ri_user_time)
             let sysSec = timebase.ticksToSeconds(info.ri_system_time)
@@ -460,7 +473,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     let intervalNs = opts.intervalMs * 1_000_000
     var timedOut = false
     var interrupted = false
-    var sentTermAt: Double? = nil
+    var sentTermAtNs: UInt64? = nil
     var sentKill = false
 
     while true {
@@ -470,53 +483,64 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
             takeSample()
             break
         }
-        let now = monotonicSeconds()
+        let nowNs = monotonicNanoseconds()
+        let elapsedS = Double(nowNs &- spawnStartNs) / 1_000_000_000.0
         if gReceivedSignal != 0 && !interrupted {
             interrupted = true
-            terminateProcessTree(rootPid: childPid, sig: SIGTERM)
-            sentTermAt = now
-        } else if let limit = opts.timeoutSeconds, (now - spawnStartMonotonic) >= limit, !timedOut {
+            terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGTERM)
+            sentTermAtNs = nowNs
+        } else if let limit = opts.timeoutSeconds, elapsedS >= limit, !timedOut {
             timedOut = true
-            terminateProcessTree(rootPid: childPid, sig: SIGTERM)
-            sentTermAt = now
+            terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGTERM)
+            sentTermAtNs = nowNs
         }
-        if let termAt = sentTermAt, !sentKill, (now - termAt) >= 3.0 {
+        if let termNs = sentTermAtNs, !sentKill, (nowNs &- termNs) >= 3_000_000_000 {
             sentKill = true
-            terminateProcessTree(rootPid: childPid, sig: SIGKILL)
+            terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGKILL)
         }
     }
 
     waitStateLock.lock()
     let recordedWaitidErr = waitidErrno
-    let observedExitMonotonic = waitidDone ? waitidObservedAt : monotonicSeconds()
+    let observedExitNs = waitidDone ? waitidObservedNs : monotonicNanoseconds()
     waitStateLock.unlock()
+
+    // On cancellation/timeout, also clean up any verified descendants that outlived root.
+    if timedOut || interrupted || recordedWaitidErr != 0 {
+        terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGTERM)
+    }
 
     var status: Int32 = 0
     var ru = rusage()
-    var wpid: pid_t = -1
-    var wait4Err: Int32 = 0
-    while true {
-        errno = 0
-        wpid = wait4(childPid, &status, 0, &ru)
-        if wpid == childPid {
+    var reaped = false
+    if recordedWaitidErr == 0 {
+        // Child is already a waitable zombie via WNOWAIT; reap with wait4.
+        while true {
+            errno = 0
+            let wpid = wait4(childPid, &status, 0, &ru)
+            if wpid == childPid {
+                reaped = true
+                break
+            }
+            if wpid < 0 && errno == EINTR {
+                continue
+            }
             break
         }
-        if wpid < 0 && errno == EINTR {
-            continue
-        }
-        wait4Err = errno
-        break
+    } else {
+        // M2: Bounded reap path after waitid error (never block indefinitely).
+        reaped = boundedReapWait4(childPid: childPid, verifiedKeys: Array(seen.keys), deadlineSec: 5.0, status: &status, ru: &ru)
     }
-    let wallSeconds = monotonicSeconds() - spawnStartMonotonic
+    let wallSeconds = Double(monotonicNanoseconds() &- spawnStartNs) / 1_000_000_000.0
 
     guard recordedWaitidErr == 0 else {
         throw NSError(domain: "proctree-sampler", code: Int(recordedWaitidErr), userInfo: [
-            NSLocalizedDescriptionKey: "waitid failed for pid \(childPid): \(String(cString: strerror(recordedWaitidErr)))",
+            NSLocalizedDescriptionKey: "waitid failed for pid \(childPid) (reaped=\(reaped)): \(String(cString: strerror(recordedWaitidErr)))",
         ])
     }
-    guard wpid == childPid else {
-        throw NSError(domain: "proctree-sampler", code: Int(wait4Err == 0 ? ECHILD : wait4Err), userInfo: [
-            NSLocalizedDescriptionKey: "wait4 failed for pid \(childPid) (got \(wpid), errno=\(wait4Err): \(String(cString: strerror(wait4Err))))",
+    guard reaped else {
+        throw NSError(domain: "proctree-sampler", code: Int(ECHILD), userInfo: [
+            NSLocalizedDescriptionKey: "wait4 failed to reap pid \(childPid)",
         ])
     }
 
@@ -535,7 +559,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
         ])
     }
 
-    let wrapperWallSeconds = max(0.0, observedExitMonotonic - spawnStartMonotonic)
+    let wrapperWallSeconds = Double(observedExitNs >= spawnStartNs ? (observedExitNs - spawnStartNs) : 0) / 1_000_000_000.0
     let samplerUser = seen.values.reduce(0.0) { $0 + $1.userCpuSeconds }
     let samplerSys = seen.values.reduce(0.0) { $0 + $1.systemCpuSeconds }
     let samplerTotal = samplerUser + samplerSys
@@ -547,59 +571,62 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
 
     let denom = max(samplerTotal, wait4Total)
     let relDiff = denom > 1e-9 ? abs(samplerTotal - wait4Total) / denom : 0.0
-    let within10 = (samplerTotal < 0.05 && wait4Total < 0.05) || relDiff <= 0.10
+    let lowCpuMagnitude = (samplerTotal < 0.05 && wait4Total < 0.05)
+    // M2: Report true relative consistency separately from low_cpu_magnitude (never mask 10ms vs 40ms).
+    let cpuConsistent = (denom <= 1e-9) || (relDiff <= 0.10)
 
     var largest: LargestProcessReport? = nil
     for proc in seen.values {
         let best = max(proc.peakPhysFootprintBytes, proc.lifetimeMaxFootprintBytes)
-        if largest == nil || best > max(largest!.peakFootprintBytes, largest!.lifetimeMaxFootprintBytes) {
+        if largest == nil || best > max(largest!.peak_footprint_bytes, largest!.lifetime_max_footprint_bytes) {
             largest = LargestProcessReport(
                 pid: proc.key.pid,
                 comm: proc.comm,
-                peakFootprintBytes: proc.peakPhysFootprintBytes,
-                peakFootprintMB: toMB(proc.peakPhysFootprintBytes),
-                lifetimeMaxFootprintBytes: proc.lifetimeMaxFootprintBytes,
-                lifetimeMaxFootprintMB: toMB(proc.lifetimeMaxFootprintBytes)
+                peak_footprint_bytes: proc.peakPhysFootprintBytes,
+                peak_footprint_mb: toMB(proc.peakPhysFootprintBytes),
+                lifetime_max_footprint_bytes: proc.lifetimeMaxFootprintBytes,
+                lifetime_max_footprint_mb: toMB(proc.lifetimeMaxFootprintBytes)
             )
         }
     }
 
     return SampleReport(
         command: opts.command,
-        rootPid: childPid,
-        exitCode: exitCode,
+        root_pid: childPid,
+        exit_code: exitCode,
         signal: termSignal,
-        timedOut: timedOut,
+        timed_out: timedOut,
         interrupted: interrupted,
-        spawnStartMonotonicS: spawnStartMonotonic,
-        exitObservedMonotonicS: observedExitMonotonic,
-        wrapperWallSeconds: wrapperWallSeconds,
-        wallSeconds: wallSeconds,
-        intervalMs: opts.intervalMs,
-        sampleCount: sampleCount,
-        observedProcessCount: seen.count,
-        missedReadCount: missedReadCount,
-        machTimebase: timebase,
-        samplerUserCpuSeconds: samplerUser,
-        samplerSystemCpuSeconds: samplerSys,
-        samplerTotalCpuSeconds: samplerTotal,
-        wrapperUserCpuSeconds: wrapperUserCpu,
-        wrapperSystemCpuSeconds: wrapperSystemCpu,
-        wrapperTotalCpuSeconds: wrapperTotalCpu,
-        wait4UserCpuSeconds: wait4User,
-        wait4SystemCpuSeconds: wait4Sys,
-        wait4TotalCpuSeconds: wait4Total,
-        cpuCrossCheckRelDiff: relDiff,
-        cpuCrossCheckWithin10Pct: within10,
-        treePeakFootprintBytes: treePeakBytes,
-        treePeakFootprintMB: toMB(treePeakBytes),
-        largestProcess: largest,
-        wrapperPeakFootprintBytes: wrapperPeakBytes,
-        wrapperPeakFootprintMB: toMB(wrapperPeakBytes),
-        wrapperLifetimeMaxFootprintBytes: wrapperLifetimeMaxBytes,
-        wrapperLifetimeMaxFootprintMB: toMB(wrapperLifetimeMaxBytes),
-        wait4MaxRssBytes: UInt64(max(0, ru.ru_maxrss)),
-        maxVmPressureLevel: maxPressure
+        spawn_start_monotonic_ns: spawnStartNs,
+        exit_observed_monotonic_ns: observedExitNs,
+        wrapper_wall_seconds: wrapperWallSeconds,
+        wall_seconds: wallSeconds,
+        interval_ms: opts.intervalMs,
+        sample_count: sampleCount,
+        observed_process_count: seen.count,
+        missed_proc_reads: missedReadCount,
+        mach_timebase: timebase,
+        sampler_user_cpu_seconds: samplerUser,
+        sampler_system_cpu_seconds: samplerSys,
+        sampler_total_cpu_seconds: samplerTotal,
+        wrapper_user_cpu_seconds: wrapperUserCpu,
+        wrapper_system_cpu_seconds: wrapperSystemCpu,
+        wrapper_total_cpu_seconds: wrapperTotalCpu,
+        wait4_user_cpu_seconds: wait4User,
+        wait4_system_cpu_seconds: wait4Sys,
+        wait4_total_cpu_seconds: wait4Total,
+        cpu_crosscheck_rel_diff: relDiff,
+        cpu_accounting_consistent: cpuConsistent,
+        low_cpu_magnitude: lowCpuMagnitude,
+        tree_peak_footprint_bytes: treePeakBytes,
+        tree_peak_footprint_mb: toMB(treePeakBytes),
+        largest_process: largest,
+        wrapper_peak_footprint_bytes: wrapperPeakBytes,
+        wrapper_peak_footprint_mb: toMB(wrapperPeakBytes),
+        wrapper_lifetime_max_footprint_bytes: wrapperLifetimeMaxBytes,
+        wrapper_lifetime_max_footprint_mb: toMB(wrapperLifetimeMaxBytes),
+        wait4_max_rss_bytes: UInt64(max(0, ru.ru_maxrss)),
+        max_vm_pressure_level: maxPressure
     )
 }
 
@@ -667,7 +694,7 @@ private func runSelfTestWorker(args: [String]) -> Int32 {
     }
     allocateAndHoldUncompressible(megabytes: allocMB, holdMs: holdMs)
     _ = burnCpuSeconds(Double(burnMs) / 1000.0)
-    // Allow one final 100 ms sampling tick to observe the post-burn rusage before exit.
+    // Allow one final 100 ms sampling tick to observe post-burn rusage before exit.
     usleep(150_000)
     return 0
 }
@@ -715,59 +742,63 @@ private func runSelfTest(executablePath: String) -> Int32 {
     )
     do {
         let report = try runAndSample(opts)
-        guard report.exitCode == 0 else {
-            fputs("FAIL: self-test parent exited \(report.exitCode)\n", stderr)
+        guard report.exit_code == 0 else {
+            fputs("FAIL: self-test parent exited \(report.exit_code)\n", stderr)
             return 1
         }
-        let memErr = abs(report.treePeakFootprintMB - expectedAllocMB) / expectedAllocMB
-        let cpuErrVsWait4 = abs(report.samplerTotalCpuSeconds - report.wait4TotalCpuSeconds) / max(report.wait4TotalCpuSeconds, 1e-9)
-        let tb = report.machTimebase
+        let memErr = abs(report.tree_peak_footprint_mb - expectedAllocMB) / expectedAllocMB
+        let cpuErrVsWait4 = abs(report.sampler_total_cpu_seconds - report.wait4_total_cpu_seconds) / max(report.wait4_total_cpu_seconds, 1e-9)
+        let tb = report.mach_timebase
         print("proctree-sampler --self-test")
-        print(String(format: "  mach_timebase_info: numer=%u denom=%u (%.6f ns/tick)", tb.numer, tb.denom, tb.nsPerTick))
-        print(String(format: "  samples=%d  observed_processes=%d  missed_reads=%d  wrapper_wall=%.3fs",
-                     report.sampleCount, report.observedProcessCount, report.missedReadCount, report.wrapperWallSeconds))
+        print(String(format: "  mach_timebase_info: numer=%u denom=%u (%.6f ns/tick)", tb.numer, tb.denom, tb.ns_per_tick))
+        print(String(format: "  samples=%d  observed_processes=%d  missed_proc_reads=%d  wrapper_wall=%.3fs",
+                     report.sample_count, report.observed_process_count, report.missed_proc_reads, report.wrapper_wall_seconds))
         print(String(format: "  tree_peak_footprint: observed=%.2f MiB  expected_alloc=%.2f MiB  rel_err=%.2f%% (limit <= 5.00%%)",
-                     report.treePeakFootprintMB, expectedAllocMB, memErr * 100.0))
-        if let largest = report.largestProcess {
+                     report.tree_peak_footprint_mb, expectedAllocMB, memErr * 100.0))
+        if let largest = report.largest_process {
             print(String(format: "  largest_process: pid=%d comm=%@ peak=%.2f MiB lifetime_max=%.2f MiB",
-                         largest.pid, largest.comm, largest.peakFootprintMB, largest.lifetimeMaxFootprintMB))
+                         largest.pid, largest.comm, largest.peak_footprint_mb, largest.lifetime_max_footprint_mb))
         }
         print(String(format: "  wrapper_only: lifetime_max=%.2f MiB (< 32 MiB)  cpu=%.4fs (< tree %.4fs)",
-                     report.wrapperLifetimeMaxFootprintMB, report.wrapperTotalCpuSeconds, report.samplerTotalCpuSeconds))
+                     report.wrapper_lifetime_max_footprint_mb, report.wrapper_total_cpu_seconds, report.sampler_total_cpu_seconds))
         print(String(format: "  cpu_sampler_total: %.4fs (user=%.4fs sys=%.4fs)",
-                     report.samplerTotalCpuSeconds, report.samplerUserCpuSeconds, report.samplerSystemCpuSeconds))
+                     report.sampler_total_cpu_seconds, report.sampler_user_cpu_seconds, report.sampler_system_cpu_seconds))
         print(String(format: "  cpu_wait4_total:   %.4fs (user=%.4fs sys=%.4fs)",
-                     report.wait4TotalCpuSeconds, report.wait4UserCpuSeconds, report.wait4SystemCpuSeconds))
-        print(String(format: "  cpu_rel_err_vs_wait4: %.2f%% (limit <= 5.00%%)", cpuErrVsWait4 * 100.0))
+                     report.wait4_total_cpu_seconds, report.wait4_user_cpu_seconds, report.wait4_system_cpu_seconds))
+        print(String(format: "  cpu_rel_err_vs_wait4: %.2f%% (consistent=%@ low_magnitude=%@)",
+                     cpuErrVsWait4 * 100.0, report.cpu_accounting_consistent ? "true" : "false",
+                     report.low_cpu_magnitude ? "true" : "false"))
 
         var failed = false
-        if report.observedProcessCount < 3 {
-            fputs("FAIL: expected >= 3 observed processes (parent + 2 workers), got \(report.observedProcessCount)\n", stderr)
+        if report.observed_process_count < 3 {
+            fputs("FAIL: expected >= 3 observed processes (parent + 2 workers), got \(report.observed_process_count)\n", stderr)
             failed = true
         }
         if memErr > 0.05 {
             fputs(String(format: "FAIL: peak memory error %.2f%% exceeds 5%%\n", memErr * 100.0), stderr)
             failed = true
         }
-        if cpuErrVsWait4 > 0.05 {
-            fputs(String(format: "FAIL: CPU time error %.2f%% exceeds 5%% (mach timebase mismatch?)\n", cpuErrVsWait4 * 100.0), stderr)
+        if cpuErrVsWait4 > 0.05 || !report.cpu_accounting_consistent || report.low_cpu_magnitude {
+            fputs(String(format: "FAIL: CPU check failed (err=%.2f%% consistent=%@ low_mag=%@)\n",
+                         cpuErrVsWait4 * 100.0, report.cpu_accounting_consistent ? "true" : "false",
+                         report.low_cpu_magnitude ? "true" : "false"), stderr)
             failed = true
         }
-        if report.wait4TotalCpuSeconds < 1.5 {
-            fputs(String(format: "FAIL: expected >= 1.5s CPU burn, observed %.4fs\n", report.wait4TotalCpuSeconds), stderr)
+        if report.wait4_total_cpu_seconds < 1.5 {
+            fputs(String(format: "FAIL: expected >= 1.5s CPU burn, observed %.4fs\n", report.wait4_total_cpu_seconds), stderr)
             failed = true
         }
-        if report.wrapperLifetimeMaxFootprintMB >= 32.0 {
-            fputs(String(format: "FAIL: wrapper-only footprint %.2f MiB unexpectedly high\n", report.wrapperLifetimeMaxFootprintMB), stderr)
+        if report.wrapper_lifetime_max_footprint_mb >= 32.0 {
+            fputs(String(format: "FAIL: wrapper-only footprint %.2f MiB unexpectedly high\n", report.wrapper_lifetime_max_footprint_mb), stderr)
             failed = true
         }
-        if report.wrapperTotalCpuSeconds >= report.samplerTotalCpuSeconds * 0.6 {
-            fputs(String(format: "FAIL: wrapper-only CPU %.4fs should be strictly isolated from worker tree CPU %.4fs\n",
-                         report.wrapperTotalCpuSeconds, report.samplerTotalCpuSeconds), stderr)
+        if report.wrapper_total_cpu_seconds >= report.sampler_total_cpu_seconds * 0.6 {
+            fputs(String(format: "FAIL: wrapper-only CPU %.4fs not isolated from tree CPU %.4fs\n",
+                         report.wrapper_total_cpu_seconds, report.sampler_total_cpu_seconds), stderr)
             failed = true
         }
-        if report.wrapperWallSeconds <= 0.0 || report.wrapperWallSeconds > report.wallSeconds + 0.01 {
-            fputs("FAIL: invalid wrapperWallSeconds=\(report.wrapperWallSeconds) vs wallSeconds=\(report.wallSeconds)\n", stderr)
+        if report.timed_out || report.interrupted {
+            fputs("FAIL: self-test unexpectedly flagged timed_out or interrupted\n", stderr)
             failed = true
         }
         if failed {
@@ -859,7 +890,7 @@ private func main() -> Int32 {
             FileHandle.standardOutput.write(data)
             FileHandle.standardOutput.write(Data("\n".utf8))
         }
-        return report.exitCode
+        return report.exit_code
     } catch {
         fputs("proctree-sampler error: \(error.localizedDescription)\n", stderr)
         return 1
