@@ -3,7 +3,8 @@
 # Implements architecture-and-roadmap.md §3.1 and §5.5 Done 2 on a temporary EYEBUILD_ROOT.
 #
 # Usage:
-#   bash Scripts/host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-xbb-or-eyebuild> <reference-eyebuild>
+#   bash Scripts/host-golden.sh [--allow-busy-host] [--max-loadavg-1m LIMIT] [--json-receipt PATH] <candidate-xbb-or-eyebuild> <reference-eyebuild>
+#   LIMIT defaults to 2.0 and accepts finite values from 2.0 to 5.0 inclusive.
 #
 # Exit codes:
 #   0  All checks passed (`failure_kind=pass` and `qualifies_cutover: true` in strict idle mode;
@@ -17,6 +18,7 @@
 set -euo pipefail
 
 ALLOW_BUSY_HOST=0
+MAX_LOADAVG_1M=2.0
 JSON_RECEIPT=""
 JSON_RECEIPT_RAW=""
 JSON_RECEIPT_REQUESTED=0
@@ -27,6 +29,10 @@ POS_COUNT=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --allow-busy-host) ALLOW_BUSY_HOST=1; shift ;;
+        --max-loadavg-1m)
+            [ $# -ge 2 ] || { echo "FAIL: --max-loadavg-1m requires a number" >&2; exit 2; }
+            MAX_LOADAVG_1M="$2"
+            shift 2 ;;
         --json-receipt)
             JSON_RECEIPT_REQUESTED=1
             [ $# -ge 2 ] || { echo "FAIL: --json-receipt requires a path" >&2; exit 2; }
@@ -35,7 +41,7 @@ while [ $# -gt 0 ]; do
             JSON_RECEIPT_RAW="$2"
             shift 2 ;;
         -h|--help)
-            sed -n '2,16p' "$0"
+            sed -n '2,17p' "$0"
             exit 0
             ;;
         --) shift; break ;;
@@ -58,7 +64,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[ "$POS_COUNT" -eq 2 ] || { echo "usage: host-golden.sh [--allow-busy-host] [--json-receipt PATH] <candidate-xbb-or-eyebuild> <reference-eyebuild>" >&2; exit 2; }
+[ "$POS_COUNT" -eq 2 ] || { echo "usage: host-golden.sh [--allow-busy-host] [--max-loadavg-1m LIMIT] [--json-receipt PATH] <candidate-xbb-or-eyebuild> <reference-eyebuild>" >&2; exit 2; }
 CAND_BIN="$POS_1"
 REF_BIN="$POS_2"
 
@@ -79,8 +85,16 @@ fi
 
 RESOLVED_PATHS="$(XBB_RAW_TMP="$BASE_TMP" XBB_RAW_CAND="$CAND_BIN" XBB_RAW_REF="$REF_BIN" \
     XBB_RAW_RECEIPT="$JSON_RECEIPT_RAW" XBB_RECEIPT_REQ="$JSON_RECEIPT_REQUESTED" \
-    /usr/bin/python3 -B - <<'PY'
-import os, stat, sys
+    /usr/bin/python3 -B - "$MAX_LOADAVG_1M" <<'PY'
+import math, os, stat, sys
+
+try:
+    load_limit = float(sys.argv[1])
+except ValueError:
+    load_limit = math.nan
+if not math.isfinite(load_limit) or not 2.0 <= load_limit <= 5.0:
+    print("FAIL: --max-loadavg-1m must be finite and in [2.0, 5.0]", file=sys.stderr)
+    sys.exit(2)
 
 base_tmp = os.environ.get("XBB_RAW_TMP", "")
 cand_raw = os.environ.get("XBB_RAW_CAND", "")
@@ -412,10 +426,11 @@ write_receipt() {
     if [ "$JSON_RECEIPT_REQUESTED" -eq 1 ]; then
         if ! XBB_RAW_RECEIPT="$JSON_RECEIPT_RAW" XBB_RESOLVED_RECEIPT="$JSON_RECEIPT" \
              XBB_RAW_CAND="$CAND_INPUT" XBB_RAW_REF="$REF_BIN" \
-             /usr/bin/python3 -B - "$STRICT_MODE" "$ALLOW_BUSY_BOOL" "$BUSY_HOST" "$passed_bool" "$exit_code" "$QUALIFIES_CUTOVER" "$fkind" "$fstep" "$CAND_SHA" "$REF_SHA" <<'PY'
+             /usr/bin/python3 -B - "$STRICT_MODE" "$ALLOW_BUSY_BOOL" "$BUSY_HOST" "$passed_bool" "$exit_code" "$QUALIFIES_CUTOVER" "$fkind" "$fstep" "$CAND_SHA" "$REF_SHA" "$MAX_LOADAVG_1M" <<'PY'
 import json, os, stat, sys, tempfile
 
 sm, ab, bh, passed, rc, qc, fk, fstep, csha, rsha = sys.argv[1:11]
+load_limit = float(sys.argv[11])
 raw_receipt = os.environ.get("XBB_RAW_RECEIPT", "")
 effective_path = os.environ.get("XBB_RESOLVED_RECEIPT", "")
 cand_raw = os.environ.get("XBB_RAW_CAND", "")
@@ -482,6 +497,8 @@ payload = {
     "strict_mode": b(sm),
     "allow_busy_host": b(ab),
     "busy_host": b(bh),
+    "max_loadavg_1m": load_limit,
+    "load_override_authorized": load_limit > 2.0,
     "passed": b(passed),
     "exit_code": int(rc),
     "qualifies_cutover": b(qc),
@@ -1932,8 +1949,9 @@ echo "  PASS (bidirectional flock, normalized wait-line & bounded nested-lock re
 CURRENT_STEP="step14_dir_latency"
 echo "==> 14. dir startup latency gate: 100x interleaved cand vs ref dir (strict cutover target p50 < 15ms)"
 set +e
-/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_CAND" "$ROOT_REF" "$ALLOW_BUSY_HOST" "$CHILD_TMP" <<'PY'
+/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_CAND" "$ROOT_REF" "$ALLOW_BUSY_HOST" "$CHILD_TMP" "$MAX_LOADAVG_1M" <<'PY'
 import os, signal, statistics, sys, time
+max_loadavg_1m = float(sys.argv[7])
 cand_bin, ref_bin, root_cand, root_ref, allow_busy, ctmp = (
     sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1", sys.argv[6]
 )
@@ -2007,7 +2025,7 @@ load_max = max(load_start, load_end)
 print(f"  cand 100 runs: p50={c_p50:.2f}ms  p95={c_p95:.2f}ms  p99={c_p99:.2f}ms")
 print(f"  ref  100 runs: p50={r_p50:.2f}ms  p95={r_p95:.2f}ms  p99={r_p99:.2f}ms  (loadavg_1m={load_max:.2f})")
 
-if load_max < 2.0:
+if load_max < max_loadavg_1m:
     if c_p50 >= 15.0:
         print(f"FAIL: dir p50 {c_p50:.2f}ms >= strict 15.0ms gate", file=sys.stderr)
         sys.exit(1)
@@ -2015,14 +2033,14 @@ if load_max < 2.0:
     sys.exit(0)
 
 if not allow_busy:
-    print(f"INCOMPLETE: host busy (loadavg_1m={load_max:.2f} >= 2.0); strict <15ms cutover gate requires idle host (pass --allow-busy-host for diagnostic run)", file=sys.stderr)
+    print(f"INCOMPLETE: host busy (loadavg_1m={load_max:.2f} >= {max_loadavg_1m}); strict <15ms cutover gate requires idle host (pass --allow-busy-host for diagnostic run)", file=sys.stderr)
     sys.exit(2)
 
 limit = max(15.0, r_p50 * 1.15)
 if c_p50 > limit:
     print(f"FAIL: dir p50 {c_p50:.2f}ms regressed vs ref {r_p50:.2f}ms (limit {limit:.2f}ms)", file=sys.stderr)
     sys.exit(1)
-print(f"  DIAG-BUSY-HOST (loadavg_1m={load_max:.2f} >= 2.0; cand p50={c_p50:.2f}ms within 1.15x ref {r_p50:.2f}ms; qualifies_cutover: false)")
+print(f"  DIAG-BUSY-HOST (loadavg_1m={load_max:.2f} >= {max_loadavg_1m}; cand p50={c_p50:.2f}ms within 1.15x ref {r_p50:.2f}ms; qualifies_cutover: false)")
 sys.exit(3)
 PY
 lat_rc=$?
@@ -2031,7 +2049,7 @@ set -e
 if [ "$lat_rc" -eq 0 ]; then
     :
 elif [ "$lat_rc" -eq 2 ]; then
-    fail_busy_host "host loadavg_1m >= 2.0 during dir latency gate"
+    fail_busy_host "host loadavg_1m >= $MAX_LOADAVG_1M during dir latency gate"
 elif [ "$lat_rc" -eq 3 ] && [ "$ALLOW_BUSY_HOST" -eq 1 ]; then
     BUSY_HOST="true"
     QUALIFIES_CUTOVER="false"

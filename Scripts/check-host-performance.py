@@ -34,6 +34,7 @@ MIN_LEADS_PER_SUBJECT = 2
 MIN_P1_PEAK_SAMPLES = 5
 MAX_CACHE_LIMIT_GB = 1048576
 DEFAULT_MAX_START_SWAP_PCT = 10.0
+DEFAULT_MAX_START_LOADAVG_1M = 2.0
 MAX_SWAP_GROWTH_BYTES = 256 * 1024**2
 EXACT_P2_BYTES = 1073741824
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -81,7 +82,8 @@ def is_nonempty_str(val):
 
 def validate_idle_gate_policy(data):
     if "idle_gate_policy" not in data:
-        return DEFAULT_MAX_START_SWAP_PCT
+        return {"max_start_swap_pct": DEFAULT_MAX_START_SWAP_PCT,
+                "max_start_loadavg_1m": DEFAULT_MAX_START_LOADAVG_1M}
     policy = data["idle_gate_policy"]
     require_complete(isinstance(policy, dict), "idle_gate_policy must be an object")
     limit = policy.get("max_start_swap_pct")
@@ -93,7 +95,13 @@ def validate_idle_gate_policy(data):
     if "owner_authorized_dormant_swap_override" in policy:
         require_complete(policy["owner_authorized_dormant_swap_override"] is (limit > DEFAULT_MAX_START_SWAP_PCT),
                          "idle_gate_policy override flag disagrees with max_start_swap_pct")
-    return float(limit)
+    load_limit = policy.get("max_start_loadavg_1m", DEFAULT_MAX_START_LOADAVG_1M)
+    require_complete(finite_num(load_limit) and DEFAULT_MAX_START_LOADAVG_1M <= load_limit <= 5.0,
+                     "idle_gate_policy.max_start_loadavg_1m must be finite and in [2.0, 5.0]")
+    if "load_override_authorized" in policy:
+        require_complete(policy["load_override_authorized"] is (load_limit > DEFAULT_MAX_START_LOADAVG_1M),
+                         "idle_gate_policy load_override_authorized disagrees with max_start_loadavg_1m")
+    return {"max_start_swap_pct": float(limit), "max_start_loadavg_1m": float(load_limit)}
 
 
 def validate_pressure_peaks(record, context, *, require_normal_mid_run_pressure: bool = True):
@@ -107,6 +115,7 @@ def validate_pressure_peaks(record, context, *, require_normal_mid_run_pressure:
 
 def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=None,
                        *, policy_max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT,
+                       policy_load_limit=DEFAULT_MAX_START_LOADAVG_1M,
                        require_normal_mid_run_pressure: bool = True):
     """Strict §6.3 idle-gate validation for ALL scenarios including S5 (no end-pressure waiver)."""
     require_complete(isinstance(gate, dict), f"{context}: missing idle_gate record")
@@ -137,8 +146,15 @@ def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=
     require_complete(is_exact_int(gate["vm_pressure_end"]) and gate["vm_pressure_end"] == 1,
                      f"{context}: vm_pressure_end={gate['vm_pressure_end']!r} != 1")
     validate_pressure_peaks(gate, context, require_normal_mid_run_pressure=require_normal_mid_run_pressure)
-    require_complete(finite_num(gate["loadavg_1m"], allow_zero=True) and float(gate["loadavg_1m"]) < 2.0,
-                     f"{context}: loadavg_1m={gate['loadavg_1m']} >= 2.0")
+    recorded_limit = gate.get("max_start_loadavg_1m", policy_load_limit)
+    require_complete(finite_num(recorded_limit) and recorded_limit == policy_load_limit,
+                     f"{context}: max_start_loadavg_1m disagrees with policy {policy_load_limit}")
+    load = gate["loadavg_1m"]
+    require_complete(finite_num(load, allow_zero=True) and load < policy_load_limit,
+                     f"{context}: loadavg_1m={load} must be below {policy_load_limit}")
+    if "loadavg_1m_start" in gate:
+        require_complete(finite_num(gate["loadavg_1m_start"], allow_zero=True) and gate["loadavg_1m_start"] == load,
+                         f"{context}: loadavg_1m_start disagrees with loadavg_1m")
     require_complete(gate["thermal_state"] == "nominal",
                      f"{context}: thermal_state={gate['thermal_state']!r} != 'nominal'")
     require_complete(gate["ac_power"] is True, f"{context}: ac_power is not True")
@@ -397,12 +413,20 @@ def validate_sampler_flags(s, ctx, cpu_warnings):
 def evaluate(data):
     require_complete(isinstance(data, dict), "top-level JSON must be an object")
 
-    max_start_swap_pct = validate_idle_gate_policy(data)
-    check_gate = partial(validate_idle_gate, policy_max_start_swap_pct=max_start_swap_pct)
+    policy = validate_idle_gate_policy(data)
+    load_limit = policy["max_start_loadavg_1m"]
+    check_gate = partial(validate_idle_gate, policy_max_start_swap_pct=policy["max_start_swap_pct"],
+                         policy_load_limit=load_limit)
 
     # Support golden_parity (v3) or golden (alias) and validate C4 strict parity failure FIRST (H5).
     golden = data.get("golden_parity", data.get("golden"))
     require_complete(isinstance(golden, dict), "missing golden_parity record")
+    golden_limit = golden.get("max_loadavg_1m", load_limit)
+    require_complete(finite_num(golden_limit) and golden_limit == load_limit,
+                     "golden_parity.max_loadavg_1m disagrees with policy")
+    if "load_override_authorized" in golden:
+        require_complete(golden["load_override_authorized"] is (load_limit > DEFAULT_MAX_START_LOADAVG_1M),
+                         "golden_parity.load_override_authorized disagrees with policy")
     for gk in ("ran", "strict_mode", "allow_busy_host", "busy_host", "passed", "qualifies_cutover"):
         require_complete(is_exact_bool(golden.get(gk)), f"golden_parity.{gk} must be boolean")
     require_complete(is_exact_int(golden.get("exit_code")), "golden_parity.exit_code must be integer")
@@ -430,7 +454,7 @@ def evaluate(data):
     )
     if is_strict_c4_fail:
         return {
-            "max_start_swap_pct": max_start_swap_pct,
+            **policy,
             "verdict": "FAIL",
             "exit_code": 1,
             "correctness": {
@@ -508,7 +532,7 @@ def evaluate(data):
 
     if partial_reasons:
         return {
-            "max_start_swap_pct": max_start_swap_pct,
+            **policy,
             "verdict": "INCOMPLETE",
             "exit_code": 2,
             "reason": "; ".join(partial_reasons),
@@ -960,7 +984,7 @@ def evaluate(data):
 
     if correctness_failures:
         return {
-            "max_start_swap_pct": max_start_swap_pct,
+            **policy,
             "verdict": "FAIL",
             "exit_code": 1,
             "correctness": {
@@ -1164,7 +1188,7 @@ def evaluate(data):
         verdict, exit_code = "PASS", 0
 
     return {
-        "max_start_swap_pct": max_start_swap_pct,
+        **policy,
         "verdict": verdict,
         "exit_code": exit_code,
         "correctness": {"passed": True, "failures": []},
@@ -1178,6 +1202,9 @@ def evaluate(data):
 
 def format_report(res):
     lines = [f"Verdict: {res['verdict']} (exit {res['exit_code']})"]
+    if res.get("max_start_loadavg_1m", DEFAULT_MAX_START_LOADAVG_1M) > DEFAULT_MAX_START_LOADAVG_1M:
+        lines.append(f"Authorized load override max_start_loadavg_1m={res['max_start_loadavg_1m']}. "
+                     "Sample starts and strict golden require load below this limit. The p50 target remains < 15 ms.")
     if res.get("max_start_swap_pct", DEFAULT_MAX_START_SWAP_PCT) > DEFAULT_MAX_START_SWAP_PCT:
         lines.append(f"Dormant swap override max_start_swap_pct={res['max_start_swap_pct']}%. "
                      "Policy requires vm_pressure == 1 at both endpoints and per-sample swap growth <= 256 MiB. "
@@ -1993,6 +2020,39 @@ def run_self_test():
     if "invalid max_vm_pressure_level=2" not in cases[-1][1]:
         raise AssertionError(cases[-1])
 
+    loaded = copy.deepcopy(d_pass)
+    load_policy = loaded["idle_gate_policy"] = bh_mod.idle_gate_policy(60.0, 5.0)
+    loaded["golden_parity"].update(max_loadavg_1m=5.0, load_override_authorized=True)
+    load_gate = loaded["micro"]["p1_startup"]["idle_gate"]
+    load_gate.update(loadavg_1m=3.4, max_start_loadavg_1m=5.0)
+    res = evaluate(loaded)
+    if res["exit_code"] != 0 or res["verdict"] != "PASS":
+        raise AssertionError(res)
+    for outcome in (res, evaluate(dict(d_c4_strict, idle_gate_policy=load_policy)),
+                    evaluate(dict(d_no_f3, idle_gate_policy=load_policy)),
+                    incomplete_result("missing evidence", loaded)):
+        if "max_start_loadavg_1m=5.0" not in format_report(outcome):
+            raise AssertionError(outcome)
+    cases.append(("load_override_5_pass", res["verdict"], res["exit_code"]))
+
+    load_gate["loadavg_1m"] = 5.0
+    _expect_incomplete(loaded, "load_at_limit_rejected", cases)
+    load_gate["loadavg_1m"] = 3.4
+    for invalid in (1.99, 5.01, True, float("nan"), float("inf")):
+        load_policy["max_start_loadavg_1m"] = invalid
+        _expect_incomplete(loaded, f"load_policy_{invalid}_rejected", cases)
+        if "max_start_loadavg_1m" in incomplete_result("invalid policy", loaded):
+            raise AssertionError("disclosed an invalid load limit")
+    load_policy["max_start_loadavg_1m"] = 5.0
+    load_policy["load_override_authorized"] = False
+    _expect_incomplete(loaded, "load_override_flag_mismatch", cases)
+    load_policy["load_override_authorized"] = True
+    load_gate["max_start_loadavg_1m"] = 4.0
+    _expect_incomplete(loaded, "load_sample_mismatch", cases)
+    load_gate["max_start_loadavg_1m"] = 5.0
+    loaded["golden_parity"]["max_loadavg_1m"] = 4.0
+    _expect_incomplete(loaded, "load_golden_mismatch", cases)
+
     print("check-host-performance.py --self-test")
     for name, verdict, code in cases:
         print(f"  PASS {name:34s} -> exit={code} {verdict}")
@@ -2005,7 +2065,7 @@ def incomplete_result(reason, data=None):
               "g3_cas_gate": {"passed": False, "status": "incomplete"}}
     if isinstance(data, dict) and "idle_gate_policy" in data:
         try:
-            result["max_start_swap_pct"] = validate_idle_gate_policy(data)
+            result.update(validate_idle_gate_policy(data))
         except IncompleteEvidence:
             pass  # Never disclose an unvalidated limit as the active policy.
     return result

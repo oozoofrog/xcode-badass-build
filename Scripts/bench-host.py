@@ -59,7 +59,7 @@ BUILD_ACTIVITY_TOOLS = frozenset({
 })
 
 # §6.3 thresholds. Only starting swap occupancy has a bounded owner override.
-MAX_LOADAVG_1M = 2.0
+DEFAULT_MAX_START_LOADAVG_1M = 2.0
 DEFAULT_MAX_START_SWAP_PCT = 10.0
 MAX_SWAP_GROWTH_BYTES = 256 * 1024**2
 MIN_FREE_SPACE_GIB = 40.0
@@ -540,20 +540,36 @@ def read_free_space_gib(path):
     return (st.f_bavail * st.f_frsize) / (1024.0 ** 3)
 
 
-def idle_gate_policy(max_start_swap_pct):
+def idle_gate_policy(max_start_swap_pct, max_start_loadavg_1m=DEFAULT_MAX_START_LOADAVG_1M):
+    if (type(max_start_loadavg_1m) not in (int, float)
+            or not DEFAULT_MAX_START_LOADAVG_1M <= max_start_loadavg_1m <= 5.0
+            or not math.isfinite(max_start_loadavg_1m)):
+        raise ValueError("--max-start-loadavg must be finite and in [2.0, 5.0]")
     if (type(max_start_swap_pct) not in (int, float)
             or not DEFAULT_MAX_START_SWAP_PCT <= max_start_swap_pct <= 75.0
             or not math.isfinite(max_start_swap_pct)):
         raise ValueError("--max-start-swap-pct must be finite and between 10.0 and 75.0 inclusive")
     return {
         "max_start_swap_pct": float(max_start_swap_pct),
+        "max_start_loadavg_1m": float(max_start_loadavg_1m),
+        "load_override_authorized": max_start_loadavg_1m > DEFAULT_MAX_START_LOADAVG_1M,
         "max_swap_growth_bytes": MAX_SWAP_GROWTH_BYTES,
         "owner_authorized_dormant_swap_override": max_start_swap_pct > DEFAULT_MAX_START_SWAP_PCT,
     }
 
 
-def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE, max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT):
-    policy = idle_gate_policy(max_start_swap_pct)
+def cli_idle_policy(args):
+    # Defer conversion until cmd_run has invalidated any previous --overwrite result.
+    try:
+        load_limit = float(args.max_start_loadavg)
+    except ValueError:
+        raise ValueError("--max-start-loadavg must be numeric") from None
+    return idle_gate_policy(args.max_start_swap_pct, load_limit)
+
+
+def check_idle_start(fs_path, policy):
+    max_start_swap_pct = policy["max_start_swap_pct"]
+    load_limit = policy["max_start_loadavg_1m"]
     activity, offenders = check_build_activity()
     pressure = read_vm_pressure_level()
     load_1m = float(os.getloadavg()[0])
@@ -577,9 +593,9 @@ def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE, max_start_swap_pct=DEFAULT_MA
             "requirement": "== 1",
         },
         "3_loadavg_1m": {
-            "passed": load_1m < MAX_LOADAVG_1M,
+            "passed": load_1m < load_limit,
             "value": load_1m,
-            "requirement": f"< {MAX_LOADAVG_1M}",
+            "requirement": f"< {load_limit}",
         },
         "4_thermal_power": {
             "passed": (thermal == "nominal") and ac_power and (not low_power),
@@ -723,6 +739,7 @@ def finalize_idle_gate(start_gate, monitor_res, *, require_normal_mid_run_pressu
         "vm_pressure_start": start_gate["vm_pressure_start"],
         "vm_pressure_end": end_pressure,
         "loadavg_1m": start_gate["loadavg_1m"],
+        "max_start_loadavg_1m": start_gate["idle_gate_policy"]["max_start_loadavg_1m"],
         "thermal_state": start_gate["thermal_state"],
         "ac_power": start_gate["ac_power"],
         "low_power_mode": start_gate["low_power_mode"],
@@ -1190,10 +1207,10 @@ def verify_staged_digests_after(subjects):
 
 # MARK: - Idle Gate & Sampled Execution
 
-def wait_for_idle_or_fail(fs_path, wait_max_s, max_start_swap_pct):
+def wait_for_idle_or_fail(fs_path, wait_max_s, policy):
     deadline = time.monotonic() + wait_max_s
     while True:
-        gate = check_idle_start(fs_path, max_start_swap_pct)
+        gate = check_idle_start(fs_path, policy)
         if gate["passed"]:
             return gate
         if time.monotonic() >= deadline:
@@ -1895,7 +1912,7 @@ def redact_for_publication(payload):
 def cmd_check_idle(args):
     # M1/M7: Run full protected-path & alias containment checks in --check-idle too.
     fs_target, _, _, _, _ = validate_all_cli_paths(args, require_existing_parent=False)
-    gate = check_idle_start(fs_target, args.max_start_swap_pct)
+    gate = check_idle_start(fs_target, cli_idle_policy(args))
     if args.json:
         print(json.dumps(gate, indent=2))
     else:
@@ -1918,14 +1935,14 @@ def _is_regular_executable(p):
 
 
 def cmd_dry_run(args):
-    policy = idle_gate_policy(args.max_start_swap_pct)
+    policy = cli_idle_policy(args)
     scratch_base, output_path, private_out, sub_a_invoked, xbb_invoked = validate_all_cli_paths(
         args, require_existing_parent=False
     )
     cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
     f2_info = validate_f2_weatherdesk()
     f3_info = validate_f3_runners_heart(args.runners_heart)
-    gate = check_idle_start(scratch_base, policy["max_start_swap_pct"])
+    gate = check_idle_start(scratch_base, policy)
     f1_commit = _run_out("git", "-C", str(REPO_ROOT), "rev-parse", "HEAD")
 
     subjs_plan = ["A", "B0", "B1"]
@@ -2119,7 +2136,7 @@ def cmd_run(args):
                 raise
 
     try:
-        policy = idle_gate_policy(args.max_start_swap_pct)
+        policy = cli_idle_policy(args)
         cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
         if args.pairs < 6:
             raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
@@ -2132,7 +2149,7 @@ def cmd_run(args):
         raise
 
     def wait_for_idle():
-        return wait_for_idle_or_fail(scratch_base, args.idle_wait_max, policy["max_start_swap_pct"])
+        return wait_for_idle_or_fail(scratch_base, args.idle_wait_max, policy)
 
     try:
         wait_for_idle()
@@ -2180,6 +2197,7 @@ def cmd_run(args):
         receipt_path = session_dir / "golden-receipt.json"
         golden_proc = subprocess.Popen(
             ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
+             "--max-loadavg-1m", str(policy["max_start_loadavg_1m"]),
              subjects["micro_B"]["bin"], subjects["micro_A"]["bin"]],
             env=sanitized_child_env(
                 {"XBB_GOLDEN_TMP_PARENT": str(golden_tmp_parent)},
@@ -2227,7 +2245,8 @@ def cmd_run(args):
                 f"host-golden.sh receipt reference_sha256 ({golden_rec.get('reference_sha256')}) != staged A ({subjects['sha_a_before']})",
                 error_code="golden_incomplete",
             )
-        golden_rec["command"] = f"bash Scripts/host-golden.sh {subjects['micro_B']['bin']} {subjects['micro_A']['bin']}"
+        golden_rec["command"] = (f"bash Scripts/host-golden.sh --max-loadavg-1m {policy['max_start_loadavg_1m']} "
+                                 f"{subjects['micro_B']['bin']} {subjects['micro_A']['bin']}")
 
         # H5: Stop early with exit 1 ONLY on explicit strict parity/latency failure; treat infra_error/busy_host as exit 2.
         is_strict_c4_fail = (
@@ -2569,6 +2588,8 @@ def parse_args():
     parser.add_argument("--runners-heart", type=Path, default=DEFAULT_RUNNERS_HEART, help="Path to RunnersHeart repo for F3")
     parser.add_argument("--volume", type=Path, default=DEFAULT_BUILD_VOLUME, help="Legacy alias; free space checks --scratch-base")
     parser.add_argument("--scratch-base", type=Path, default=DEFAULT_SCRATCH_BASE, help="Base dir for temporary private roots")
+    parser.add_argument("--max-start-loadavg", default=DEFAULT_MAX_START_LOADAVG_1M, metavar="LIMIT",
+                        help="Require one-minute load below LIMIT at sample start and golden (2.0–5.0, default 2.0)")
     parser.add_argument("--max-start-swap-pct", type=float, default=DEFAULT_MAX_START_SWAP_PCT,
                         help="Maximum starting swap as a percentage of RAM (10.0–75.0, default 10.0). "
                              "Higher limits record an owner-authorized override. Growth stays capped at 256 MiB.")

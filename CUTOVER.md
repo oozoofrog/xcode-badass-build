@@ -15,19 +15,24 @@ The cutover benchmark qualification matrix is scenario-specific (matching `archi
 
 1. All M1–M4 unit and integration tests pass (`T-stall-1`…`T-stall-5` included).
 2. Stage a fixed immutable candidate copy, record its SHA-256, and pass strict `host-golden.sh` on an **idle host** (must exit `0` and emit `qualifies_cutover: true`; `--allow-busy-host` is diagnostic-only and unconditionally emits `qualifies_cutover: false`):
+   The one-minute load must stay below `LOAD_LIMIT` at each sample start and at both ends of golden step 14. The default is 2.0. With explicit owner authorization, set a finite limit in [2.0, 5.0] once below. Use the same shell for steps 2 and 3 so standalone golden, preflight, and collection share the limit. The receipt and benchmark record the override. The strict candidate p50 must remain below 15 ms.
+
    ```bash
+   LOAD_LIMIT=2.0
    ATTEMPT_ID="$(date +%Y%m%d-%H%M%S)" \
      && STAGE_QUAL="$(mktemp -d /Volumes/InternalFast/build/xbb-qualify.XXXXXX)" \
      && install -m 0555 "$HOME/.local/bin/xbb" "$STAGE_QUAL/xbb" \
      && ln -s "$STAGE_QUAL/xbb" "$STAGE_QUAL/eyebuild" \
      && QUALIFIED_SHA="$(shasum -a 256 "$STAGE_QUAL/xbb" | awk '{print $1}')" \
      && test -n "$QUALIFIED_SHA" \
-     && bash Scripts/host-golden.sh \
+     && bash Scripts/host-golden.sh --max-loadavg-1m "$LOAD_LIMIT" \
           --json-receipt "$STAGE_QUAL/golden-receipt-${ATTEMPT_ID}.json" \
           "$STAGE_QUAL/eyebuild" "$HOME/.local/bin/eyebuild"
    ```
    (Retain `$STAGE_QUAL/golden-receipt-${ATTEMPT_ID}.json` until Phase B completes so any failure preserves diagnostic evidence.)
 3. Starting swap defaults to 10% of physical RAM. With explicit owner authorization for dormant swap, pass the same `--max-start-swap-pct` value (10.0–75.0 inclusive) to `--check-idle`, `--dry-run` and collection. The evaluator reads the recorded policy. Every sample must satisfy the 256 MiB swap growth limit and all other idle checks.
+
+   Pass `--max-start-loadavg "$LOAD_LIMIT"` to preflight, dry runs and collection. The collector forwards it to its own strict golden run. `--idle-wait-max 300` allows up to five minutes for each pre-sample idle check to pass without changing any threshold.
 
    P1–P3, S1–S4 (including S1 cold-zero and S2 rebalance) and S5 warmups require `vm_pressure_level == 1` at start, throughout the sample and at end. Only contended S5 pairs allow mid-run levels `{1, 2, 4}` between normal endpoints. P7 requires every B peak to stay below 4.
 
@@ -39,8 +44,9 @@ The cutover benchmark qualification matrix is scenario-specific (matching `archi
    SWAP_LIMIT=10.0
    mkdir -p Benchmarks/Host /Volumes/InternalFast/build/xbb-eyebuild \
      && test -n "${STAGE_QUAL:-}" && test -x "$STAGE_QUAL/xbb" && test -n "${QUALIFIED_SHA:-}" \
-     && python3 -B Scripts/bench-host.py --check-idle --max-start-swap-pct "$SWAP_LIMIT" \
-     && python3 -B Scripts/bench-host.py --max-start-swap-pct "$SWAP_LIMIT" \
+     && python3 -B Scripts/bench-host.py --check-idle --max-start-swap-pct "$SWAP_LIMIT" --max-start-loadavg "$LOAD_LIMIT" \
+     && python3 -B Scripts/bench-host.py --max-start-swap-pct "$SWAP_LIMIT" --max-start-loadavg "$LOAD_LIMIT" \
+          --idle-wait-max 300 \
           --subject-a "$HOME/.local/bin/eyebuild" \
           --xbb "$STAGE_QUAL/xbb" \
           --fixtures F1 F2 F3 \
