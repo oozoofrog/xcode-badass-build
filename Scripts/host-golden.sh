@@ -194,7 +194,9 @@ def resolve_input_exec(raw, label):
     if not stat.S_ISREG(st.st_mode) or not os.access(invoked, os.X_OK):
         print(f"FAIL: {label} is not an executable regular file: {invoked}", file=sys.stderr)
         sys.exit(2)
-    check_not_protected(invoked, label, include_host=False)
+    # Check BOTH the invocation symlink resolved parent directory (before dereferencing leaf)
+    # and the final dereferenced executable target against live protected roots (.locks/.state/.pools).
+    check_not_protected(canon_parent, f"{label} parent", include_host=False)
     check_not_protected(os.path.realpath(invoked), f"{label} target", include_host=False)
     return invoked
 
@@ -534,13 +536,17 @@ mkdir -p "$ROOT_CAND" "$ROOT_REF" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" "$CAP
 
 # Scrub ALL EYEBUILD_* and XBB_* variables, pin isolated TMPDIR, atomically register/retire PGID
 # in ACTIVE_PGIDS_DIR with deferred signal flag, write SUPERVISOR_INFRA_FILE + exit 125 on supervisor/registration
-# OSError (distinct from real child exit 4!), and bound each invocation with 30s timeout (M1, M6).
+# OSError while transporting genuine child exit statuses (including 4 and 125) via per-call XBB_CHILD_RC_FILE,
+# and bound each invocation with 30s timeout (M1, M6).
 run_clean() {
     local target_root="$1" target_bin="$2" extra_env="$3"
     shift 3
-    /usr/bin/python3 -B - "$target_root" "$target_bin" "$CHILD_TMP" "$ACTIVE_PGIDS_DIR" "$SUPERVISOR_INFRA_FILE" "$extra_env" "$@" <<'PY' &
+    local child_rc_file=""
+    child_rc_file="$(mktemp "$TMP_ROOT/child_rc.XXXXXX")" || fail_infra "mktemp child_rc_file failed"
+    XBB_CHILD_RC_FILE="$child_rc_file" /usr/bin/python3 -B - "$target_root" "$target_bin" "$CHILD_TMP" "$ACTIVE_PGIDS_DIR" "$SUPERVISOR_INFRA_FILE" "$extra_env" "$@" <<'PY' &
 import os, signal, subprocess, sys, time
 root, binary, child_tmp, active_dir, infra_sentinel, extra_kv = sys.argv[1:7]
+child_rc_path = os.environ.get("XBB_CHILD_RC_FILE", "")
 args = sys.argv[7:]
 env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
 env["EYEBUILD_ROOT"] = root
@@ -574,6 +580,13 @@ def record_infra_error(msg):
                 sf.write(msg + "\n")
         except OSError:
             pass
+
+def record_child_rc(val):
+    if not child_rc_path:
+        raise OSError("missing XBB_CHILD_RC_FILE")
+    with open(child_rc_path, "w") as cf:
+        cf.write(f"{val}\n")
+        cf.flush()
 
 def pgid_alive(pg):
     try:
@@ -629,6 +642,7 @@ try:
         if rc is not None:
             if pgid_alive(proc.pid):
                 kill_group_thoroughly(proc, term_wait=0.5)
+            record_child_rc(rc)
             sys.exit(rc)
         if stop_sig[0] != 0:
             kill_group_thoroughly(proc, term_wait=0.5)
@@ -636,6 +650,7 @@ try:
         if time.monotonic() >= deadline:
             kill_group_thoroughly(proc, term_wait=1.0)
             print(f"FAIL: golden invocation timed out (>30s): {binary} {args}", file=sys.stderr)
+            record_child_rc(124)
             sys.exit(124)
         time.sleep(0.02)
 except OSError as exc:
@@ -653,8 +668,20 @@ PY
     local rc=0
     wait "$ACTIVE_SUPERVISOR_PID" || rc=$?
     ACTIVE_SUPERVISOR_PID=""
-    if [ -f "$SUPERVISOR_INFRA_FILE" ] || [ "$rc" -eq 125 ]; then
-        [ -f "$SUPERVISOR_INFRA_FILE" ] || printf 'supervisor exited 125\n' > "$SUPERVISOR_INFRA_FILE"
+    local has_child_rc=0 recorded_rc=""
+    if [ -s "$child_rc_file" ]; then
+        recorded_rc="$(cat "$child_rc_file" 2>/dev/null || true)"
+        has_child_rc=1
+    fi
+    rm -f "$child_rc_file" 2>/dev/null || true
+    if [ -f "$SUPERVISOR_INFRA_FILE" ]; then
+        fail_infra "supervisor/PGID registration infrastructure error (rc=$rc)"
+    fi
+    if [ "$has_child_rc" -eq 1 ] && [ "$recorded_rc" = "$rc" ]; then
+        return "$rc"
+    fi
+    if [ "$rc" -ne 0 ]; then
+        printf 'supervisor failed without recording child exit (rc=%s)\n' "$rc" > "$SUPERVISOR_INFRA_FILE" 2>/dev/null || true
         fail_infra "supervisor/PGID registration infrastructure error (rc=$rc)"
     fi
     return "$rc"
@@ -1532,17 +1559,28 @@ def start_drain(stream):
     t.start()
     return t, chunks
 
-def wait_interruptible(proc, timeout_s):
+def join_interruptible(thread, timeout_s):
     end = time.monotonic() + timeout_s
-    while True:
-        rc = proc.poll()
-        if rc is not None:
-            return rc
+    while thread.is_alive():
         if stop_sig[0] != 0:
             raise InterruptedBySignal(stop_sig[0])
-        if time.monotonic() >= end:
-            raise subprocess.TimeoutExpired(proc.args, timeout_s)
-        time.sleep(0.05)
+        rem = end - time.monotonic()
+        if rem <= 0:
+            return False
+        thread.join(timeout=min(0.05, rem))
+    return True
+
+def wait_interruptible(proc, timeout_s):
+    state = {"rc": None, "done_ns": None}
+    def _wait_observer():
+        rc_val = proc.wait()
+        state["done_ns"] = time.monotonic_ns()
+        state["rc"] = rc_val
+    wt = threading.Thread(target=_wait_observer, daemon=True)
+    wt.start()
+    if not join_interruptible(wt, timeout_s):
+        raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    return state["rc"], state["done_ns"]
 
 def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name):
     h_err = 1 if h_is_cand else 4
@@ -1576,7 +1614,7 @@ def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name
         if not os.path.isfile(owner_path):
             print(f"FAIL [{label}]: holder never wrote {owner_path}", file=sys.stderr)
             sys.exit(h_err)
-        t0 = time.monotonic()
+        t0_ns = time.monotonic_ns()
         waiter_proc = subprocess.Popen(
             [wbin, *seat_args, "-p", "InteropB", "run", "wait", "--", "/usr/bin/true"],
             env=clean_env(w_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
@@ -1587,11 +1625,11 @@ def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name
         if stop_sig[0] != 0:
             raise InterruptedBySignal(stop_sig[0])
         try:
-            wait_interruptible(waiter_proc, 15.0)
+            w_rc, w_done_ns = wait_interruptible(waiter_proc, 15.0)
         except subprocess.TimeoutExpired:
             # H5/M6: Do NOT blame CAND waiter when REF holder is stuck after readiness!
             try:
-                h_rc_chk = wait_interruptible(holder, 5.0)
+                h_rc_chk, _ = wait_interruptible(holder, 5.0)
             except subprocess.TimeoutExpired:
                 h_rc_chk = None
             if h_rc_chk is None or h_rc_chk != 0:
@@ -1599,15 +1637,15 @@ def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name
                 sys.exit(h_err)
             print(f"FAIL [{label}]: waiter timed out (>15s) after holder released lock cleanly (holder_rc=0)", file=sys.stderr)
             sys.exit(w_err)
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        elapsed_ms = int((w_done_ns - t0_ns) / 1_000_000)
         if w_thread is not None:
-            w_thread.join(timeout=2.0)
+            join_interruptible(w_thread, 2.0)
         w_stderr = "".join(w_chunks)
-        if waiter_proc.returncode != 0:
-            print(f"FAIL [{label}]: waiter exited {waiter_proc.returncode}: {w_stderr}", file=sys.stderr)
+        if w_rc != 0:
+            print(f"FAIL [{label}]: waiter exited {w_rc}: {w_stderr}", file=sys.stderr)
             sys.exit(w_err)
         try:
-            h_rc = wait_interruptible(holder, 15.0)
+            h_rc, _ = wait_interruptible(holder, 15.0)
         except subprocess.TimeoutExpired:
             print(f"FAIL [{label}]: holder timed out (>15s) at holder.wait", file=sys.stderr)
             sys.exit(h_err)
@@ -1651,7 +1689,7 @@ for label, outer, o_cand, inner in [
     ("nested ref -> cand", ref_bin, False, cand_bin),
     ("nested cand -> ref", cand_bin, True, ref_bin),
 ]:
-    t0 = time.monotonic()
+    t0_ns = time.monotonic_ns()
     n_proc = None
     n_marker = None
     try:
@@ -1662,9 +1700,9 @@ for label, outer, o_cand, inner in [
         )
         n_marker = register_pgid(n_proc.pid)
         nt, n_chunks = start_drain(n_proc.stderr)
-        rc = wait_interruptible(n_proc, 10.0)
-        nt.join(timeout=2.0)
-        dt = int((time.monotonic() - t0) * 1000)
+        rc, n_done_ns = wait_interruptible(n_proc, 10.0)
+        join_interruptible(nt, 2.0)
+        dt = int((n_done_ns - t0_ns) / 1_000_000)
         if rc != 0:
             print(f"FAIL: {label} exited {rc}: {''.join(n_chunks)}", file=sys.stderr)
             sys.exit(1)
