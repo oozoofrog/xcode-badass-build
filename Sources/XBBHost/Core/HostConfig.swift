@@ -146,8 +146,14 @@ public struct ParsedCLI: Sendable, Equatable {
     public let projectOverride: String?
     public let seatOverride: String?
     public let command: Command
+    public var noCache: Bool = false
 
     public init(projectOverride: String?, seatOverride: String? = nil, command: Command) {
+        self.init(projectOverride: projectOverride, seatOverride: seatOverride, command: command, noCache: false)
+    }
+
+    public init(projectOverride: String?, seatOverride: String? = nil, command: Command, noCache: Bool = false) {
+        self.noCache = noCache
         self.projectOverride = projectOverride
         self.seatOverride = seatOverride
         self.command = command

@@ -419,15 +419,29 @@ public enum LockManager {
                 try FileManager.default.createDirectory(
                     atPath: (entry.path as NSString).deletingLastPathComponent, withIntermediateDirectories: true
                 )
-                let fd = try openLockFile(entry.path)
-                descriptors.append(fd)
-                waitedNs += try lockExclusive(
-                    fd: fd, path: entry.path, ownerPath: entry.ownerPath, isSeat: entry.isSeat,
-                    interruptible: interruptible
-                ) { path, holder in
-                    onWaitStart?(path, holder)
-                    // A contended seat provides a CPU baseline without delaying idle acquisitions.
-                    if waitForExternalBuilds && baseline == nil { baseline = ExternalBuilds.snapshot() }
+                while true {
+                    let fd = try openLockFile(entry.path)
+                    descriptors.append(fd)
+                    waitedNs += try lockExclusive(
+                        fd: fd, path: entry.path, ownerPath: entry.ownerPath, isSeat: entry.isSeat,
+                        interruptible: interruptible
+                    ) { path, holder in
+                        onWaitStart?(path, holder)
+                        // A contended seat provides a CPU baseline without delaying idle acquisitions.
+                        if waitForExternalBuilds && baseline == nil { baseline = ExternalBuilds.snapshot() }
+                    }
+                    // A cleaner may have unlinked the inode while we slept in flock.
+                    var opened = stat(), current = stat()
+                    guard fstat(fd, &opened) == 0 else {
+                        throw EyebuildError.message("cannot inspect locked descriptor for \(entry.path)")
+                    }
+                    if lstat(entry.path, &current) == 0 {
+                        if opened.st_dev == current.st_dev && opened.st_ino == current.st_ino { break }
+                    } else if errno != ENOENT {
+                        throw EyebuildError.message("cannot inspect lock path \(entry.path)")
+                    }
+                    _ = flock(fd, LOCK_UN)
+                    close(descriptors.removeLast())
                 }
             } catch {
                 abort()
@@ -552,7 +566,7 @@ public enum LockManager {
     /// Only the CLI owns signal handling. A duplicate protects the blocking call from fd reuse
     /// if a signal unwinds the main thread; closing the final duplicate releases the flock.
     private static func waitForLock(_ fd: Int32, queue: EventQueue) throws {
-        let completion = Pipe()
+        let completion = try Pipe.closeOnExec()
         let reader = completion.fileHandleForReading
         let writer = completion.fileHandleForWriting
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -560,9 +574,10 @@ public enum LockManager {
         let duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 3)
         guard duplicate >= 0 else { throw EyebuildError.message("cannot duplicate lock descriptor") }
         DispatchQueue.global().async {
-            defer { close(duplicate); try? writer.close() }
+            defer { try? writer.close() }
             var result: Int32
             repeat { result = flock(duplicate, LOCK_EX) } while result != 0 && errno == EINTR
+            close(duplicate)
             try? writer.write(contentsOf: Data([result == 0 ? 1 : 0]))
         }
         let event = try queue.next()

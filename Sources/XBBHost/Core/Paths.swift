@@ -140,10 +140,12 @@ public enum Paths {
         let common: URL
         let head: String
 
-        private static func read(_ url: URL) -> String? {
+        private static func read(_ url: URL, limit: Int = 8191) -> String? {
             guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? file.close() }
-            guard let data = try? file.read(upToCount: 8192), data.count < 8192 else { return nil }
+            var info = stat()
+            guard fstat(file.fileDescriptor, &info) == 0, info.st_size > 0, info.st_size <= limit,
+                  let data = try? file.read(upToCount: Int(info.st_size)), data.count == info.st_size else { return nil }
             return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
@@ -183,7 +185,7 @@ public enum Paths {
                 branch = String(ref.dropFirst("refs/heads/".count))
                 if let loose = Self.read(common.appendingPathComponent(ref)) {
                     hash = loose
-                } else if let packed = try? String(contentsOf: common.appendingPathComponent("packed-refs"), encoding: .utf8),
+                } else if let packed = Self.read(common.appendingPathComponent("packed-refs"), limit: 8 * 1024 * 1024),
                           let row = packed.split(separator: "\n").first(where: { $0.hasSuffix(" " + ref) }) {
                     hash = String(row.prefix { $0 != " " })
                 } else {
@@ -514,19 +516,19 @@ final class GitProbe: @unchecked Sendable {
         process.arguments = ["git", "-C", cwd] + arguments
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        let pipe = Pipe()
+        guard let pipe = try? Pipe.closeOnExec() else { return }
         process.standardOutput = pipe
         do { try process.run() } catch { return }
         DispatchQueue.global(qos: .utility).async(group: group) { [self] in
             var data = Data()
             var total = 0
             let input = pipe.fileHandleForReading
-            defer { try? input.close() }
+            let limit = 8 * 1024 * 1024
             while let chunk = try? input.read(upToCount: 65536), !chunk.isEmpty {
                 total += chunk.count
-                guard total <= 8 * 1024 * 1024 else {
-                    process.terminate()
-                    return
+                if total > limit {
+                    if process.isRunning { process.terminate() }
+                    break
                 }
                 if arguments.first == "status" {
                     if data.isEmpty { data.append(chunk.prefix(1)) }
@@ -534,8 +536,9 @@ final class GitProbe: @unchecked Sendable {
                     data.append(chunk)
                 }
             }
+            try? input.close()
             process.waitUntilExit()
-            if process.terminationStatus == 0 { output = data }
+            if total <= limit && process.terminationStatus == 0 { output = data }
         }
     }
 

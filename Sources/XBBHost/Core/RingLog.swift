@@ -81,7 +81,7 @@ public final class RollingLogWriter: @unchecked Sendable {
         let target = path + ".\(segment)"
         let fd = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return -1 }
-        let temporary = path + ".link-\(getpid())"
+        let temporary = path + ".link-\(UUID().uuidString)"
         guard symlink((target as NSString).lastPathComponent, temporary) == 0 else {
             Darwin.close(fd)
             return -1
@@ -113,7 +113,9 @@ public final class RollingLogWriter: @unchecked Sendable {
             let full = (directory as NSString).appendingPathComponent(name)
             var st = stat()
             guard lstat(full, &st) == 0, [S_IFREG, S_IFLNK].contains(st.st_mode & S_IFMT) else { continue }
-            logs.append((full, Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9))
+            var target = stat()
+            let mtime = stat(full, &target) == 0 ? target.st_mtimespec : st.st_mtimespec
+            logs.append((full, Double(mtime.tv_sec) + Double(mtime.tv_nsec) / 1e9))
         }
         logs.sort { $0.path == current ? true : $1.path == current ? false : ($0.mtime != $1.mtime ? $0.mtime > $1.mtime : $0.path > $1.path) }
         for stale in logs.dropFirst(keeping) {

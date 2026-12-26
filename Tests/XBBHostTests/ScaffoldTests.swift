@@ -35,6 +35,17 @@ final class ScaffoldTests: XCTestCase {
         XCTAssertEqual(p3.command, .dir(purpose: "p"))
     }
 
+    func testXcodeCheckNoCacheIsIndependentOfCommandPayload() throws {
+        let normal = try CLI.parse(["xcode-check", "App.xcodeproj", "App", "--json"])
+        let bypass = try CLI.parse(["xcode-check", "--no-cache", "App.xcodeproj", "--json", "App"])
+        XCTAssertFalse(normal.noCache)
+        XCTAssertTrue(bypass.noCache)
+        XCTAssertEqual(bypass.command, normal.command)
+        XCTAssertEqual(bypass.command, .xcodeCheck(container: "App.xcodeproj", scheme: "App", json: true))
+        XCTAssertThrowsError(try CLI.parse(["xcode-check", "App.xcodeproj", "--no-cahce"]))
+        XCTAssertFalse(try CLI.parse(["run", "p", "--", "tool", "--no-cache"]).noCache)
+    }
+
     func testCLIUnknownCommandExits2() {
         XCTAssertThrowsError(try CLI.parse(["nonexistent"])) { err in
             guard let eb = err as? EyebuildError else { return XCTFail("unexpected \(err)") }
