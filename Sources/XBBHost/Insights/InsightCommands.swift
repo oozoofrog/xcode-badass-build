@@ -7,9 +7,15 @@ public enum InsightCommands {
             case .last(let purpose, let mode, let logLines, let json):
                 let project = try Paths.resolveProjectName(override: parsed.projectOverride, cwd: context.cwd)
                 let reader = InsightLedgerReader.open(config: context.config)
-                let run = reader?.recentRuns(project: project, purpose: purpose, limit: 1).first
-                let failures = run.flatMap { reader?.failuresForRun(id: $0.id) } ?? []
-                writeStdout(AgenticViews.formatLast(run: run, failures: failures, mode: mode, logLines: logLines, json: json) + "\n")
+                let (run, failures) = reader?.lastRunWithFailures(project: project, purpose: purpose) ?? (nil, [])
+                writeStdout(AgenticViews.formatLast(
+                    run: run,
+                    failures: failures,
+                    mode: mode,
+                    logLines: logLines,
+                    json: json,
+                    allowedRoot: context.config.rootPath
+                ) + "\n")
                 return 0
 
             case .history(let all, let limit, let json):
@@ -22,15 +28,26 @@ public enum InsightCommands {
             case .insights(let all, let days, let json):
                 let scope: String? = all ? nil : try? Paths.resolveProjectName(override: parsed.projectOverride, cwd: context.cwd)
                 let reader = InsightLedgerReader.open(config: context.config)
-                let dirs = (try? Paths.managedDirectories(config: context.config, projectFilter: scope)) ?? []
-                let sizes = AgenticViews.resolveDirectorySizes(dirs: dirs, cachedSizes: reader?.cachedPurposeSizes(projectFilter: scope) ?? [:])
-                let items = AgenticViews.computeInsights(
-                    config: context.config,
-                    reader: reader,
+                let now = Date().timeIntervalSince1970
+                let since = now - Double(max(days, 0)) * 86400
+                let cutoff = now - 3 * 86400
+                // Pin historical statistics and cached size rows in a single read snapshot,
+                // ending the transaction before filesystem walks or live PID probes.
+                let snapshot = reader?.readHistoricalSnapshot(
                     projectFilter: scope,
-                    days: days,
+                    since: since,
+                    cutoff: cutoff,
+                    now: now,
+                    includeCachedSizes: true
+                )
+                let dirs = (try? Paths.managedDirectories(config: context.config, projectFilter: scope)) ?? []
+                let sizes = AgenticViews.resolveDirectorySizes(dirs: dirs, cachedSizes: snapshot?.cachedSizes ?? [:])
+                let items = AgenticViews.computeInsights(
+                    snapshot: snapshot,
+                    projectFilter: scope,
                     managedDirs: dirs,
-                    dirSizes: sizes
+                    dirSizes: sizes,
+                    now: now
                 )
                 writeStdout(AgenticViews.formatInsights(items, json: json) + "\n")
                 return 0
@@ -80,10 +97,16 @@ public enum AgenticViews {
         failures: [FailureRecord],
         mode: LastViewMode,
         logLines: Int,
-        json: Bool
+        json: Bool,
+        allowedRoot: String? = nil
     ) -> String {
         guard let r = run else { return json ? "null" : "no recorded runs" }
-        let log = mode == .log ? RingLogReader.tail(r.logPath, count: logLines) : nil
+        let log = mode == .log ? RingLogReader.tail(
+            r.logPath,
+            count: logLines,
+            allowedRoot: allowedRoot,
+            expectedRunId: r.id > 0 ? r.id : nil
+        ) : nil
         let errors = Dictionary(grouping: failures, by: \.fingerprint).compactMap { _, group -> FailureRecord? in
             guard let f = group.first else { return nil }
             return FailureRecord(
@@ -129,15 +152,25 @@ public enum AgenticViews {
             .prefix(3).map { "\($0.key)=\($0.value)\(unit)" }.joined(separator: ", ")
     }
 
+    private static func formatTopEntries(_ entries: [InsightLedgerReader.TopEntry], unit: String = "") -> String {
+        entries.prefix(3).map { "\($0.name)=\($0.total)\(unit)" }.joined(separator: ", ")
+    }
+
     static func resolveDirectorySizes(
         dirs: [ManagedDirectory],
-        cachedSizes: [String: Int64],
+        cachedSizes: [String: InsightLedgerReader.CachedPurposeSize],
         walk: (String) -> Int64 = Paths.directoryDiskBytes(at:)
     ) -> [String: Int64] {
         var sizes = [String: Int64]()
         for dir in dirs {
-            if let cached = cachedSizes[dir.key], cached > 0 {
-                sizes[dir.key] = cached
+            let canonicalDir = Paths.realpathOrStandardized(dir.path)
+            let markerMtime = dir.marker.mtime.timeIntervalSince1970
+            if let cached = cachedSizes[dir.key],
+               cached.sizeBytes > 0,
+               let sizeAt = cached.sizeAt,
+               sizeAt >= markerMtime,
+               Paths.realpathOrStandardized(cached.path) == canonicalDir {
+                sizes[dir.key] = cached.sizeBytes
             } else {
                 sizes[dir.key] = walk(dir.path)
             }
@@ -154,9 +187,14 @@ public enum AgenticViews {
         dirSizes: [String: Int64],
         now: Double = Date().timeIntervalSince1970
     ) -> [InsightItem] {
-        let reader = ledger == nil ? nil : InsightLedgerReader.open(config: config)
+        let reader: InsightLedgerReader?
+        if let ledger {
+            let path = InsightLedgerReader.databasePath(of: ledger) ?? config.sqlitePath
+            reader = InsightLedgerReader.open(path: path, debug: config.debug)
+        } else {
+            reader = nil
+        }
         return computeInsights(
-            config: config,
             reader: reader,
             projectFilter: projectFilter,
             days: days,
@@ -167,45 +205,52 @@ public enum AgenticViews {
     }
 
     static func computeInsights(
-        config: EyebuildConfig,
         reader: InsightLedgerReader?,
         projectFilter: String?,
         days: Int,
         managedDirs: [ManagedDirectory],
         dirSizes: [String: Int64],
-        now: Double = Date().timeIntervalSince1970
+        now: Double = Date().timeIntervalSince1970,
+        onAfterCountsBeforeMedians: (() -> Void)? = nil
     ) -> [InsightItem] {
         let since = now - Double(max(days, 0)) * 86400
         let cutoff = now - 3 * 86400
-        let statsByProject = reader?.projectStats(projectFilter: projectFilter, since: since, now: now) ?? [:]
+        let snapshot = reader?.readHistoricalSnapshot(
+            projectFilter: projectFilter,
+            since: since,
+            cutoff: cutoff,
+            now: now,
+            includeCachedSizes: false,
+            onAfterCountsBeforeMedians: onAfterCountsBeforeMedians
+        )
+        return computeInsights(
+            snapshot: snapshot,
+            projectFilter: projectFilter,
+            managedDirs: managedDirs,
+            dirSizes: dirSizes,
+            now: now
+        )
+    }
+
+    static func computeInsights(
+        snapshot: InsightLedgerReader.HistoricalSnapshot?,
+        projectFilter: String?,
+        managedDirs: [ManagedDirectory],
+        dirSizes: [String: Int64],
+        now: Double = Date().timeIntervalSince1970
+    ) -> [InsightItem] {
+        let statsByProject = snapshot?.projectStats ?? [:]
         let dirsByProject = Dictionary(
             grouping: managedDirs.filter { projectFilter == nil || $0.project == projectFilter },
             by: \.project
         )
 
-        var thrashByProject = [String: [InsightLedgerReader.ThrashHit]]()
-        if let reader {
-            for hit in reader.thrashHits(projectFilter: projectFilter, since: since, now: now) {
-                thrashByProject[hit.project, default: []].append(hit)
-            }
-        }
-
-        var regressionsByProject = [String: [InsightLedgerReader.RegressionCandidate]]()
-        if let reader {
-            for candidate in reader.regressionCandidates(projectFilter: projectFilter, since: since, cutoff: cutoff, now: now) {
-                regressionsByProject[candidate.project, default: []].append(candidate)
-            }
-        }
-
-        let warningsAndSteps = reader?.warningsAndSteps(projectFilter: projectFilter, since: since, now: now) ?? [:]
         var items = [InsightItem]()
 
         for project in Set(statsByProject.keys).union(dirsByProject.keys).sorted() {
             let stats = statsByProject[project]
             let buildCount = stats?.buildCount ?? 0
             let coldCount = stats?.coldCount ?? 0
-            let warmCount = stats?.warmCount ?? 0
-            let runCount = stats?.runCount ?? 0
             let waitTotal = stats?.lockWaitTotal ?? 0
             let purposes = dirsByProject[project] ?? []
             // Keep suggested commands scoped to the reported project, including --all reports.
@@ -222,7 +267,7 @@ public enum AgenticViews {
                 ))
             }
 
-            if let hits = thrashByProject[project] {
+            if let hits = snapshot?.thrashByProject[project] {
                 for hit in hits {
                     add(
                         "thrash",
@@ -235,12 +280,8 @@ public enum AgenticViews {
             }
 
             let rate = Double(coldCount) / Double(max(1, buildCount))
-            let coldMs = (reader != nil && coldCount > 0)
-                ? reader?.medianDuration(project: project, since: since, now: now, warm: false, count: coldCount)
-                : nil
-            let warmMs = (reader != nil && warmCount > 0)
-                ? reader?.medianDuration(project: project, since: since, now: now, warm: true, count: warmCount)
-                : nil
+            let coldMs = snapshot?.coldMedians[project]
+            let warmMs = snapshot?.warmMedians[project]
             let slowCold = rate > 0.6 && warmMs != nil && Double(coldMs ?? 0) > 1.3 * Double(warmMs ?? 0)
             if purposes.count >= 4 || slowCold {
                 let sizes = purposes.compactMap { dirSizes[$0.path] ?? dirSizes[$0.key] }
@@ -260,11 +301,9 @@ public enum AgenticViews {
                 )
             }
 
-            let p95 = (reader != nil && runCount > 0)
-                ? (reader?.lockWaitP95(project: project, since: since, now: now, runCount: runCount) ?? 0)
-                : 0
+            let p95 = snapshot?.lockWaitP95[project] ?? 0
             if waitTotal > 30_000 || p95 > 15_000 {
-                let byAgent = reader?.lockWaitByAgent(project: project, since: since, now: now) ?? [:]
+                let byAgent = snapshot?.lockWaitByAgent[project] ?? [:]
                 add(
                     "lock_contention",
                     .warn,
@@ -274,49 +313,45 @@ public enum AgenticViews {
                 )
             }
 
-            if let reader, let candidates = regressionsByProject[project] {
-                for candidate in candidates {
-                    if let before = reader.medianDuration(
-                        project: project,
-                        since: since,
-                        now: now,
-                        signature: candidate.signature,
-                        beforeCutoff: cutoff,
-                        count: candidate.baselineCount
-                    ),
-                    let after = reader.medianDuration(
-                        project: project,
-                        since: since,
-                        now: now,
-                        signature: candidate.signature,
-                        atOrAfterCutoff: cutoff,
-                        count: candidate.currentCount
-                    ),
-                    Double(after) > Double(before) * 1.3 {
-                        add(
-                            "duration_regression",
-                            .warn,
-                            "Slower builds for \(candidate.signature)",
-                            "median \(before)ms → \(after)ms (n=\(candidate.baselineCount)/\(candidate.currentCount))",
-                            "eyebuild history -n 20" + scope
-                        )
-                    }
+            if let regressions = snapshot?.regressionsByProject[project] {
+                for reg in regressions {
+                    add(
+                        "duration_regression",
+                        .warn,
+                        "Slower builds for \(reg.signature)",
+                        "median \(reg.baselineMedian)ms → \(reg.currentMedian)ms (n=\(reg.baselineCount)/\(reg.currentCount))",
+                        "eyebuild history -n 20" + scope
+                    )
                 }
             }
 
-            if let totals = warningsAndSteps[project] {
-                let recurring = totals.codes.filter { totals.frequency[$0.key, default: 0] > 1 }
-                if !recurring.isEmpty {
-                    add("warnings", .info, "Recurring warnings", top(recurring), "eyebuild last --warnings" + scope)
-                }
-                if !totals.steps.isEmpty {
-                    add("slow_steps", .info, "Slow build phases", top(totals.steps, unit: "ms"), "eyebuild last --log 100" + scope)
-                }
+            if let warnings = snapshot?.topWarningsByProject[project], !warnings.isEmpty {
+                add(
+                    "warnings",
+                    .info,
+                    "Recurring warnings",
+                    formatTopEntries(warnings),
+                    "eyebuild last --warnings" + scope
+                )
+            }
+
+            if let steps = snapshot?.topStepsByProject[project], !steps.isEmpty {
+                add(
+                    "slow_steps",
+                    .info,
+                    "Slow build phases",
+                    formatTopEntries(steps, unit: "ms"),
+                    "eyebuild last --log 100" + scope
+                )
             }
         }
 
-        if let reader {
-            items.append(contentsOf: reader.contentionFindings(now: now))
+        if let snapshot {
+            items.append(contentsOf: InsightLedgerReader.contentionFindings(
+                waiters: snapshot.liveWaiterCandidates,
+                leases: snapshot.liveLeaseCandidates,
+                now: now
+            ))
         }
 
         let rank: [Severity: Int] = [.fail: 0, .warn: 1, .info: 2, .ok: 3]

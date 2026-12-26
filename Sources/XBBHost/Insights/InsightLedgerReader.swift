@@ -3,15 +3,18 @@ import SQLite3
 
 /// Read-only SQLite reader over the eyebuild/xbb ledger.
 ///
-/// Opens the database with `SQLITE_OPEN_READONLY` and bounded internal page cache so `insights`
-/// streams aggregations directly from SQLite without materializing all `RunRecord` rows in memory
-/// and without mutating legacy v1 ledgers.
+/// Opens the database with `SQLITE_OPEN_READONLY`, validates `PRAGMA user_version` without
+/// migrating, caps page cache (`cache_size = -2048`) with disk-backed temp sorting
+/// (`temp_store = FILE`), wraps multi-statement historical reads in `BEGIN DEFERRED`, and
+/// discards failed query results atomically.
 final class InsightLedgerReader {
     private let db: OpaquePointer
+    private let debug: Bool
     private typealias Statement = OpaquePointer
 
-    private init(db: OpaquePointer) {
+    private init(db: OpaquePointer, debug: Bool) {
         self.db = db
+        self.debug = debug
     }
 
     deinit {
@@ -22,32 +25,107 @@ final class InsightLedgerReader {
         guard !Paths.isSymlink(config.stateDir), !Paths.isSymlink(config.sqlitePath) else {
             return nil
         }
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: config.sqlitePath) else {
+        return open(path: config.sqlitePath, debug: config.debug)
+    }
+
+    static func open(path: String, debug: Bool) -> InsightLedgerReader? {
+        guard !Paths.isSymlink(path) else {
+            return nil
+        }
+        guard FileManager.default.fileExists(atPath: path) else {
             return nil
         }
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(config.sqlitePath, &handle, flags, nil) == SQLITE_OK, let handle else {
+        guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let handle else {
+            if debug {
+                let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+                Self.log("open \(path): \(message)")
+            }
             if let handle { sqlite3_close(handle) }
             return nil
         }
-        let reader = InsightLedgerReader(db: handle)
-        _ = sqlite3_exec(handle, "PRAGMA busy_timeout=2000; PRAGMA cache_size=-2048; PRAGMA mmap_size=0;", nil, nil, nil)
-        guard reader.tableExists("runs") else {
+        let reader = InsightLedgerReader(db: handle, debug: debug)
+        do {
+            try reader.exec("PRAGMA busy_timeout=2000; PRAGMA cache_size=-2048; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;")
+            let version = try reader.readUserVersion()
+            if version == 0 {
+                return nil
+            }
+            guard version == 1 else {
+                throw EyebuildError.message("unsupported ledger version \(version)")
+            }
+            guard try reader.tableExists("runs") else {
+                return nil
+            }
+            return reader
+        } catch {
+            if debug { Self.log("\(error)") }
             return nil
         }
-        return reader
     }
 
-    // MARK: - Helpers
+    static func databasePath(of ledger: Ledger) -> String? {
+        for child in Mirror(reflecting: ledger).children where child.label == "db" {
+            if let db = child.value as? OpaquePointer,
+               let cPath = sqlite3_db_filename(db, "main") {
+                let path = String(cString: cPath)
+                return path.isEmpty ? nil : path
+            }
+        }
+        return nil
+    }
 
-    private func tableExists(_ name: String) -> Bool {
+    // MARK: - Error Handling & Transactions
+
+    private static func log(_ message: String) {
+        FileHandle.standardError.write(Data("eyebuild: ledger: \(message)\n".utf8))
+    }
+
+    private func exec(_ sql: String) throws {
+        var errmsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errmsg)
+        if let errmsg {
+            let msg = String(cString: errmsg)
+            sqlite3_free(errmsg)
+            if rc != SQLITE_OK {
+                throw EyebuildError.message(msg)
+            }
+        } else if rc != SQLITE_OK {
+            throw EyebuildError.message(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    private func bestEffort<T>(_ work: () throws -> T) -> T? {
+        do {
+            return try work()
+        } catch {
+            if debug { Self.log("\(error)") }
+            return nil
+        }
+    }
+
+    /// Runs multiple historical reads inside a single `BEGIN DEFERRED` snapshot.
+    /// Ends with `ROLLBACK` before callers perform filesystem walks or live PID checks.
+    func withReadSnapshot<T>(_ work: () throws -> T) -> T? {
+        bestEffort {
+            try exec("BEGIN DEFERRED")
+            defer { _ = sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+            return try work()
+        }
+    }
+
+    private func readUserVersion() throws -> Int32 {
+        var version: Int32 = 0
+        try step("PRAGMA user_version") { s in
+            version = sqlite3_column_int(s, 0)
+        }
+        return version
+    }
+
+    func tableExists(_ name: String) throws -> Bool {
         var found = false
-        _ = try? step(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
-            [name]
-        ) { _ in
+        try step("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", [name]) { _ in
             found = true
         }
         return found
@@ -68,8 +146,13 @@ final class InsightLedgerReader {
             case nil:
                 rc = sqlite3_bind_null(stmt, idx)
             case let v as String:
-                rc = sqlite3_bind_text(stmt, idx, v, Int32(v.utf8.count),
-                                       unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                rc = sqlite3_bind_text(
+                    stmt,
+                    idx,
+                    v,
+                    Int32(v.utf8.count),
+                    unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                )
             case let v as Int64:
                 rc = sqlite3_bind_int64(stmt, idx, v)
             case let v as Int:
@@ -107,6 +190,10 @@ final class InsightLedgerReader {
         sqlite3_column_type(s, i) == SQLITE_NULL ? nil : sqlite3_column_int64(s, i)
     }
 
+    private func optionalDouble(_ s: Statement, _ i: Int32) -> Double? {
+        sqlite3_column_type(s, i) == SQLITE_NULL ? nil : sqlite3_column_double(s, i)
+    }
+
     private func array<T: Decodable>(_ s: Statement, _ i: Int32) -> [T] {
         guard let raw = text(s, i), !raw.isEmpty, raw != "[]" else { return [] }
         return (try? JSONDecoder().decode([T].self, from: Data(raw.utf8))) ?? []
@@ -120,14 +207,28 @@ final class InsightLedgerReader {
 
     // MARK: - Bounded Readers (`last` / `history`)
 
+    func lastRunWithFailures(project: String, purpose: String?) -> (run: RunRecord?, failures: [FailureRecord]) {
+        withReadSnapshot {
+            guard let run = try recentRunsThrowing(project: project, purpose: purpose, limit: 1).first else {
+                return (nil, [])
+            }
+            let failures = try failuresForRunThrowing(id: run.id)
+            return (run, failures)
+        } ?? (nil, [])
+    }
+
     func recentRuns(project: String?, purpose: String?, limit: Int) -> [RunRecord] {
+        bestEffort { try recentRunsThrowing(project: project, purpose: purpose, limit: limit) } ?? []
+    }
+
+    func recentRunsThrowing(project: String?, purpose: String?, limit: Int) throws -> [RunRecord] {
         var sql = "SELECT id,\(Self.runColumns) FROM runs WHERE 1"
         var values: [Any?] = []
         if let project { sql += " AND project=?"; values.append(project) }
         if let purpose { sql += " AND purpose=?"; values.append(purpose) }
         values.append(max(0, limit))
         var rows = [RunRecord]()
-        _ = try? step(sql + " ORDER BY started_at DESC,id DESC LIMIT ?", values) { s in
+        try step(sql + " ORDER BY started_at DESC,id DESC LIMIT ?", values) { s in
             rows.append(RunRecord(
                 id: sqlite3_column_int64(s, 0),
                 parentId: number(s, 1),
@@ -167,9 +268,13 @@ final class InsightLedgerReader {
     }
 
     func failuresForRun(id: Int64) -> [FailureRecord] {
-        guard tableExists("failures") else { return [] }
+        bestEffort { try failuresForRunThrowing(id: id) } ?? []
+    }
+
+    func failuresForRunThrowing(id: Int64) throws -> [FailureRecord] {
+        guard try tableExists("failures") else { return [] }
         var rows = [FailureRecord]()
-        _ = try? step("SELECT fp,sample,n FROM failures WHERE run_id=? ORDER BY n DESC,fp", [id]) { s in
+        try step("SELECT fp,sample,n FROM failures WHERE run_id=? ORDER BY n DESC,fp", [id]) { s in
             rows.append(FailureRecord(
                 runId: id,
                 fingerprint: string(s, 0),
@@ -180,30 +285,44 @@ final class InsightLedgerReader {
         return rows
     }
 
-    func cachedPurposeSizes(projectFilter: String?) -> [String: Int64] {
-        guard tableExists("purposes") else { return [:] }
-        var sizes = [String: Int64]()
+    // MARK: - Cached Purpose Sizes
+
+    struct CachedPurposeSize {
+        let path: String
+        let sizeBytes: Int64
+        let sizeAt: Double?
+    }
+
+    func cachedPurposeSizes(projectFilter: String?) -> [String: CachedPurposeSize] {
+        bestEffort { try cachedPurposeSizesThrowing(projectFilter: projectFilter) } ?? [:]
+    }
+
+    func cachedPurposeSizesThrowing(projectFilter: String?) throws -> [String: CachedPurposeSize] {
+        guard try tableExists("purposes") else { return [:] }
+        var sizes = [String: CachedPurposeSize]()
         let sql: String
         let values: [Any?]
         if let projectFilter {
-            sql = "SELECT project, purpose, size_bytes FROM purposes WHERE project=? AND size_bytes IS NOT NULL AND size_bytes > 0"
+            sql = "SELECT project, purpose, path, size_bytes, size_at FROM purposes WHERE project=? AND size_bytes IS NOT NULL AND size_bytes > 0"
             values = [projectFilter]
         } else {
-            sql = "SELECT project, purpose, size_bytes FROM purposes WHERE size_bytes IS NOT NULL AND size_bytes > 0"
+            sql = "SELECT project, purpose, path, size_bytes, size_at FROM purposes WHERE size_bytes IS NOT NULL AND size_bytes > 0"
             values = []
         }
-        _ = try? step(sql, values) { s in
+        try step(sql, values) { s in
             let project = string(s, 0)
             let purpose = string(s, 1)
-            let bytes = sqlite3_column_int64(s, 2)
+            let path = string(s, 2)
+            let bytes = sqlite3_column_int64(s, 3)
+            let sizeAt = optionalDouble(s, 4)
             if bytes > 0 {
-                sizes["\(project)/\(purpose)"] = bytes
+                sizes["\(project)/\(purpose)"] = CachedPurposeSize(path: path, sizeBytes: bytes, sizeAt: sizeAt)
             }
         }
         return sizes
     }
 
-    // MARK: - Streamed `insights` Queries
+    // MARK: - Streamed / SQL-Aggregated `insights` Queries
 
     struct ProjectStats {
         let project: String
@@ -214,7 +333,110 @@ final class InsightLedgerReader {
         let warmCount: Int
     }
 
-    func projectStats(projectFilter: String?, since: Double, now: Double) -> [String: ProjectStats] {
+    struct ThrashHit {
+        let project: String
+        let fp: String
+        let count: Int
+        let spanMinutes: Int
+        let purpose: String?
+    }
+
+    struct RegressionHit {
+        let project: String
+        let signature: String
+        let baselineCount: Int
+        let baselineMedian: Int
+        let currentCount: Int
+        let currentMedian: Int
+    }
+
+    struct TopEntry {
+        let name: String
+        let total: Int
+    }
+
+    struct HistoricalSnapshot {
+        let projectStats: [String: ProjectStats]
+        let coldMedians: [String: Int]
+        let warmMedians: [String: Int]
+        let lockWaitP95: [String: Int]
+        let lockWaitByAgent: [String: [String: Int]]
+        let thrashByProject: [String: [ThrashHit]]
+        let regressionsByProject: [String: [RegressionHit]]
+        let topWarningsByProject: [String: [TopEntry]]
+        let topStepsByProject: [String: [TopEntry]]
+        let cachedSizes: [String: CachedPurposeSize]
+        let liveWaiterCandidates: [(lockName: String, pid: Int32, pidStart: Int64, since: Double)]
+        let liveLeaseCandidates: [(pid: Int32, pidStart: Int64, seat: String, jobs: Int)]
+    }
+
+    func readHistoricalSnapshot(
+        projectFilter: String?,
+        since: Double,
+        cutoff: Double,
+        now: Double,
+        includeCachedSizes: Bool,
+        onAfterCountsBeforeMedians: (() -> Void)? = nil
+    ) -> HistoricalSnapshot? {
+        withReadSnapshot {
+            let stats = try projectStatsThrowing(projectFilter: projectFilter, since: since, now: now)
+            onAfterCountsBeforeMedians?()
+
+            var coldMedians = [String: Int]()
+            var warmMedians = [String: Int]()
+            var p95ByProject = [String: Int]()
+            var byAgent = [String: [String: Int]]()
+
+            for (project, s) in stats {
+                if s.coldCount > 0, let m = try medianDurationThrowing(project: project, since: since, now: now, warm: false, count: s.coldCount) {
+                    coldMedians[project] = m
+                }
+                if s.warmCount > 0, let m = try medianDurationThrowing(project: project, since: since, now: now, warm: true, count: s.warmCount) {
+                    warmMedians[project] = m
+                }
+                if s.runCount > 0 {
+                    let p95 = try lockWaitP95Throwing(project: project, since: since, now: now, runCount: s.runCount)
+                    p95ByProject[project] = p95
+                    if s.lockWaitTotal > 30_000 || p95 > 15_000 {
+                        byAgent[project] = try lockWaitByAgentThrowing(project: project, since: since, now: now)
+                    }
+                }
+            }
+
+            var thrashByProject = [String: [ThrashHit]]()
+            for hit in try thrashHitsThrowing(projectFilter: projectFilter, since: since, now: now) {
+                thrashByProject[hit.project, default: []].append(hit)
+            }
+
+            var regressionsByProject = [String: [RegressionHit]]()
+            for hit in try regressionHitsThrowing(projectFilter: projectFilter, since: since, cutoff: cutoff, now: now) {
+                regressionsByProject[hit.project, default: []].append(hit)
+            }
+
+            let topWarnings = try topRecurringWarningsThrowing(projectFilter: projectFilter, since: since, now: now)
+            let topSteps = try topSlowStepsThrowing(projectFilter: projectFilter, since: since, now: now)
+            let cachedSizes = includeCachedSizes ? (try cachedPurposeSizesThrowing(projectFilter: projectFilter)) : [:]
+            let waiterCandidates = try waiterCandidatesThrowing()
+            let leaseCandidates = try leaseCandidatesThrowing()
+
+            return HistoricalSnapshot(
+                projectStats: stats,
+                coldMedians: coldMedians,
+                warmMedians: warmMedians,
+                lockWaitP95: p95ByProject,
+                lockWaitByAgent: byAgent,
+                thrashByProject: thrashByProject,
+                regressionsByProject: regressionsByProject,
+                topWarningsByProject: topWarnings,
+                topStepsByProject: topSteps,
+                cachedSizes: cachedSizes,
+                liveWaiterCandidates: waiterCandidates,
+                liveLeaseCandidates: leaseCandidates
+            )
+        }
+    }
+
+    func projectStatsThrowing(projectFilter: String?, since: Double, now: Double) throws -> [String: ProjectStats] {
         var stats = [String: ProjectStats]()
         let sql = """
             SELECT project,
@@ -228,7 +450,7 @@ final class InsightLedgerReader {
               AND (? IS NULL OR project = ?)
             GROUP BY project
             """
-        _ = try? step(sql, [since, now, projectFilter, projectFilter]) { s in
+        try step(sql, [since, now, projectFilter, projectFilter]) { s in
             let project = string(s, 0)
             stats[project] = ProjectStats(
                 project: project,
@@ -242,48 +464,29 @@ final class InsightLedgerReader {
         return stats
     }
 
-    func medianDuration(
+    func medianDurationThrowing(
         project: String,
         since: Double,
         now: Double,
-        warm: Bool? = nil,
-        signature: String? = nil,
-        beforeCutoff: Double? = nil,
-        atOrAfterCutoff: Double? = nil,
+        warm: Bool,
         count: Int
-    ) -> Int? {
+    ) throws -> Int? {
         guard count > 0 else { return nil }
         let offset = (count - 1) / 2
         let limit = count.isMultiple(of: 2) ? 2 : 1
-        var sql = """
+        let warmClause = warm ? "AND COALESCE(warm, 0) <> 0" : "AND COALESCE(warm, 0) = 0"
+        let sql = """
             SELECT duration_ms FROM runs
             WHERE started_at >= ? AND started_at <= ?
               AND project = ?
               AND kind NOT IN ('query', 'lock')
               AND duration_ms IS NOT NULL
+              \(warmClause)
+            ORDER BY duration_ms
+            LIMIT ? OFFSET ?
             """
-        var values: [Any?] = [since, now, project]
-        if let warm {
-            sql += warm ? " AND COALESCE(warm, 0) <> 0" : " AND COALESCE(warm, 0) = 0"
-        }
-        if let signature {
-            sql += " AND sig = ?"
-            values.append(signature)
-        }
-        if let beforeCutoff {
-            sql += " AND started_at < ?"
-            values.append(beforeCutoff)
-        }
-        if let atOrAfterCutoff {
-            sql += " AND started_at >= ?"
-            values.append(atOrAfterCutoff)
-        }
-        sql += " ORDER BY duration_ms LIMIT ? OFFSET ?"
-        values.append(limit)
-        values.append(offset)
-
         var valuesOut = [Int]()
-        _ = try? step(sql, values) { s in
+        try step(sql, [since, now, project, limit, offset]) { s in
             valuesOut.append(Int(sqlite3_column_int64(s, 0)))
         }
         guard let a = valuesOut.first else { return nil }
@@ -291,7 +494,7 @@ final class InsightLedgerReader {
         return a + (b - a) / 2
     }
 
-    func lockWaitP95(project: String, since: Double, now: Double, runCount: Int) -> Int {
+    func lockWaitP95Throwing(project: String, since: Double, now: Double, runCount: Int) throws -> Int {
         guard runCount > 0 else { return 0 }
         let index = runCount - 1 - runCount / 20
         var result = 0
@@ -302,13 +505,13 @@ final class InsightLedgerReader {
             ORDER BY COALESCE(lock_wait_ms, 0)
             LIMIT 1 OFFSET ?
             """
-        _ = try? step(sql, [since, now, project, index]) { s in
+        try step(sql, [since, now, project, index]) { s in
             result = Int(sqlite3_column_int64(s, 0))
         }
         return result
     }
 
-    func lockWaitByAgent(project: String, since: Double, now: Double) -> [String: Int] {
+    func lockWaitByAgentThrowing(project: String, since: Double, now: Double) throws -> [String: Int] {
         var totals = [String: Int]()
         let sql = """
             SELECT COALESCE(agent, 'unknown'), SUM(COALESCE(lock_wait_ms, 0))
@@ -317,23 +520,15 @@ final class InsightLedgerReader {
               AND project = ?
             GROUP BY COALESCE(agent, 'unknown')
             """
-        _ = try? step(sql, [since, now, project]) { s in
+        try step(sql, [since, now, project]) { s in
             totals[string(s, 0)] = Int(sqlite3_column_int64(s, 1))
         }
         return totals
     }
 
-    struct ThrashHit {
-        let project: String
-        let fp: String
-        let count: Int
-        let spanMinutes: Int
-        let purpose: String?
-    }
-
     /// Streams qualifying thrash candidates ordered by `(project, fp_set, started_at DESC, id DESC)`
-    /// using O(1) memory per stream (single active tracker).
-    func thrashHits(projectFilter: String?, since: Double, now: Double) -> [ThrashHit] {
+    /// using O(1) active tracker memory. Discards incomplete hits if `step` throws.
+    func thrashHitsThrowing(projectFilter: String?, since: Double, now: Double) throws -> [ThrashHit] {
         let sql = """
             SELECT r.project, r.fp_set, r.started_at, r.purpose
             FROM runs r
@@ -374,7 +569,7 @@ final class InsightLedgerReader {
             candidates.removeAll(keepingCapacity: true)
         }
 
-        _ = try? step(sql, values) { s in
+        try step(sql, values) { s in
             let proj = string(s, 0)
             let fp = string(s, 1)
             let t = sqlite3_column_double(s, 2)
@@ -418,168 +613,259 @@ final class InsightLedgerReader {
         return hits
     }
 
-    struct RegressionCandidate {
-        let project: String
-        let signature: String
-        let baselineCount: Int
-        let currentCount: Int
-    }
-
-    func regressionCandidates(projectFilter: String?, since: Double, cutoff: Double, now: Double) -> [RegressionCandidate] {
-        var candidates = [RegressionCandidate]()
+    /// Computes all per-signature baseline and current medians in a single window-function pass
+    /// and returns only regressions exceeding 1.3× baseline.
+    func regressionHitsThrowing(
+        projectFilter: String?,
+        since: Double,
+        cutoff: Double,
+        now: Double
+    ) throws -> [RegressionHit] {
         let sql = """
-            SELECT project, sig,
-              SUM(CASE WHEN started_at < ? THEN 1 ELSE 0 END) AS base_n,
-              SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END) AS curr_n
-            FROM runs
-            WHERE started_at >= ? AND started_at <= ?
-              AND kind NOT IN ('query', 'lock')
-              AND duration_ms IS NOT NULL
-              AND sig IS NOT NULL AND sig <> ''
-              AND (? IS NULL OR project = ?)
-            GROUP BY project, sig
-            HAVING base_n >= 3 AND curr_n >= 1
+            WITH ranked AS (
+              SELECT
+                project,
+                sig,
+                CASE WHEN started_at < ? THEN 0 ELSE 1 END AS bucket,
+                duration_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY project, sig, CASE WHEN started_at < ? THEN 0 ELSE 1 END
+                  ORDER BY duration_ms ASC
+                ) AS rn,
+                COUNT(*) OVER (
+                  PARTITION BY project, sig, CASE WHEN started_at < ? THEN 0 ELSE 1 END
+                ) AS cnt
+              FROM runs
+              WHERE started_at >= ? AND started_at <= ?
+                AND kind NOT IN ('query', 'lock')
+                AND duration_ms IS NOT NULL
+                AND sig IS NOT NULL AND sig <> ''
+                AND (? IS NULL OR project = ?)
+            ),
+            medians AS (
+              SELECT
+                project,
+                sig,
+                bucket,
+                cnt,
+                MIN(duration_ms) AS lo,
+                MAX(duration_ms) AS hi
+              FROM ranked
+              WHERE rn IN ((cnt + 1) / 2, (cnt + 2) / 2)
+              GROUP BY project, sig, bucket, cnt
+            )
+            SELECT
+              b.project,
+              b.sig,
+              b.cnt,
+              b.lo + (b.hi - b.lo) / 2,
+              c.cnt,
+              c.lo + (c.hi - c.lo) / 2
+            FROM medians b
+            INNER JOIN medians c ON b.project = c.project AND b.sig = c.sig
+            WHERE b.bucket = 0 AND c.bucket = 1
+              AND b.cnt >= 3 AND c.cnt >= 1
+              AND CAST((c.lo + (c.hi - c.lo) / 2) AS REAL) > CAST((b.lo + (b.hi - b.lo) / 2) AS REAL) * 1.3
+            ORDER BY b.project, b.sig
             """
-        _ = try? step(sql, [cutoff, cutoff, since, now, projectFilter, projectFilter]) { s in
-            candidates.append(RegressionCandidate(
+        var hits = [RegressionHit]()
+        try step(sql, [cutoff, cutoff, cutoff, since, now, projectFilter, projectFilter]) { s in
+            hits.append(RegressionHit(
                 project: string(s, 0),
                 signature: string(s, 1),
                 baselineCount: Int(sqlite3_column_int64(s, 2)),
-                currentCount: Int(sqlite3_column_int64(s, 3))
+                baselineMedian: Int(sqlite3_column_int64(s, 3)),
+                currentCount: Int(sqlite3_column_int64(s, 4)),
+                currentMedian: Int(sqlite3_column_int64(s, 5))
             ))
         }
-        return candidates
+        return hits
     }
 
-    struct WarningAndStepTotals {
-        var codes = [String: Int]()
-        var frequency = [String: Int]()
-        var steps = [String: Int]()
-    }
-
-    func warningsAndSteps(projectFilter: String?, since: Double, now: Double) -> [String: WarningAndStepTotals] {
-        var byProject = [String: WarningAndStepTotals]()
+    /// Aggregates recurring warning codes directly in SQLite (`json_each`, disk-backed `temp_store=FILE`)
+    /// and returns only the top 3 per project so Swift working memory stays O(projects).
+    func topRecurringWarningsThrowing(
+        projectFilter: String?,
+        since: Double,
+        now: Double
+    ) throws -> [String: [TopEntry]] {
         let sql = """
-            SELECT project, top_codes_json, slow_steps_json
-            FROM runs
-            WHERE started_at >= ? AND started_at <= ?
-              AND (? IS NULL OR project = ?)
-              AND (
-                (top_codes_json IS NOT NULL AND top_codes_json <> '' AND top_codes_json <> '[]')
-                OR (slow_steps_json IS NOT NULL AND slow_steps_json <> '' AND slow_steps_json <> '[]')
-              )
+            WITH run_codes AS (
+              SELECT
+                r.project AS project,
+                r.id AS run_id,
+                json_extract(j.value, '$.code') AS code,
+                SUM(CAST(json_extract(j.value, '$.count') AS INTEGER)) AS run_total
+              FROM runs r, json_each(CASE WHEN json_valid(r.top_codes_json) THEN r.top_codes_json ELSE '[]' END) j
+              WHERE r.started_at >= ? AND r.started_at <= ?
+                AND (? IS NULL OR r.project = ?)
+                AND r.top_codes_json IS NOT NULL
+                AND r.top_codes_json <> ''
+                AND r.top_codes_json <> '[]'
+                AND json_extract(j.value, '$.code') IS NOT NULL
+              GROUP BY r.project, r.id, json_extract(j.value, '$.code')
+            ),
+            code_totals AS (
+              SELECT
+                project,
+                code,
+                SUM(run_total) AS total_count,
+                COUNT(*) AS run_freq
+              FROM run_codes
+              GROUP BY project, code
+              HAVING run_freq > 1
+            )
+            SELECT project, code, total_count
+            FROM (
+              SELECT
+                project, code, total_count,
+                ROW_NUMBER() OVER (
+                  PARTITION BY project
+                  ORDER BY total_count DESC, code ASC
+                ) AS rn
+              FROM code_totals
+            )
+            WHERE rn <= 3
+            ORDER BY project, rn
             """
-        let decoder = JSONDecoder()
-        _ = try? step(sql, [since, now, projectFilter, projectFilter]) { s in
-            autoreleasepool {
-                let project = string(s, 0)
-                let codesRaw = text(s, 1)
-                let stepsRaw = text(s, 2)
-                var totals = byProject[project] ?? WarningAndStepTotals()
-                var changed = false
-
-                if let codesRaw, !codesRaw.isEmpty, codesRaw != "[]",
-                   let decoded = try? decoder.decode([WarningCodeCount].self, from: Data(codesRaw.utf8)),
-                   !decoded.isEmpty {
-                    var seen = Set<String>()
-                    for entry in decoded {
-                        totals.codes[entry.code, default: 0] += entry.count
-                        if seen.insert(entry.code).inserted {
-                            totals.frequency[entry.code, default: 0] += 1
-                        }
-                    }
-                    changed = true
-                }
-
-                if let stepsRaw, !stepsRaw.isEmpty, stepsRaw != "[]",
-                   let decoded = try? decoder.decode([SlowStepRecord].self, from: Data(stepsRaw.utf8)),
-                   !decoded.isEmpty {
-                    for step in decoded {
-                        totals.steps[step.name, default: 0] += step.durationMs
-                    }
-                    changed = true
-                }
-
-                if changed {
-                    byProject[project] = totals
-                }
-            }
+        var result = [String: [TopEntry]]()
+        try step(sql, [since, now, projectFilter, projectFilter]) { s in
+            let project = string(s, 0)
+            result[project, default: []].append(TopEntry(name: string(s, 1), total: Int(sqlite3_column_int64(s, 2))))
         }
-        return byProject
+        return result
     }
 
-    // MARK: - Additive `contention` Findings (`lock_events` / `xbb_leases`)
+    /// Aggregates slow build phases directly in SQLite (`json_each`, disk-backed `temp_store=FILE`)
+    /// and returns only the top 3 per project so Swift working memory stays O(projects).
+    func topSlowStepsThrowing(
+        projectFilter: String?,
+        since: Double,
+        now: Double
+    ) throws -> [String: [TopEntry]] {
+        let sql = """
+            SELECT project, step_name, total_ms
+            FROM (
+              SELECT
+                r.project AS project,
+                json_extract(j.value, '$.name') AS step_name,
+                SUM(CAST(json_extract(j.value, '$.durationMs') AS INTEGER)) AS total_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY r.project
+                  ORDER BY SUM(CAST(json_extract(j.value, '$.durationMs') AS INTEGER)) DESC,
+                           json_extract(j.value, '$.name') ASC
+                ) AS rn
+              FROM runs r, json_each(CASE WHEN json_valid(r.slow_steps_json) THEN r.slow_steps_json ELSE '[]' END) j
+              WHERE r.started_at >= ? AND r.started_at <= ?
+                AND (? IS NULL OR r.project = ?)
+                AND r.slow_steps_json IS NOT NULL
+                AND r.slow_steps_json <> ''
+                AND r.slow_steps_json <> '[]'
+                AND json_extract(j.value, '$.name') IS NOT NULL
+              GROUP BY r.project, json_extract(j.value, '$.name')
+            )
+            WHERE rn <= 3
+            ORDER BY project, rn
+            """
+        var result = [String: [TopEntry]]()
+        try step(sql, [since, now, projectFilter, projectFilter]) { s in
+            let project = string(s, 0)
+            result[project, default: []].append(TopEntry(name: string(s, 1), total: Int(sqlite3_column_int64(s, 2))))
+        }
+        return result
+    }
 
-    func contentionFindings(now: Double) -> [InsightItem] {
+    // MARK: - Additive `contention` Candidates (verified outside the SQLite snapshot)
+
+    private func waiterCandidatesThrowing() throws -> [(lockName: String, pid: Int32, pidStart: Int64, since: Double)] {
+        guard try tableExists("lock_events") else { return [] }
+        var rows = [(lockName: String, pid: Int32, pidStart: Int64, since: Double)]()
+        try step("SELECT lock_name, pid, pid_start, since FROM lock_events WHERE state = 'waiting'") { s in
+            rows.append((
+                lockName: string(s, 0),
+                pid: sqlite3_column_int(s, 1),
+                pidStart: sqlite3_column_int64(s, 2),
+                since: sqlite3_column_double(s, 3)
+            ))
+        }
+        return rows
+    }
+
+    private func leaseCandidatesThrowing() throws -> [(pid: Int32, pidStart: Int64, seat: String, jobs: Int)] {
+        guard try tableExists("xbb_leases") else { return [] }
+        var rows = [(pid: Int32, pidStart: Int64, seat: String, jobs: Int)]()
+        try step("SELECT pid, pid_start, seat, jobs FROM xbb_leases WHERE jobs > 0") { s in
+            rows.append((
+                pid: sqlite3_column_int(s, 0),
+                pidStart: sqlite3_column_int64(s, 1),
+                seat: string(s, 2),
+                jobs: Int(sqlite3_column_int64(s, 3))
+            ))
+        }
+        return rows
+    }
+
+    /// Evaluates contention findings outside any SQLite transaction.
+    /// Requires positive `pid` and positive `pid_start` so reused PIDs never trigger false alerts,
+    /// and excludes `0`-job leases (sessions/queries) from concurrent-build warnings.
+    static func contentionFindings(
+        waiters: [(lockName: String, pid: Int32, pidStart: Int64, since: Double)],
+        leases: [(pid: Int32, pidStart: Int64, seat: String, jobs: Int)],
+        now: Double
+    ) -> [InsightItem] {
         var items = [InsightItem]()
 
-        if tableExists("lock_events") {
-            var waiterCount = 0
-            var waiterLocks = Set<String>()
-            var earliestSince: Double?
-
-            _ = try? step(
-                "SELECT lock_name, pid, pid_start, since FROM lock_events WHERE state = 'waiting'"
-            ) { s in
-                let lockName = string(s, 0)
-                let pid = sqlite3_column_int(s, 1)
-                let pidStart = sqlite3_column_int64(s, 2)
-                let since = sqlite3_column_double(s, 3)
-                guard ProcessInspect.isProcessAlive(pid: pid, expectedStartTime: pidStart > 0 ? pidStart : nil) else {
-                    return
-                }
-                waiterCount += 1
-                waiterLocks.insert(lockName)
-                if let current = earliestSince {
-                    if since < current { earliestSince = since }
-                } else {
-                    earliestSince = since
-                }
+        var waiterCount = 0
+        var waiterLocks = Set<String>()
+        var earliestSince: Double?
+        for w in waiters {
+            guard w.pid > 0, w.pidStart > 0,
+                  ProcessInspect.isProcessAlive(pid: w.pid, expectedStartTime: w.pidStart) else {
+                continue
             }
-
-            if waiterCount > 0 {
-                let lockList = waiterLocks.sorted().joined(separator: ", ")
-                let maxWait = max(0, Int(now - (earliestSince ?? now)))
-                items.append(InsightItem(
-                    category: "contention",
-                    severity: .warn,
-                    project: nil,
-                    summary: "Active lock contention",
-                    evidence: "\(waiterCount) waiting on \(lockList), max wait \(maxWait)s",
-                    action: "eyebuild lock status"
-                ))
+            waiterCount += 1
+            waiterLocks.insert(w.lockName)
+            if let current = earliestSince {
+                if w.since < current { earliestSince = w.since }
+            } else {
+                earliestSince = w.since
             }
         }
+        if waiterCount > 0 {
+            let lockList = waiterLocks.sorted().joined(separator: ", ")
+            let maxWait = max(0, Int(now - (earliestSince ?? now)))
+            items.append(InsightItem(
+                category: "contention",
+                severity: .warn,
+                project: nil,
+                summary: "Active lock contention",
+                evidence: "\(waiterCount) waiting on \(lockList), max wait \(maxWait)s",
+                action: "eyebuild lock status"
+            ))
+        }
 
-        if tableExists("xbb_leases") {
-            var leaseCount = 0
-            var totalJobs = 0
-            var seats = Set<String>()
-
-            _ = try? step("SELECT pid, pid_start, seat, jobs FROM xbb_leases") { s in
-                let pid = sqlite3_column_int(s, 0)
-                let pidStart = sqlite3_column_int64(s, 1)
-                let seat = string(s, 2)
-                let jobs = Int(sqlite3_column_int64(s, 3))
-                guard ProcessInspect.isProcessAlive(pid: pid, expectedStartTime: pidStart > 0 ? pidStart : nil) else {
-                    return
-                }
-                leaseCount += 1
-                totalJobs += jobs
-                seats.insert(seat)
+        var leaseCount = 0
+        var totalJobs = 0
+        var seats = Set<String>()
+        for l in leases {
+            guard l.jobs > 0, l.pid > 0, l.pidStart > 0,
+                  ProcessInspect.isProcessAlive(pid: l.pid, expectedStartTime: l.pidStart) else {
+                continue
             }
-
-            if leaseCount >= 2 {
-                let seatList = seats.sorted().joined(separator: ", ")
-                items.append(InsightItem(
-                    category: "contention",
-                    severity: .warn,
-                    project: nil,
-                    summary: "Concurrent active leases",
-                    evidence: "\(leaseCount) leases (\(totalJobs) jobs) across \(seatList)",
-                    action: "eyebuild status"
-                ))
-            }
+            leaseCount += 1
+            totalJobs += l.jobs
+            seats.insert(l.seat)
+        }
+        if leaseCount >= 2 {
+            let seatList = seats.sorted().joined(separator: ", ")
+            items.append(InsightItem(
+                category: "contention",
+                severity: .warn,
+                project: nil,
+                summary: "Concurrent active leases",
+                evidence: "\(leaseCount) leases (\(totalJobs) jobs) across \(seatList)",
+                action: "eyebuild status"
+            ))
         }
 
         return items
