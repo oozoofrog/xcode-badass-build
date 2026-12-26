@@ -6,7 +6,17 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "xbb", targets: ["XBB"])],
     targets: [
-        .executableTarget(name: "XBB", resources: [.embedInCode("CompilerPlugin.swift.txt")]),
+        .target(name: "XBBGovernor"),
+        .target(name: "XBBCacheKit", linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(
+            name: "XBBHost", dependencies: ["XBBGovernor", "XBBCacheKit"],
+            linkerSettings: [.linkedLibrary("sqlite3")]),
+        .executableTarget(name: "XBB", dependencies: ["XBBHost", "XBBGovernor", "XBBCacheKit"], resources: [.embedInCode("CompilerPlugin.swift.txt")]),
         .testTarget(name: "XBBTests", dependencies: ["XBB"]),
+        .testTarget(name: "XBBHostTests", dependencies: ["XBBHost"]),
+        .testTarget(name: "XBBGovernorTests", dependencies: ["XBBGovernor"]),
+        .testTarget(name: "XBBCacheKitTests", dependencies: ["XBBCacheKit"]),
+        .testTarget(name: "XBBStorageTests", dependencies: ["XBBHost"]),
+        .testTarget(name: "XBBInsightsTests", dependencies: ["XBBHost"]),
     ]
 )

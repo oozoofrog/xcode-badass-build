@@ -38,7 +38,7 @@ extension Compiler {
         // codesign accepts independent siblings in one command. Keep batches
         // small enough for long paths, and never re-sign a verified product.
         let items = target.embeddedFrameworks
-        let width = min(32, (items.count + options.jobs - 1) / options.jobs)
+        let width = min(32, (items.count + options.liveJobs - 1) / options.liveJobs)
         let batches = stride(from: 0, to: items.count, by: width).map {
             items[$0..<min($0 + width, items.count)]
         }

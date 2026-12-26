@@ -9,7 +9,7 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
     let runner = graph.runner
     let buildVersion = try tools.xcodeBuildVersion()
     let base = state.appendingPathComponent(
-        try digest([options.project.path, root.name, options.configuration, tools.sdk.rawValue]))
+        try digest([locationKey(options.project), root.name, options.configuration, tools.sdk.rawValue]))
     let platforms = graph.platforms
     let compilers = try targets.map { target -> Compiler in
         var settings = target.settings

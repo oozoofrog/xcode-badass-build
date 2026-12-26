@@ -78,7 +78,7 @@ struct Record: Codable {
 /// Only invocations sharing a product directory serialize. The kernel releases the
 /// lock on exit, including when compilation or signing fails.
 func withWorkspace<T>(_ output: URL, body: (URL) async throws -> T) async throws -> T {
-    let state = output.appendingPathComponent(".xbb-state")
+    let state = stateDirectory(for: output)
     try mkdir(state)
     let fd = open(state.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
     guard fd >= 0 else { throw BuildError("Cannot open \(state.path)") }

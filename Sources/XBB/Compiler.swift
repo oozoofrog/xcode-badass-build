@@ -223,10 +223,10 @@ struct Compiler {
         let batchCount: Int? =
             switch schedule {
             case _ where whole: nil
-            case .targetBatch(_, let count), .batch(let count), .balanced(let count): min(count, options.jobs)
-            case _ where options.mode == .balanced: min(5, options.jobs)
+            case .targetBatch(_, let count), .batch(let count), .balanced(let count): min(count, options.planJobs)
+            case _ where options.mode == .balanced: min(5, options.planJobs)
             case _ where settings["XBB_INTENTS"] == "YES":
-                settings["WRAPPER_EXTENSION"] == "appex" ? 1 : min(5, options.jobs)
+                settings["WRAPPER_EXTENSION"] == "appex" ? 1 : min(5, options.planJobs)
             default: nil
             }
         let balance: Bool =
@@ -382,7 +382,7 @@ struct Compiler {
         let plan = try digest([
             pluginKey, digest(pluginFlags()),
             tools.identity, triple, bridgeKey ?? "", digest(settings), digest(sources.map(\.path)),
-            String(options.jobs),
+            String(options.planJobs),
             String(batchCount ?? 0), String(balance),
             target.sdkLinkDigest(), interface, canRelink ? "" : fingerprint(clangObjects),
             digest(separateLink ? imports : moduleLibraries.map(\.signature)),
@@ -470,7 +470,7 @@ struct Compiler {
                 args += ["-whole-module-optimization", "-no-emit-module-separately-wmo"]
                 outputs[""] = ["object": dir.appendingPathComponent("module.o").path]
             } else {
-                args += ["-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing", "-j\(options.jobs)"]
+                args += ["-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing", "-j\(options.driverJobs(activeSwiftTargets: 1))"]
                 if let batchCount {
                     args += ["-driver-batch-count", String(batchCount)]
                     // Keep the seed for the lifetime of this incremental graph.

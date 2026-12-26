@@ -24,7 +24,7 @@ extension WorkspaceGraph {
             let jobs = try plan(root: root, options: options, tools: tools, directory: directory, state: state)
             guard let result = jobs.last?.output else { throw BuildError("Empty workspace plan") }
             let schedule = try Tuner.workspaceSchedule(options, jobs: jobs, scratch: state)
-            let limit = if case .parallelTargets(let count) = schedule { count } else { options.jobs }
+            let limit = if case .parallelTargets(let count) = schedule { count } else { options.liveJobs }
             if let trace = options.trace, trace.reporting {
                 trace.configure(
                     jobs.map {
@@ -146,7 +146,7 @@ extension WorkspaceGraph {
         root: Int, options: Options, tools: Toolchain, directory: URL, state: URL,
         observe: ((Destination, Job?, Error?, PlanContext) -> Void)? = nil
     ) throws -> [Job] {
-        let base = state.appending(path: try digest([options.project.path, options.configuration, tools.identity]))
+        let base = state.appending(path: try digest([locationKey(options.project), options.configuration, tools.identity]))
         let scriptRoot = options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil
         var jobs = [Job]()
         var planned = [Destination: Int]()
@@ -349,7 +349,7 @@ extension WorkspaceGraph {
                 try prepareSimulatorSettings(&settings, runner: runner, buildVersion: buildVersion)
             }
             let work = base.appending(
-                path: try digest([project.file.path, target.id, platform.identity, sdk.rawValue]))
+                path: try digest([locationKey(project.file), target.id, platform.identity, sdk.rawValue]))
             let minimum = settings[sdk.platform.deployment] ?? platform.version
             var local = options
             local.project = project.file

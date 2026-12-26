@@ -206,13 +206,13 @@ struct Options {
             action == .build && flags["--no-profile"] == nil && flags["--mode"] == nil && flags["--jobs"] == nil
         guard let platform = SDK(rawValue: flags["--sdk"] ?? (workspace == nil ? "macosx" : "iphonesimulator")),
             let method = Mode(rawValue: flags["--mode"] ?? "auto"),
-            let count = Int(flags["--jobs"] ?? String(ProcessInfo.processInfo.activeProcessorCount)),
+            let count = Int(flags["--jobs"] ?? String(Self.defaultJobs)),
             (1...1024).contains(count)
         else { throw BuildError(Self.usage) }
         sdk = platform
         mode = method
         jobs = count
-        workers = BuildWorkers(count)
+        workers = BuildWorkers(Self.liveJobs(for: count))
         verbose = flags["--verbose"] != nil
         target = flags["--target"]
         configuration = try component(flags["--configuration"] ?? "Debug")
@@ -252,7 +252,7 @@ struct Options {
         }
         output =
             flags["--build-dir"].map { URL(fileURLWithPath: $0).standardizedFileURL }
-            ?? project.deletingLastPathComponent().appendingPathComponent(".xbb/\(configuration)-\(platform.rawValue)")
+            ?? defaultOutput(project: project, configuration: configuration, sdk: platform)
     }
 }
 

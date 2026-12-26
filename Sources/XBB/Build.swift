@@ -57,7 +57,7 @@ func buildSingle(_ request: Options) async throws -> URL {
             return try await buildModern(options, graph: resolved, state: state, output: output)
         }
         let root = state.appendingPathComponent(
-            try digest([options.project.path, app.name, options.configuration, resolved.tools.sdk.rawValue]))
+            try digest([locationKey(options.project), app.name, options.configuration, resolved.tools.sdk.rawValue]))
         let graph = BuildGraph(
             targets: resolved.targets, root: root, tools: resolved.tools, runner: resolved.runner, options: options)
         let compiler = try await graph.buildLibraries()
@@ -111,7 +111,7 @@ private struct BuildGraph {
             try await withThrowingTaskGroup(of: (String, Artifact).self) { group in
                 var running = 0
                 while !pending.isEmpty || running > 0 {
-                    while running < options.jobs,
+                    while running < options.liveJobs,
                         let index = pending.firstIndex(where: { target in
                             target.dependencies.allSatisfy { built[$0] != nil }
                         })
@@ -240,7 +240,7 @@ extension Compiler {
         let preparedCopies: [String: EmbedReceipt]?
         // Changed framework inputs already require a new bundle. Stage their
         // signed copies while the host compiles, away from the live product.
-        if options.jobs > 1 && embeds.contains(where: { previous?.embeds?[$0.key]?.input != $0.value }) {
+        if options.liveJobs > 1 && embeds.contains(where: { previous?.embeds?[$0.key]?.input != $0.value }) {
             try resetDirectory(stage)
             staging = true
             async let compilation = prepareBundle()
