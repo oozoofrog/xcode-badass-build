@@ -13,6 +13,7 @@ import ctypes
 import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -57,10 +58,10 @@ BUILD_ACTIVITY_TOOLS = frozenset({
     "bazel", "swiftc", "swift-frontend", "clang", "clang++",
 })
 
-# §6.3 Idle-gate thresholds (immutable; never weakened)
+# §6.3 thresholds. Only starting swap occupancy has a bounded owner override.
 MAX_LOADAVG_1M = 2.0
-MAX_SWAP_PCT_START = 10.0
-MAX_SWAP_GROWTH_MB = 256.0
+DEFAULT_MAX_START_SWAP_PCT = 10.0
+MAX_SWAP_GROWTH_BYTES = 256 * 1024**2
 MIN_FREE_SPACE_GIB = 40.0
 MAX_A_S1_SPREAD = 0.10
 MAX_MONITOR_GAP_S = 3.0
@@ -539,7 +540,20 @@ def read_free_space_gib(path):
     return (st.f_bavail * st.f_frsize) / (1024.0 ** 3)
 
 
-def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE):
+def idle_gate_policy(max_start_swap_pct):
+    if (type(max_start_swap_pct) not in (int, float)
+            or not DEFAULT_MAX_START_SWAP_PCT <= max_start_swap_pct <= 75.0
+            or not math.isfinite(max_start_swap_pct)):
+        raise ValueError("--max-start-swap-pct must be finite and between 10.0 and 75.0 inclusive")
+    return {
+        "max_start_swap_pct": float(max_start_swap_pct),
+        "max_swap_growth_bytes": MAX_SWAP_GROWTH_BYTES,
+        "owner_authorized_dormant_swap_override": max_start_swap_pct > DEFAULT_MAX_START_SWAP_PCT,
+    }
+
+
+def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE, max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT):
+    policy = idle_gate_policy(max_start_swap_pct)
     activity, offenders = check_build_activity()
     pressure = read_vm_pressure_level()
     load_1m = float(os.getloadavg()[0])
@@ -573,10 +587,10 @@ def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE):
             "requirement": "nominal + AC Power + low_power_mode=false",
         },
         "5_swap_used_pct": {
-            "passed": swap_pct <= MAX_SWAP_PCT_START,
+            "passed": swap_pct <= max_start_swap_pct,
             "value": round(swap_pct, 2),
             "swap_used_mb": round(swap_used / (1024.0 ** 2), 2),
-            "requirement": f"<= {MAX_SWAP_PCT_START}% of physical RAM",
+            "requirement": f"<= {max_start_swap_pct}% of physical RAM",
         },
         "6_free_space_gib": {
             "passed": free_gib >= MIN_FREE_SPACE_GIB,
@@ -588,6 +602,7 @@ def check_idle_start(fs_path=DEFAULT_SCRATCH_BASE):
     all_passed = all(c["passed"] for c in checks.values())
     return {
         "passed": all_passed,
+        "idle_gate_policy": policy,
         "external_build_activity": activity,
         "vm_pressure_start": pressure,
         "loadavg_1m": load_1m,
@@ -651,6 +666,8 @@ class SampleActivityMonitor:
                 self.worst_status = "unavailable"
             try:
                 p = read_vm_pressure_level()
+                if p not in (1, 2, 4):
+                    self.worst_status = "unavailable"
                 if p > self.max_pressure:
                     self.max_pressure = p
             except Exception:
@@ -681,7 +698,7 @@ def finalize_idle_gate(start_gate, monitor_res):
     end_pressure = read_vm_pressure_level()
     end_swap = read_swap_used_bytes()
     peak_swap = max(end_swap, monitor_res["max_swap_bytes"])
-    peak_swap_growth_mb = max(0.0, (peak_swap - start_gate["swap_used_bytes_start"]) / (1024.0 ** 2))
+    swap_growth_bytes = max(0, peak_swap - start_gate["swap_used_bytes_start"])
     coverage_ok = True
     if monitor_res["elapsed_s"] >= 2.0:
         coverage_ok = (monitor_res["probe_count"] >= 1) and (monitor_res["max_probe_gap_s"] <= MAX_MONITOR_GAP_S)
@@ -691,7 +708,8 @@ def finalize_idle_gate(start_gate, monitor_res):
         and coverage_ok
         and worst_activity == "noMatch"
         and end_pressure == 1
-        and peak_swap_growth_mb <= MAX_SWAP_GROWTH_MB
+        and monitor_res["max_pressure"] == 1
+        and swap_growth_bytes <= MAX_SWAP_GROWTH_BYTES
     )
     return {
         "passed": passed,
@@ -703,7 +721,10 @@ def finalize_idle_gate(start_gate, monitor_res):
         "ac_power": start_gate["ac_power"],
         "low_power_mode": start_gate["low_power_mode"],
         "swap_used_pct_start": start_gate["swap_used_pct_start"],
-        "swap_growth_mb": peak_swap_growth_mb,
+        "max_start_swap_pct": start_gate["idle_gate_policy"]["max_start_swap_pct"],
+        "max_vm_pressure_level": monitor_res["max_pressure"],
+        "swap_growth_bytes": swap_growth_bytes,
+        "swap_growth_mb": swap_growth_bytes / 1024**2,
         "free_space_gib": start_gate["free_space_gib"],
         "probe_count": monitor_res["probe_count"],
         "max_probe_gap_s": monitor_res["max_probe_gap_s"],
@@ -1163,10 +1184,10 @@ def verify_staged_digests_after(subjects):
 
 # MARK: - Idle Gate & Sampled Execution
 
-def wait_for_idle_or_fail(fs_path, wait_max_s):
+def wait_for_idle_or_fail(fs_path, wait_max_s, max_start_swap_pct):
     deadline = time.monotonic() + wait_max_s
     while True:
-        gate = check_idle_start(fs_path)
+        gate = check_idle_start(fs_path, max_start_swap_pct)
         if gate["passed"]:
             return gate
         if time.monotonic() >= deadline:
@@ -1179,9 +1200,9 @@ def wait_for_idle_or_fail(fs_path, wait_max_s):
 
 
 def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_path,
-                     fs_path, idle_wait_max_s, child_tmp, timeout_s=1800):
+                     wait_for_idle, child_tmp, timeout_s=1800):
     """Run one command once under strict idle gate + proctree-sampler. Never retries in place (H2)."""
-    start_gate = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
+    start_gate = wait_for_idle()
     monitor = SampleActivityMonitor(os.getpid(), start_gate["swap_used_bytes_start"])
     sample_json = Path(str(stdout_path) + ".sample.json")
     full_env = sanitized_child_env(env_overrides, isolated_tmpdir=child_tmp)
@@ -1229,11 +1250,9 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_p
             f"Sample aborted by sampler (timed_out={sampler_data.get('timed_out')}, interrupted={sampler_data.get('interrupted')})",
             error_code="sampler_incomplete",
         )
-    sampler_data["max_vm_pressure_level"] = max(
-        sampler_data.get("max_vm_pressure_level", 1),
-        mon_res["max_pressure"],
-        gate_record["vm_pressure_end"],
-    )
+    pressure = sampler_data.get("max_vm_pressure_level")
+    if type(pressure) is not int or pressure != 1:
+        raise BenchmarkIncompleteError("Sampler observed non-normal VM pressure", error_code="post_build_gate_discarded")
     return sampler_data, gate_record, proc.returncode
 
 
@@ -1294,7 +1313,7 @@ def _run_blocking_waitpid_with_watchdog(cmd, env, timeout_s=30.0):
     return elapsed_ms
 
 
-def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_max_s, child_tmp):
+def run_micro_benchmarks(sampler_bin, subjects, session_dir, wait_for_idle, child_tmp):
     """Run P1/P2/P3 in dedicated micro_A / micro_B roots (never polluting S1-S4 or s5_B roots)."""
     micro = {}
 
@@ -1305,7 +1324,7 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
             sanitized_child_env(subjects[key]["env"], isolated_tmpdir=child_tmp),
             timeout_s=30.0,
         )
-    p1_gate_start = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
+    p1_gate_start = wait_for_idle()
     mon = SampleActivityMonitor(os.getpid(), p1_gate_start["swap_used_bytes_start"])
     mon.start()
     batch_t0 = time.monotonic()
@@ -1339,7 +1358,7 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
         p1_b_data, p1_b_gate, p1_b_rc = run_sampled_once(
             sampler_bin,
             [subjects["micro_B"]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-            session_dir, subjects["micro_B"]["env"], p1_log, p1_log, fs_path, idle_wait_max_s, child_tmp,
+            session_dir, subjects["micro_B"]["env"], p1_log, p1_log, wait_for_idle, child_tmp,
         )
         if p1_b_rc != 0:
             raise BenchmarkIncompleteError(
@@ -1396,7 +1415,7 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
         p2_data, p2_gate, p2_rc = run_sampled_once(
             sampler_bin,
             [subjects["micro_B"]["bin"], "-p", "MicroP2", "run", "p2", "--", sys.executable, str(gen_script)],
-            session_dir, subjects["micro_B"]["env"], p2_stdout, p2_stderr, fs_path, idle_wait_max_s, child_tmp,
+            session_dir, subjects["micro_B"]["env"], p2_stdout, p2_stderr, wait_for_idle, child_tmp,
         )
         actual_payload_bytes = p2_stdout.stat().st_size if p2_stdout.is_file() else 0
     finally:
@@ -1418,7 +1437,7 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
     p3_data, p3_gate, p3_rc = run_sampled_once(
         sampler_bin,
         [subjects["micro_B"]["bin"], "-p", "MicroP3", "run", "p3", "--", "/bin/sleep", "60"],
-        session_dir, subjects["micro_B"]["env"], p3_log, p3_log, fs_path, idle_wait_max_s, child_tmp,
+        session_dir, subjects["micro_B"]["env"], p3_log, p3_log, wait_for_idle, child_tmp,
     )
     micro["p3_silent_child"] = {
         "duration_s": p3_data["wrapper_wall_seconds"],
@@ -1572,7 +1591,7 @@ def verify_f3_pair(a_product, cand_product, commit):
 
 
 def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkout_dir,
-                      log_path, fs_path, idle_wait_max_s, child_tmp, marker_expected=None):
+                      log_path, wait_for_idle, child_tmp, marker_expected=None):
     project_name = f"Bench{fixture}"
     cache_dir = subj_cfg["root"] / ".cache"
     pools_dir = subj_cfg["root"] / ".pools"
@@ -1581,7 +1600,7 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
     cmd = fixture_build_command(fixture, subj_cfg["bin"], purpose, checkout_dir)
     sdata, gate, rc = run_sampled_once(
         sampler_bin, cmd, checkout_dir, subj_cfg["env"], log_path, log_path,
-        fs_path, idle_wait_max_s, child_tmp,
+        wait_for_idle, child_tmp,
     )
 
     after_cache_bytes = du_bytes(cache_dir)
@@ -1644,7 +1663,7 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
 # MARK: - S5 Contended Runner in Fresh Dedicated Roots (H4, M3)
 
 def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_count,
-                     session_dir, fs_path, idle_wait_max_s, child_tmp):
+                     session_dir, wait_for_idle, child_tmp):
     """H4 & M3: Fresh dedicated s5_A/s5_B roots with retained symmetric F1+F2 warmups & barrier launch."""
     s5_map = {"A": subjects["s5_A"], "B": subjects["s5_B"]}
     s5_warmups = {"A": {}, "B": {}}
@@ -1652,7 +1671,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
         for fix_name in fixtures_pair:
             w_rec, _ = execute_one_build(
                 sampler_bin, fix_name, subj_key, subj_cfg, "warmup-s5", checkouts[fix_name]["source"],
-                session_dir / f"s5-warmup-{fix_name}-{subj_key}.log", fs_path, idle_wait_max_s, child_tmp,
+                session_dir / f"s5-warmup-{fix_name}-{subj_key}.log", wait_for_idle, child_tmp,
             )
             if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
                 raise BenchmarkIncompleteError(f"S5 warmup failed for {subj_key}/{fix_name}")
@@ -1671,7 +1690,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
         pair_products = {"A": {}, "B": {}}
         for subj_key in order:
             subj_cfg = s5_map[subj_key]
-            start_gate = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
+            start_gate = wait_for_idle()
             mon = SampleActivityMonitor(os.getpid(), start_gate["swap_used_bytes_start"])
             barrier = threading.Barrier(len(fixtures_pair))
             results_box = {}
@@ -1711,6 +1730,8 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                     prod = inspect_product(prod_path, fix_name)
                     purpose_gb = du_gb(subj_cfg["root"] / project_name / purpose)
                     child_press = sdata["max_vm_pressure_level"]
+                    if type(child_press) is not int or child_press != 1:
+                        raise BenchmarkIncompleteError(f"S5 {fix_name} sampler observed non-normal VM pressure")
                     results_box[fix_name] = {
                         "sdata": sdata,
                         "prod_path": prod_path,
@@ -1866,7 +1887,7 @@ def redact_for_publication(payload):
 def cmd_check_idle(args):
     # M1/M7: Run full protected-path & alias containment checks in --check-idle too.
     fs_target, _, _, _, _ = validate_all_cli_paths(args, require_existing_parent=False)
-    gate = check_idle_start(fs_target)
+    gate = check_idle_start(fs_target, args.max_start_swap_pct)
     if args.json:
         print(json.dumps(gate, indent=2))
     else:
@@ -1889,13 +1910,14 @@ def _is_regular_executable(p):
 
 
 def cmd_dry_run(args):
+    policy = idle_gate_policy(args.max_start_swap_pct)
     scratch_base, output_path, private_out, sub_a_invoked, xbb_invoked = validate_all_cli_paths(
         args, require_existing_parent=False
     )
     cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
     f2_info = validate_f2_weatherdesk()
     f3_info = validate_f3_runners_heart(args.runners_heart)
-    gate = check_idle_start(scratch_base)
+    gate = check_idle_start(scratch_base, policy["max_start_swap_pct"])
     f1_commit = _run_out("git", "-C", str(REPO_ROOT), "rev-parse", "HEAD")
 
     subjs_plan = ["A", "B0", "B1"]
@@ -1908,6 +1930,7 @@ def cmd_dry_run(args):
 
     plan = {
         "mode": "dry-run",
+        "idle_gate_policy": policy,
         "repo_commit": f1_commit,
         "full_qualifying_matrix": full_matrix,
         "qualification_matrix": {
@@ -1963,6 +1986,7 @@ def cmd_dry_run(args):
         print(f"  scenarios:   {', '.join(args.scenarios)} (pairs={args.pairs}, include_cold_zero={args.include_cold_zero})")
         print(f"  orders:      {orders}")
         print(f"  output:      {output_path} (overwrite={args.overwrite})")
+        print(f"  idle_gate_policy: {json.dumps(policy)}")
         print(f"  idle_gate:   {'PASS' if gate['passed'] else 'FAIL'} (failing={plan['idle_gate_snapshot']['failing_checks']})")
     return 0
 
@@ -1985,8 +2009,10 @@ def _build_incomplete_stubs(started_at, error_code, private_detail=None):
     return public_stub, private_stub
 
 
-def _write_incomplete_stub(output_path, private_out, started_at, error_code, private_detail=None):
+def _write_incomplete_stub(output_path, private_out, started_at, error_code, private_detail=None, *, policy=None):
     public_stub, private_stub = _build_incomplete_stubs(started_at, error_code, private_detail=private_detail)
+    if policy is not None:
+        public_stub["idle_gate_policy"] = private_stub["idle_gate_policy"] = policy
     write_json_atomic(output_path, public_stub)
     if private_out is not None:
         write_json_atomic(private_out, private_stub, mode=0o600)
@@ -2085,6 +2111,7 @@ def cmd_run(args):
                 raise
 
     try:
+        policy = idle_gate_policy(args.max_start_swap_pct)
         cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
         if args.pairs < 6:
             raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
@@ -2096,10 +2123,13 @@ def cmd_run(args):
         _write_incomplete_stub(output_path, private_out, started_at, "invalid_arguments", private_detail=str(exc))
         raise
 
+    def wait_for_idle():
+        return wait_for_idle_or_fail(scratch_base, args.idle_wait_max, policy["max_start_swap_pct"])
+
     try:
-        wait_for_idle_or_fail(scratch_base, args.idle_wait_max)
+        wait_for_idle()
     except BenchmarkIncompleteError as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc))
+        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc), policy=policy)
         raise
 
     scratch_base.mkdir(parents=True, exist_ok=True)
@@ -2202,6 +2232,7 @@ def cmd_run(args):
         )
         if is_strict_c4_fail:
             fail_payload = {
+                "idle_gate_policy": policy,
                 "schema_version": 3,
                 "started_at": started_at,
                 "completed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -2218,7 +2249,7 @@ def cmd_run(args):
                 error_code="golden_incomplete",
             )
 
-        micro = run_micro_benchmarks(sampler_bin, subjects, session_dir, scratch_base, args.idle_wait_max, child_tmp)
+        micro = run_micro_benchmarks(sampler_bin, subjects, session_dir, wait_for_idle, child_tmp)
 
         selected_fixtures = list(args.fixtures)
         checkouts = {f: setup_fixture_checkout(f, session_dir, args.runners_heart) for f in selected_fixtures}
@@ -2244,7 +2275,7 @@ def cmd_run(args):
                     cz_cfg = {**subjects[sk], "root": cz_root, "env": {**subjects[sk]["env"], "EYEBUILD_ROOT": str(cz_root)}}
                     rec, _ = execute_one_build(
                         sampler_bin, fix, sk, cz_cfg, "s1-cold-zero", f_dir,
-                        session_dir / f"{fix}-cold-zero-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                        session_dir / f"{fix}-cold-zero-{sk}.log", wait_for_idle, child_tmp,
                     )
                     cold_zero_info[sk] = rec
 
@@ -2253,7 +2284,7 @@ def cmd_run(args):
             for sk in subjs_list:
                 w_rec, _ = execute_one_build(
                     sampler_bin, fix, sk, subjects[sk], "warmup-s1", f_dir,
-                    session_dir / f"{fix}-warmup-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                    session_dir / f"{fix}-warmup-{sk}.log", wait_for_idle, child_tmp,
                 )
                 if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
                     raise BenchmarkIncompleteError(f"{fix} warmup failed for {sk}")
@@ -2274,7 +2305,7 @@ def cmd_run(args):
                         purpose = f"s1-p{idx}"
                         rec, prod = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s1-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                            session_dir / f"{fix}-s1-{idx}-{sk}.log", wait_for_idle, child_tmp,
                         )
                         if sk == "B1":
                             b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
@@ -2310,7 +2341,7 @@ def cmd_run(args):
                         purpose = s1_purposes.get(sk, "warmup-s1")
                         rec, prod = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s2-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                            session_dir / f"{fix}-s2-{idx}-{sk}.log", wait_for_idle, child_tmp,
                             marker_expected=edited,
                         )
                         if sk == "B1":
@@ -2331,7 +2362,7 @@ def cmd_run(args):
                         purpose = s1_purposes.get(sk, "warmup-s1")
                         r_rec, _ = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s2-rebalance-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                            session_dir / f"{fix}-s2-rebalance-{sk}.log", wait_for_idle, child_tmp,
                             marker_expected=False,
                         )
                         if sk == "B1":
@@ -2367,7 +2398,7 @@ def cmd_run(args):
                         purpose = s1_purposes.get(sk, "warmup-s1")
                         rec, prod = execute_one_build(
                             sampler_bin, fix, sk, subjects[sk], purpose, f_dir,
-                            session_dir / f"{fix}-s3-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                            session_dir / f"{fix}-s3-{idx}-{sk}.log", wait_for_idle, child_tmp,
                         )
                         if sk == "B1":
                             b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
@@ -2398,7 +2429,7 @@ def cmd_run(args):
                         for sk in order:
                             rec, prod = execute_one_build(
                                 sampler_bin, fix, sk, subjects[sk], f"s4-wt{idx}", wt_path,
-                                session_dir / f"{fix}-s4-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
+                                session_dir / f"{fix}-s4-{idx}-{sk}.log", wait_for_idle, child_tmp,
                             )
                             if sk == "B1":
                                 b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
@@ -2430,7 +2461,7 @@ def cmd_run(args):
                 s5_fixtures_pair = selected_fixtures[:2]
             s5_out = run_contended_s5(
                 sampler_bin, subjects, checkouts, s5_fixtures_pair,
-                args.pairs, session_dir, scratch_base, args.idle_wait_max, child_tmp,
+                args.pairs, session_dir, wait_for_idle, child_tmp,
             )
 
         sha_a_after, sha_b_after = verify_staged_digests_after(subjects)
@@ -2438,6 +2469,7 @@ def cmd_run(args):
         cap_str = str(cache_limit_gb)
 
         private_payload = {
+            "idle_gate_policy": policy,
             "schema_version": 3,
             "started_at": started_at,
             "completed_at": completed_at,
@@ -2492,10 +2524,10 @@ def cmd_run(args):
             return 2
         return 0
     except BenchmarkIncompleteError as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc))
+        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc), policy=policy)
         raise
     except Exception as exc:
-        _write_incomplete_stub(output_path, private_out, started_at, "benchmark_incomplete", private_detail=str(exc))
+        _write_incomplete_stub(output_path, private_out, started_at, "benchmark_incomplete", private_detail=str(exc), policy=policy)
         raise
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
@@ -2529,6 +2561,9 @@ def parse_args():
     parser.add_argument("--runners-heart", type=Path, default=DEFAULT_RUNNERS_HEART, help="Path to RunnersHeart repo for F3")
     parser.add_argument("--volume", type=Path, default=DEFAULT_BUILD_VOLUME, help="Legacy alias; free space checks --scratch-base")
     parser.add_argument("--scratch-base", type=Path, default=DEFAULT_SCRATCH_BASE, help="Base dir for temporary private roots")
+    parser.add_argument("--max-start-swap-pct", type=float, default=DEFAULT_MAX_START_SWAP_PCT,
+                        help="Maximum starting swap as a percentage of RAM (10.0–75.0, default 10.0). "
+                             "Higher limits record an owner-authorized override. Growth stays capped at 256 MiB.")
     parser.add_argument("--idle-wait-max", type=int, default=0, help="Max seconds to wait for idle gate before refusing")
     parser.add_argument("--output", "--out", dest="output", type=str,
                         default=str(DEFAULT_OUTPUT_DIR / f"host-bench-{ts}.json"),

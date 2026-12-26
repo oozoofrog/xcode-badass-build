@@ -16,6 +16,7 @@ Exit codes:
 
 import argparse
 import copy
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -32,6 +33,8 @@ MIN_PAIRS = 6
 MIN_LEADS_PER_SUBJECT = 2
 MIN_P1_PEAK_SAMPLES = 5
 MAX_CACHE_LIMIT_GB = 1048576
+DEFAULT_MAX_START_SWAP_PCT = 10.0
+MAX_SWAP_GROWTH_BYTES = 256 * 1024**2
 EXACT_P2_BYTES = 1073741824
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_PRODUCT_STRINGS = ("signing_id", "team_id", "entitlements_sha256")
@@ -76,7 +79,25 @@ def is_nonempty_str(val):
     return isinstance(val, str) and len(val.strip()) > 0
 
 
-def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=None):
+def validate_idle_gate_policy(data):
+    if "idle_gate_policy" not in data:
+        return DEFAULT_MAX_START_SWAP_PCT
+    policy = data["idle_gate_policy"]
+    require_complete(isinstance(policy, dict), "idle_gate_policy must be an object")
+    limit = policy.get("max_start_swap_pct")
+    require_complete(finite_num(limit) and DEFAULT_MAX_START_SWAP_PCT <= limit <= 75.0,
+                     "idle_gate_policy.max_start_swap_pct must be finite and in [10.0, 75.0]")
+    growth = policy.get("max_swap_growth_bytes", MAX_SWAP_GROWTH_BYTES)
+    require_complete(is_exact_int(growth) and growth == MAX_SWAP_GROWTH_BYTES,
+                     "idle_gate_policy.max_swap_growth_bytes must be integer 268435456")
+    if "owner_authorized_dormant_swap_override" in policy:
+        require_complete(policy["owner_authorized_dormant_swap_override"] is (limit > DEFAULT_MAX_START_SWAP_PCT),
+                         "idle_gate_policy override flag disagrees with max_start_swap_pct")
+    return float(limit)
+
+
+def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=None,
+                       *, policy_max_start_swap_pct=DEFAULT_MAX_START_SWAP_PCT):
     """Strict §6.3 idle-gate validation for ALL scenarios including S5 (no end-pressure waiver)."""
     require_complete(isinstance(gate, dict), f"{context}: missing idle_gate record")
     required_keys = (
@@ -105,16 +126,29 @@ def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=
                      f"{context}: vm_pressure_start={gate['vm_pressure_start']!r} != 1")
     require_complete(is_exact_int(gate["vm_pressure_end"]) and gate["vm_pressure_end"] == 1,
                      f"{context}: vm_pressure_end={gate['vm_pressure_end']!r} != 1")
+    for field in ("max_vm_pressure_level", "vm_pressure_max"):
+        if field in gate:
+            require_complete(is_exact_int(gate[field]) and gate[field] == 1, f"{context}: {field} must be 1")
     require_complete(finite_num(gate["loadavg_1m"], allow_zero=True) and float(gate["loadavg_1m"]) < 2.0,
                      f"{context}: loadavg_1m={gate['loadavg_1m']} >= 2.0")
     require_complete(gate["thermal_state"] == "nominal",
                      f"{context}: thermal_state={gate['thermal_state']!r} != 'nominal'")
     require_complete(gate["ac_power"] is True, f"{context}: ac_power is not True")
     require_complete(gate["low_power_mode"] is False, f"{context}: low_power_mode is not False")
-    require_complete(finite_num(gate["swap_used_pct_start"], allow_zero=True) and float(gate["swap_used_pct_start"]) <= 10.0,
-                     f"{context}: swap_used_pct_start={gate['swap_used_pct_start']} > 10%")
-    require_complete(finite_num(gate["swap_growth_mb"], allow_zero=True) and float(gate["swap_growth_mb"]) <= 256.0,
-                     f"{context}: swap_growth_mb={gate['swap_growth_mb']} > 256 MB")
+    limit = gate.get("max_start_swap_pct", policy_max_start_swap_pct)
+    require_complete(finite_num(limit) and limit == policy_max_start_swap_pct,
+                     f"{context}: max_start_swap_pct disagrees with policy {policy_max_start_swap_pct}")
+    start_pct = gate["swap_used_pct_start"]
+    require_complete(finite_num(start_pct, allow_zero=True) and start_pct <= policy_max_start_swap_pct,
+                     f"{context}: invalid swap_used_pct_start={start_pct}, limit {policy_max_start_swap_pct}%")
+    growth_mb = gate["swap_growth_mb"]
+    require_complete(finite_num(growth_mb, allow_zero=True) and growth_mb <= MAX_SWAP_GROWTH_BYTES / 1024**2,
+                     f"{context}: invalid swap_growth_mb={growth_mb}, limit 256 MiB")
+    if "swap_growth_bytes" in gate:
+        growth_bytes = gate["swap_growth_bytes"]
+        require_complete(is_exact_int(growth_bytes) and 0 <= growth_bytes <= MAX_SWAP_GROWTH_BYTES
+                         and growth_bytes == growth_mb * 1024**2,
+                         f"{context}: swap_growth_bytes exceeds 256 MiB or disagrees with swap_growth_mb")
     require_complete(finite_num(gate["free_space_gib"], allow_zero=True) and float(gate["free_space_gib"]) >= 40.0,
                      f"{context}: free_space_gib={gate['free_space_gib']} < 40 GiB")
     require_complete(gate["monitor_clean_shutdown"] is True,
@@ -355,6 +389,9 @@ def validate_sampler_flags(s, ctx, cpu_warnings):
 def evaluate(data):
     require_complete(isinstance(data, dict), "top-level JSON must be an object")
 
+    max_start_swap_pct = validate_idle_gate_policy(data)
+    check_gate = partial(validate_idle_gate, policy_max_start_swap_pct=max_start_swap_pct)
+
     # Support golden_parity (v3) or golden (alias) and validate C4 strict parity failure FIRST (H5).
     golden = data.get("golden_parity", data.get("golden"))
     require_complete(isinstance(golden, dict), "missing golden_parity record")
@@ -514,7 +551,7 @@ def evaluate(data):
         float(p1_m["batch_duration_s"]) >= 0.95 * serial_sum_s,
         f"micro.p1_startup.batch_duration_s={p1_m['batch_duration_s']:.3f}s < 0.95 * serial_sum={serial_sum_s:.3f}s",
     )
-    validate_idle_gate(
+    check_gate(
         p1_m.get("idle_gate"), "micro.p1_startup",
         duration_s=p1_m["batch_duration_s"], min_effective_duration_s=serial_sum_s,
     )
@@ -542,16 +579,18 @@ def evaluate(data):
         abs(max(float(v) for v in p1_peak_samples) - float(p1_m["B_wrapper_peak_mb"])) <= 0.01,
         "micro.p1_startup.B_wrapper_peak_mb disagrees with max(B_wrapper_peak_samples_mb)",
     )
+    if "peak_idle_gate" in p1_m:
+        check_gate(p1_m["peak_idle_gate"], "micro.p1_startup.peak_idle_gate")
     p1_peak_gates = p1_m.get("peak_idle_gates")
     require_complete(isinstance(p1_peak_gates, list) and len(p1_peak_gates) == p1_m["B_wrapper_peak_sample_count"],
                      "micro.p1_startup.peak_idle_gates missing or wrong length")
     for gi, pg in enumerate(p1_peak_gates):
-        validate_idle_gate(pg, f"micro.p1_startup.peak_idle_gates[{gi}]")
+        check_gate(pg, f"micro.p1_startup.peak_idle_gates[{gi}]")
 
     p2_m = micro["p2_1gib_output"]
     require_complete(finite_num(p2_m.get("duration_s")),
                      "micro.p2_1gib_output requires positive duration_s")
-    validate_idle_gate(p2_m.get("idle_gate"), "micro.p2_1gib_output", duration_s=p2_m["duration_s"])
+    check_gate(p2_m.get("idle_gate"), "micro.p2_1gib_output", duration_s=p2_m["duration_s"])
     # M4: Require exact observed actual_payload_bytes == 1073741824 (no fallback to declared size).
     require_complete(is_exact_int(p2_m.get("actual_payload_bytes")) and p2_m["actual_payload_bytes"] == EXACT_P2_BYTES,
                      f"micro.p2_1gib_output requires exact actual_payload_bytes == {EXACT_P2_BYTES}, got {p2_m.get('actual_payload_bytes')!r}")
@@ -563,7 +602,7 @@ def evaluate(data):
     p3_m = micro["p3_silent_child"]
     require_complete(finite_num(p3_m.get("duration_s")) and float(p3_m["duration_s"]) >= 60.0,
                      "micro.p3_silent_child requires duration_s >= 60")
-    validate_idle_gate(p3_m.get("idle_gate"), "micro.p3_silent_child", duration_s=p3_m["duration_s"])
+    check_gate(p3_m.get("idle_gate"), "micro.p3_silent_child", duration_s=p3_m["duration_s"])
     require_complete(finite_num(p3_m.get("wrapper_cpu_s"), allow_zero=True)
                      and finite_num(p3_m.get("wrapper_peak_mb"))
                      and is_exact_int(p3_m.get("exit_code")),
@@ -580,6 +619,9 @@ def evaluate(data):
         observed_b1_cache_bytes = [fdata["cache_after_warmup_bytes"], fdata["cache_after_s4_bytes"]]
         for scen in REQUIRED_SCENARIOS:
             s_obj = fdata[scen]
+            if scen == "S1" and s_obj.get("cold_zero_info") is not None:
+                for subj, record in s_obj["cold_zero_info"].items():
+                    check_gate(record.get("idle_gate"), f"{fixture}.S1.cold_zero_info.{subj}", duration_s=record["wall_s"])
             pairs = s_obj["pairs"]
             validate_order(pairs, REQUIRED_SUBJECTS_S1_S4, f"{fixture}.{scen}")
             s2_seen_per_subj = {s: set() for s in REQUIRED_SUBJECTS_S1_S4}
@@ -605,7 +647,10 @@ def evaluate(data):
                     for mfield in ("wall_s", "cpu_s", "wait4_cpu_s", "tree_peak_mb", "wrapper_peak_mb", "purpose_disk_gb"):
                         require_complete(finite_num(s.get(mfield)),
                                          f"{ctx}: missing/non-positive {mfield}")
-                    validate_idle_gate(s.get("idle_gate"), ctx, duration_s=s["wall_s"])
+                    check_gate(s.get("idle_gate"), ctx, duration_s=s["wall_s"])
+                    if "max_vm_pressure_level" in s:
+                        require_complete(is_exact_int(s["max_vm_pressure_level"]) and s["max_vm_pressure_level"] == 1,
+                                         f"{ctx}: max_vm_pressure_level must be 1")
                     validate_sampler_flags(s, ctx, cpu_crosscheck_warnings)
                     validate_correctness_record(s.get("correctness"), ctx,
                                                 is_s2=(scen == "S2"), is_f3=(fixture == "F3"))
@@ -671,7 +716,7 @@ def evaluate(data):
                         require_complete(is_exact_int(rr.get("ledger_run_id")) and rr["ledger_run_id"] > 0,
                                          f"{rctx}: missing valid ledger_run_id")
                         require_complete(finite_num(rr.get("wall_s")), f"{rctx}: missing positive wall_s")
-                        validate_idle_gate(rr.get("idle_gate"), rctx, duration_s=rr["wall_s"])
+                        check_gate(rr.get("idle_gate"), rctx, duration_s=rr["wall_s"])
                         validate_correctness_record(rr.get("correctness"), rctx, is_s2=True, is_f3=(fixture == "F3"))
                         rcorr = rr["correctness"]
                         require_complete(
@@ -742,7 +787,7 @@ def evaluate(data):
             require_complete(finite_num(wr.get("wall_s")), f"{wctx}: missing positive wall_s")
             require_complete(is_exact_int(wr.get("exit_code")) and wr["exit_code"] == 0,
                              f"{wctx}: warmup exit_code != 0")
-            validate_idle_gate(wr.get("idle_gate"), wctx, duration_s=wr["wall_s"])
+            check_gate(wr.get("idle_gate"), wctx, duration_s=wr["wall_s"])
             validate_correctness_record(wr.get("correctness"), wctx, is_f3=(fname == "F3"))
             require_complete(wr["correctness"]["exit_code"] == 0
                              and wr["correctness"]["product_ok"] is True
@@ -761,7 +806,7 @@ def evaluate(data):
             require_complete(isinstance(s, dict), f"{ctx}: must be object")
             for mfield in ("pair_wall_s", "summed_tree_peak_mb", "wrapper_peak_mb", "overlap_s"):
                 require_complete(finite_num(s.get(mfield)), f"{ctx}: invalid/non-positive {mfield}")
-            validate_idle_gate(s.get("idle_gate"), ctx, duration_s=s["pair_wall_s"])
+            check_gate(s.get("idle_gate"), ctx, duration_s=s["pair_wall_s"])
             require_complete(
                 is_exact_int(s.get("monitor_vm_pressure_max")) and s["monitor_vm_pressure_max"] in VALID_PRESSURE_LEVELS,
                 f"{ctx}: invalid monitor_vm_pressure_max={s.get('monitor_vm_pressure_max')!r} (must be in {{1,2,4}})",
@@ -823,6 +868,7 @@ def evaluate(data):
                 s["max_vm_pressure_level"] == expected_max_press,
                 f"{ctx}: pair max_vm_pressure_level={s['max_vm_pressure_level']} != max(monitor={s['monitor_vm_pressure_max']}, children={child_pressures})={expected_max_press}",
             )
+            require_complete(expected_max_press == 1, f"{ctx}: peak VM pressure must be 1")
             recomp_overlap = (min(ends) - max(starts)) / 1e9
             recomp_wall = (max(ends) - min(starts)) / 1e9
             require_complete(recomp_overlap > 0.0,
@@ -902,6 +948,7 @@ def evaluate(data):
 
     if correctness_failures:
         return {
+            "max_start_swap_pct": max_start_swap_pct,
             "verdict": "FAIL",
             "exit_code": 1,
             "correctness": {
@@ -1105,6 +1152,7 @@ def evaluate(data):
         verdict, exit_code = "PASS", 0
 
     return {
+        "max_start_swap_pct": max_start_swap_pct,
         "verdict": verdict,
         "exit_code": exit_code,
         "correctness": {"passed": True, "failures": []},
@@ -1118,6 +1166,9 @@ def evaluate(data):
 
 def format_report(res):
     lines = [f"Verdict: {res['verdict']} (exit {res['exit_code']})"]
+    if res.get("max_start_swap_pct", DEFAULT_MAX_START_SWAP_PCT) > DEFAULT_MAX_START_SWAP_PCT:
+        lines.append(f"Dormant swap override max_start_swap_pct={res['max_start_swap_pct']}%. "
+                     "Confirmed vm_pressure == 1 and per-sample swap growth <= 256 MiB.")
     if res["verdict"] == "INCOMPLETE":
         lines.append(f"Reason: {res.get('reason', 'incomplete evidence')}")
         if res.get("diagnostic_ratios"):
@@ -1351,13 +1402,13 @@ def _make_passing_dataset():
                     "pair_wall_s": 24.0,
                     "overlap_s": 18.0,
                     "summed_tree_peak_mb": 2200.0,
-                    "monitor_vm_pressure_max": 2,
-                    "max_vm_pressure_level": 2,
+                    "monitor_vm_pressure_max": 1,
+                    "max_vm_pressure_level": 1,
                     "wrapper_peak_mb": 5.0,
                     "idle_gate": _passing_gate(),
                     "fixtures": {
                         "F1": s5_fix_rec("s5seat0", 24.0, 1200.0, 4.9, press=1),
-                        "F2": s5_fix_rec("s5seat1", 18.0, 1000.0, 5.0, press=2),
+                        "F2": s5_fix_rec("s5seat1", 18.0, 1000.0, 5.0, press=1),
                     },
                 },
                 "B": {
@@ -1845,6 +1896,26 @@ def run_self_test():
     d_m7_unhash = copy.deepcopy(d_pass)
     d_m7_unhash["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["A"]["correctness"]["warning_codes"] = [{"x": 1}]
     _expect_incomplete(d_m7_unhash, "M7_unhashable_warning_codes", cases)
+
+    # Use the producer policy and the exact growth boundary on a real scenario record.
+    dormant = copy.deepcopy(d_pass)
+    dormant["idle_gate_policy"] = bh_mod.idle_gate_policy(60.0)
+    gate = dormant["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["A"]["idle_gate"]
+    gate.update(max_start_swap_pct=60.0, swap_used_pct_start=46.63, max_vm_pressure_level=1,
+                swap_growth_mb=256.0, swap_growth_bytes=MAX_SWAP_GROWTH_BYTES)
+    result = evaluate(dormant)
+    if (result["exit_code"] != 0 or result["verdict"] != "PASS"
+            or "max_start_swap_pct=60.0%" not in format_report(result)):
+        raise AssertionError(result)
+    cases.append(("dormant_swap_override_60_valid_pass", result["verdict"], result["exit_code"]))
+
+    gate.update(swap_growth_bytes=MAX_SWAP_GROWTH_BYTES + 1, swap_growth_mb=256.0 + 1 / 1024**2)
+    _expect_incomplete(dormant, "dormant_swap_override_growth_breach_rejected", cases)
+    gate.update(swap_growth_bytes=0, swap_growth_mb=0.0, swap_used_pct_start=62.5)
+    _expect_incomplete(dormant, "dormant_swap_override_exceeds_policy_rejected", cases)
+    dormant["idle_gate_policy"]["max_start_swap_pct"] = 80.0
+    gate.update(max_start_swap_pct=80.0, swap_used_pct_start=46.63)
+    _expect_incomplete(dormant, "dormant_swap_override_above_75_cap_rejected", cases)
 
     print("check-host-performance.py --self-test")
     for name, verdict, code in cases:

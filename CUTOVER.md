@@ -27,7 +27,9 @@ The cutover benchmark qualification matrix is scenario-specific (matching `archi
           "$STAGE_QUAL/eyebuild" "$HOME/.local/bin/eyebuild"
    ```
    (Retain `$STAGE_QUAL/golden-receipt-${ATTEMPT_ID}.json` until Phase B completes so any failure preserves diagnostic evidence.)
-3. Run idle-gated host benchmarks against the **exact same `$STAGE_QUAL/xbb` copy** using fresh timestamped output paths, chained with `&&` so an incomplete collection can never fall through to evaluate a stale file, and programmatically verify `$QUALIFIED_SHA` matches the evaluated attempt record (using explicit `if`/`sys.exit` checks rather than `assert`, so verification cannot be bypassed under `python3 -O`):
+3. Starting swap defaults to 10% of physical RAM. With explicit owner authorization for dormant swap, pass the same `--max-start-swap-pct` value (10.0–75.0 inclusive) to `--check-idle`, `--dry-run` and collection. The evaluator reads the recorded policy. Every sample still requires normal VM pressure, swap growth of at most 256 MiB and all other idle checks.
+
+   Run idle-gated host benchmarks against the **exact same `$STAGE_QUAL/xbb` copy** using fresh timestamped output paths, chained with `&&` so an incomplete collection can never fall through to evaluate a stale file, and programmatically verify `$QUALIFIED_SHA` matches the evaluated attempt record (using explicit `if`/`sys.exit` checks rather than `assert`, so verification cannot be bypassed under `python3 -O`):
    ```bash
    BENCH_OUT="Benchmarks/Host/host-bench-${ATTEMPT_ID}.json"
    BENCH_PRIV="/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private-${ATTEMPT_ID}.json"
