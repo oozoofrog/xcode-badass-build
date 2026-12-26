@@ -24,14 +24,21 @@ import statistics
 import sys
 
 REQUIRED_FIXTURES = ("F1", "F2", "F3")
+REQUIRED_S5_FIXTURES = ("F1", "F2")
 REQUIRED_SCENARIOS = ("S1", "S2", "S3", "S4")
 REQUIRED_SUBJECTS_S1_S4 = ("A", "B0", "B1")
 REQUIRED_SUBJECTS_S5 = ("A", "B")
 MIN_PAIRS = 6
 MIN_LEADS_PER_SUBJECT = 2
+MIN_P1_PEAK_SAMPLES = 5
+MAX_CACHE_LIMIT_GB = 1048576
 EXACT_P2_BYTES = 1073741824
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_PRODUCT_STRINGS = ("signing_id", "team_id", "entitlements_sha256")
+VALID_GOLDEN_FAILURE_KINDS = frozenset({
+    "pass", "diag_busy_pass", "busy_host", "parity_fail", "latency_fail", "infra_error",
+})
+VALID_PRESSURE_LEVELS = frozenset({1, 2, 4})
 
 
 class IncompleteEvidence(Exception):
@@ -253,7 +260,7 @@ def validate_subjects_and_fixtures(data, cache_limit_gb):
         raise IncompleteEvidence(f"session marked invalid: {data.get('session_invalid_reason', 'unspecified')}")
     require_complete(is_exact_bool(data.get("session_invalid", False)),
                      "session_invalid must be boolean")
-    return b_sha
+    return subjects["A"]["sha256"], b_sha
 
 
 def _diagnostic_ratios(scenarios):
@@ -298,10 +305,27 @@ def validate_sampler_flags(s, ctx, cpu_warnings):
                      f"{ctx}: missing boolean cpu_accounting_consistent")
     require_complete(is_exact_bool(s.get("low_cpu_magnitude")),
                      f"{ctx}: missing boolean low_cpu_magnitude")
-    if not s["cpu_accounting_consistent"]:
-        tag = " (low_cpu_magnitude)" if s["low_cpu_magnitude"] else ""
+    # M2: Recompute cpu_accounting_consistent and low_cpu_magnitude directly from (cpu_s, wait4_cpu_s).
+    c_s = float(s["cpu_s"])
+    w_s = float(s["wait4_cpu_s"])
+    denom = max(c_s, w_s)
+    derived_low = (c_s < 0.05 and w_s < 0.05)
+    derived_rel = abs(c_s - w_s) / denom if denom > 1e-9 else 0.0
+    derived_consistent = (denom <= 1e-9) or (derived_rel <= 0.10)
+    require_complete(
+        s["cpu_accounting_consistent"] is derived_consistent,
+        f"{ctx}: stored cpu_accounting_consistent={s['cpu_accounting_consistent']} disagrees with derived={derived_consistent} "
+        f"(cpu_s={c_s:.4f}s, wait4_cpu_s={w_s:.4f}s, rel_diff={derived_rel:.4f})",
+    )
+    require_complete(
+        s["low_cpu_magnitude"] is derived_low,
+        f"{ctx}: stored low_cpu_magnitude={s['low_cpu_magnitude']} disagrees with derived={derived_low} "
+        f"(cpu_s={c_s:.4f}s, wait4_cpu_s={w_s:.4f}s)",
+    )
+    if not derived_consistent:
+        tag = " (low_cpu_magnitude)" if derived_low else ""
         cpu_warnings.append(
-            f"{ctx}: sampler CPU={s['cpu_s']:.4f}s vs wait4={s.get('wait4_cpu_s')} >10% diff{tag}"
+            f"{ctx}: sampler CPU={c_s:.4f}s vs wait4={w_s:.4f}s ({derived_rel * 100:.1f}% >10% diff){tag}"
         )
 
 
@@ -314,21 +338,27 @@ def evaluate(data):
     for gk in ("ran", "strict_mode", "allow_busy_host", "busy_host", "passed", "qualifies_cutover"):
         require_complete(is_exact_bool(golden.get(gk)), f"golden_parity.{gk} must be boolean")
     require_complete(is_exact_int(golden.get("exit_code")), "golden_parity.exit_code must be integer")
-    require_complete(is_nonempty_str(golden.get("failure_kind")), "golden_parity.failure_kind missing")
+    require_complete(
+        isinstance(golden.get("failure_kind"), str) and golden["failure_kind"] in VALID_GOLDEN_FAILURE_KINDS,
+        f"golden_parity.failure_kind={golden.get('failure_kind')!r} not in {sorted(VALID_GOLDEN_FAILURE_KINDS)}",
+    )
     require_complete(isinstance(golden.get("candidate_sha256"), str)
                      and bool(SHA256_RE.match(golden["candidate_sha256"])),
                      "golden_parity.candidate_sha256 must be 64-char lowercase hex")
+    require_complete(isinstance(golden.get("reference_sha256"), str)
+                     and bool(SHA256_RE.match(golden["reference_sha256"])),
+                     "golden_parity.reference_sha256 must be 64-char lowercase hex")
 
-    # H5: Classify strict golden parity/latency failure as C4 FAIL (exit 1) BEFORE partial-matrix check!
+    # H5: Classify ONLY explicit strict parity/latency failures as C4 FAIL (exit 1);
+    # infra_error, busy_host, diag_busy_pass remain INCOMPLETE (exit 2).
     is_strict_c4_fail = (
         golden["ran"] is True
         and golden["strict_mode"] is True
         and golden["allow_busy_host"] is False
         and golden["busy_host"] is False
-        and (
-            golden["failure_kind"] in ("parity_fail", "latency_fail")
-            or (golden["passed"] is False and golden["exit_code"] == 1)
-        )
+        and golden["passed"] is False
+        and golden["exit_code"] == 1
+        and golden["failure_kind"] in ("parity_fail", "latency_fail")
     )
     if is_strict_c4_fail:
         return {
@@ -347,7 +377,7 @@ def evaluate(data):
             "g3_cas_gate": {"passed": False, "status": "fail", "reason": "C4 strict golden failure"},
         }
 
-    # Any non-qualifying golden (skipped, busy host, diagnostic --allow-busy-host, exit 2) -> INCOMPLETE (exit 2)
+    # Any non-qualifying golden (skipped, busy host, infra_error, diagnostic --allow-busy-host, exit 2) -> INCOMPLETE (exit 2)
     require_complete(
         golden["ran"] is True
         and golden["strict_mode"] is True
@@ -356,21 +386,24 @@ def evaluate(data):
         and golden["passed"] is True
         and golden["exit_code"] == 0
         and golden["qualifies_cutover"] is True
-        and golden["failure_kind"] == "none",
-        f"golden parity did not qualify for cutover (qualifies_cutover={golden['qualifies_cutover']}, "
-        f"busy_host={golden['busy_host']}, allow_busy_host={golden['allow_busy_host']}, exit={golden['exit_code']})",
+        and golden["failure_kind"] == "pass",
+        f"golden parity did not qualify for cutover (failure_kind={golden['failure_kind']}, "
+        f"qualifies_cutover={golden['qualifies_cutover']}, busy_host={golden['busy_host']}, "
+        f"allow_busy_host={golden['allow_busy_host']}, exit={golden['exit_code']})",
     )
 
     for section in ("subjects", "fixtures", "scenarios", "micro", "contended_s5"):
         require_complete(section in data, f"missing top-level section '{section}'")
 
     cache_limit_gb = data.get("cache_limit_gb")
-    require_complete(is_exact_int(cache_limit_gb) and cache_limit_gb > 0,
-                     f"cache_limit_gb must be positive integer GiB, got {cache_limit_gb!r}")
+    require_complete(is_exact_int(cache_limit_gb) and 1 <= cache_limit_gb <= MAX_CACHE_LIMIT_GB,
+                     f"cache_limit_gb must be integer in 1..{MAX_CACHE_LIMIT_GB}, got {cache_limit_gb!r}")
 
-    b_sha = validate_subjects_and_fixtures(data, cache_limit_gb)
+    a_sha, b_sha = validate_subjects_and_fixtures(data, cache_limit_gb)
     require_complete(golden["candidate_sha256"] == b_sha,
                      f"golden_parity.candidate_sha256 ({golden['candidate_sha256']}) != subjects B sha256 ({b_sha})")
+    require_complete(golden["reference_sha256"] == a_sha,
+                     f"golden_parity.reference_sha256 ({golden['reference_sha256']}) != subjects A sha256 ({a_sha})")
 
     scenarios = data["scenarios"]
     require_complete(isinstance(scenarios, dict) and len(scenarios) > 0, "scenarios must be non-empty object")
@@ -420,11 +453,28 @@ def evaluate(data):
         require_complete(isinstance(micro.get(mkey), dict), f"micro.{mkey} missing")
 
     p1_m = micro["p1_startup"]
-    validate_idle_gate(p1_m.get("idle_gate"), "micro.p1_startup")
-    validate_idle_gate(p1_m.get("peak_idle_gate"), "micro.p1_startup.peak_idle_gate")
+    require_complete(finite_num(p1_m.get("batch_duration_s")),
+                     "micro.p1_startup requires positive batch_duration_s")
+    validate_idle_gate(p1_m.get("idle_gate"), "micro.p1_startup", duration_s=p1_m["batch_duration_s"])
     p1_pairs = p1_m.get("pairs")
     require_complete(isinstance(p1_pairs, list) and len(p1_pairs) >= 100,
                      "micro.p1_startup requires >= 100 retained interleaved pairs")
+    p1_order = p1_m.get("interleaved_order")
+    require_complete(isinstance(p1_order, list) and len(p1_order) == len(p1_pairs),
+                     "micro.p1_startup requires interleaved_order matching pairs length")
+    p1_leads = {"A": 0, "B": 0}
+    prev_p1_lead = None
+    for i, ord_pair in enumerate(p1_order):
+        require_complete(ord_pair in (["A", "B"], ["B", "A"]),
+                         f"micro.p1_startup.interleaved_order[{i}] invalid: {ord_pair!r}")
+        if prev_p1_lead is not None:
+            require_complete(ord_pair[0] != prev_p1_lead,
+                             f"micro.p1_startup.interleaved_order[{i}] not alternating")
+        prev_p1_lead = ord_pair[0]
+        p1_leads[ord_pair[0]] += 1
+    require_complete(p1_leads["A"] >= len(p1_pairs) // 2 and p1_leads["B"] >= len(p1_pairs) // 2,
+                     f"micro.p1_startup.interleaved_order unbalanced: {p1_leads}")
+
     p1_a_vals, p1_b_vals = [], []
     for i, pr in enumerate(p1_pairs):
         require_complete(isinstance(pr, dict) and finite_num(pr.get("A_ms")) and finite_num(pr.get("B_ms")),
@@ -439,9 +489,32 @@ def evaluate(data):
                      "micro.p1_startup.B_p50_ms disagrees with retained pairs")
     require_complete(finite_num(p1_m.get("B_wrapper_peak_mb")),
                      "micro.p1_startup requires positive B_wrapper_peak_mb")
+    require_complete(is_exact_int(p1_m.get("B_wrapper_peak_sample_count"))
+                     and p1_m["B_wrapper_peak_sample_count"] >= MIN_P1_PEAK_SAMPLES,
+                     f"micro.p1_startup requires B_wrapper_peak_sample_count >= {MIN_P1_PEAK_SAMPLES}")
+    require_complete(is_nonempty_str(p1_m.get("B_wrapper_peak_scope")),
+                     "micro.p1_startup requires non-empty B_wrapper_peak_scope")
+    p1_peak_samples = p1_m.get("B_wrapper_peak_samples_mb")
+    require_complete(
+        isinstance(p1_peak_samples, list)
+        and len(p1_peak_samples) == p1_m["B_wrapper_peak_sample_count"]
+        and all(finite_num(v) for v in p1_peak_samples),
+        "micro.p1_startup.B_wrapper_peak_samples_mb invalid or mismatched count",
+    )
+    require_complete(
+        abs(max(float(v) for v in p1_peak_samples) - float(p1_m["B_wrapper_peak_mb"])) <= 0.01,
+        "micro.p1_startup.B_wrapper_peak_mb disagrees with max(B_wrapper_peak_samples_mb)",
+    )
+    p1_peak_gates = p1_m.get("peak_idle_gates")
+    require_complete(isinstance(p1_peak_gates, list) and len(p1_peak_gates) == p1_m["B_wrapper_peak_sample_count"],
+                     "micro.p1_startup.peak_idle_gates missing or wrong length")
+    for gi, pg in enumerate(p1_peak_gates):
+        validate_idle_gate(pg, f"micro.p1_startup.peak_idle_gates[{gi}]")
 
     p2_m = micro["p2_1gib_output"]
-    validate_idle_gate(p2_m.get("idle_gate"), "micro.p2_1gib_output", duration_s=p2_m.get("duration_s"))
+    require_complete(finite_num(p2_m.get("duration_s")),
+                     "micro.p2_1gib_output requires positive duration_s")
+    validate_idle_gate(p2_m.get("idle_gate"), "micro.p2_1gib_output", duration_s=p2_m["duration_s"])
     # M4: Require exact observed actual_payload_bytes == 1073741824 (no fallback to declared size).
     require_complete(is_exact_int(p2_m.get("actual_payload_bytes")) and p2_m["actual_payload_bytes"] == EXACT_P2_BYTES,
                      f"micro.p2_1gib_output requires exact actual_payload_bytes == {EXACT_P2_BYTES}, got {p2_m.get('actual_payload_bytes')!r}")
@@ -463,17 +536,20 @@ def evaluate(data):
     cpu_crosscheck_warnings = []
     for fixture in REQUIRED_FIXTURES:
         fdata = scenarios[fixture]
-        # M5: Require retained B1 cache interval endpoints per fixture
+        # M5: Require retained B1 cache endpoints AND reconcile against every retained B1 sample & rebalance.
         for ck in ("cache_after_warmup_bytes", "cache_after_s4_bytes", "max_observed_cache_bytes"):
             require_complete(is_exact_int(fdata.get(ck)) and fdata[ck] >= 0,
                              f"{fixture}.{ck} must be non-negative integer bytes")
-        require_complete(
-            fdata["max_observed_cache_bytes"] >= max(fdata["cache_after_warmup_bytes"], fdata["cache_after_s4_bytes"]),
-            f"{fixture}.max_observed_cache_bytes < endpoint bytes",
-        )
+        observed_b1_cache_bytes = [fdata["cache_after_warmup_bytes"], fdata["cache_after_s4_bytes"]]
         for scen in REQUIRED_SCENARIOS:
-            pairs = fdata[scen]["pairs"]
+            s_obj = fdata[scen]
+            pairs = s_obj["pairs"]
             validate_order(pairs, REQUIRED_SUBJECTS_S1_S4, f"{fixture}.{scen}")
+            if scen == "S2" and s_obj.get("s2_rebalance_b1_cache_bytes") is not None:
+                rebal_c = s_obj["s2_rebalance_b1_cache_bytes"]
+                require_complete(is_exact_int(rebal_c) and rebal_c >= 0,
+                                 f"{fixture}.S2.s2_rebalance_b1_cache_bytes must be non-negative int")
+                observed_b1_cache_bytes.append(rebal_c)
             s2_seen_per_subj = {s: set() for s in REQUIRED_SUBJECTS_S1_S4}
             for idx, pair in enumerate(pairs):
                 samples = pair["samples"]
@@ -508,9 +584,16 @@ def evaluate(data):
                     pools_used = s.get("pools_used")
                     require_complete(isinstance(pools_used, list) and all(isinstance(x, str) for x in pools_used),
                                      f"{ctx}: missing pools_used list")
-                    if subj == "B1" and fixture in ("F2", "F3"):
-                        require_complete("xcode-cas" in pools_used,
-                                         f"{ctx}: B1 on {fixture} must prove CAS activation ('xcode-cas' in pools_used)")
+                    if subj == "B1":
+                        cb = s.get("cache_bytes")
+                        require_complete(is_exact_int(cb) and cb >= 0,
+                                         f"{ctx}: B1 sample missing non-negative integer cache_bytes")
+                        observed_b1_cache_bytes.append(cb)
+                        if fixture in ("F2", "F3"):
+                            require_complete("xcode-cas" in pools_used,
+                                             f"{ctx}: B1 on {fixture} must prove CAS activation ('xcode-cas' in pools_used)")
+                            require_complete(cb > 0,
+                                             f"{ctx}: B1 on {fixture} reported xcode-cas active but cache_bytes={cb} <= 0")
                     if scen == "S2":
                         mk = s["correctness"]["marker_expected"]
                         if pair_marker_expected is None:
@@ -529,28 +612,50 @@ def evaluate(data):
                 spread = (max(a_walls) - min(a_walls)) / med if med > 0 else float("inf")
                 require_complete(spread <= 0.10,
                                  f"{fixture}.S1: A wall spread {(spread * 100):.2f}% exceeds 10% (session void)")
+        require_complete(
+            fdata["max_observed_cache_bytes"] >= max(observed_b1_cache_bytes),
+            f"{fixture}.max_observed_cache_bytes ({fdata['max_observed_cache_bytes']}) < max observed B1 cache_bytes ({max(observed_b1_cache_bytes)})",
+        )
 
-    # Validate S5 contended (H4, M3): strict start & end pressure == 1 AND full endpoint reconciliation!
+    # Validate S5 contended (H1/H4/M3): explicit F1+F2, retained symmetric warmups, child pressure & wall reconciliation!
     s5 = data["contended_s5"]
     require_complete(isinstance(s5, dict), "contended_s5 must be object")
     s5_fixtures = s5.get("fixtures")
     require_complete(
         isinstance(s5_fixtures, list)
         and len(s5_fixtures) == 2
-        and len(set(s5_fixtures)) == 2
-        and all(f in REQUIRED_FIXTURES for f in s5_fixtures),
-        f"contended_s5.fixtures must list two distinct fixtures from {REQUIRED_FIXTURES}, got {s5_fixtures!r}",
+        and set(s5_fixtures) == set(REQUIRED_S5_FIXTURES),
+        f"contended_s5.fixtures must be exact qualifying pair {list(REQUIRED_S5_FIXTURES)}, got {s5_fixtures!r}",
     )
+    s5_warmups = s5.get("warmups")
+    require_complete(isinstance(s5_warmups, dict) and set(s5_warmups.keys()) == set(REQUIRED_SUBJECTS_S5),
+                     "contended_s5.warmups must contain A and B")
+    for subj in REQUIRED_SUBJECTS_S5:
+        sw = s5_warmups[subj]
+        require_complete(isinstance(sw, dict) and set(sw.keys()) == set(REQUIRED_S5_FIXTURES),
+                         f"contended_s5.warmups.{subj} must contain F1 and F2")
+        for fname in REQUIRED_S5_FIXTURES:
+            wr = sw[fname]
+            wctx = f"contended_s5.warmups.{subj}.{fname}"
+            require_complete(isinstance(wr, dict), f"{wctx}: must be object")
+            require_complete(is_exact_int(wr.get("ledger_run_id")) and wr["ledger_run_id"] > 0,
+                             f"{wctx}: missing valid ledger_run_id")
+            require_complete(finite_num(wr.get("wall_s")), f"{wctx}: missing positive wall_s")
+            require_complete(is_exact_int(wr.get("exit_code")) and wr["exit_code"] == 0,
+                             f"{wctx}: warmup exit_code != 0")
+            validate_idle_gate(wr.get("idle_gate"), wctx, duration_s=wr["wall_s"])
+            validate_correctness_record(wr.get("correctness"), wctx, is_f3=(fname == "F3"))
+            require_complete(wr["correctness"]["exit_code"] == 0
+                             and wr["correctness"]["product_ok"] is True
+                             and wr["correctness"]["codesign_ok"] is True,
+                             f"{wctx}: warmup product/codesign check failed")
+
     s5_pairs = s5.get("pairs")
     validate_order(s5_pairs, REQUIRED_SUBJECTS_S5, "contended_s5")
     for idx, pair in enumerate(s5_pairs):
         samples = pair["samples"]
         require_complete(isinstance(samples, dict) and set(samples.keys()) == set(REQUIRED_SUBJECTS_S5),
                          f"contended_s5[{idx}]: must contain A and B")
-        if "F3" in s5_fixtures:
-            f3c = pair.get("f3_comparisons")
-            require_complete(isinstance(f3c, dict) and is_exact_bool(f3c.get("B_vs_A")),
-                             f"contended_s5[{idx}]: missing boolean f3_comparisons.B_vs_A")
         for subj in REQUIRED_SUBJECTS_S5:
             s = samples[subj]
             ctx = f"contended_s5[{idx}].{subj}"
@@ -558,14 +663,20 @@ def evaluate(data):
             for mfield in ("pair_wall_s", "summed_tree_peak_mb", "wrapper_peak_mb", "overlap_s"):
                 require_complete(finite_num(s.get(mfield)), f"{ctx}: invalid/non-positive {mfield}")
             validate_idle_gate(s.get("idle_gate"), ctx, duration_s=s["pair_wall_s"])
-            require_complete(is_exact_int(s.get("max_vm_pressure_level")),
-                             f"{ctx}: missing integer max_vm_pressure_level")
+            require_complete(
+                is_exact_int(s.get("monitor_vm_pressure_max")) and s["monitor_vm_pressure_max"] in VALID_PRESSURE_LEVELS,
+                f"{ctx}: invalid monitor_vm_pressure_max={s.get('monitor_vm_pressure_max')!r} (must be in {{1,2,4}})",
+            )
+            require_complete(
+                is_exact_int(s.get("max_vm_pressure_level")) and s["max_vm_pressure_level"] in VALID_PRESSURE_LEVELS,
+                f"{ctx}: invalid max_vm_pressure_level={s.get('max_vm_pressure_level')!r} (must be in {{1,2,4}})",
+            )
             per_fix = s.get("fixtures")
             require_complete(isinstance(per_fix, dict) and set(per_fix.keys()) == set(s5_fixtures),
                              f"{ctx}: missing per-fixture records for {s5_fixtures}")
             seats_used = set()
             ledger_ids = set()
-            starts, ends, peaks, wrappers = [], [], [], []
+            starts, ends, peaks, wrappers, child_pressures = [], [], [], [], []
             for fname in s5_fixtures:
                 fr = per_fix[fname]
                 fctx = f"{ctx}.fixtures.{fname}"
@@ -579,8 +690,12 @@ def evaluate(data):
                                  f"{fctx}: missing valid root_pid")
                 require_complete(is_exact_int(fr.get("lock_wait_ms")) and fr["lock_wait_ms"] == 0,
                                  f"{fctx}: expected integer lock_wait_ms == 0")
-                require_complete(is_exact_int(fr.get("max_vm_pressure_level")),
-                                 f"{fctx}: missing integer max_vm_pressure_level")
+                c_press = fr.get("vm_pressure_max")
+                require_complete(is_exact_int(c_press) and c_press in VALID_PRESSURE_LEVELS,
+                                 f"{fctx}: invalid vm_pressure_max={c_press!r} (must be in {{1,2,4}})")
+                if "max_vm_pressure_level" in fr:
+                    require_complete(is_exact_int(fr["max_vm_pressure_level"]) and fr["max_vm_pressure_level"] == c_press,
+                                     f"{fctx}: max_vm_pressure_level disagrees with vm_pressure_max")
                 for ff in ("wall_s", "cpu_s", "wait4_cpu_s", "tree_peak_mb", "wrapper_peak_mb", "purpose_disk_gb"):
                     require_complete(finite_num(fr.get(ff)), f"{fctx}: invalid {ff}")
                 require_complete(
@@ -589,15 +704,26 @@ def evaluate(data):
                     and fr["end_monotonic_ns"] > fr["start_monotonic_ns"],
                     f"{fctx}: invalid start_monotonic_ns/end_monotonic_ns",
                 )
+                child_recomp_wall = (fr["end_monotonic_ns"] - fr["start_monotonic_ns"]) / 1e9
+                require_complete(
+                    abs(child_recomp_wall - float(fr["wall_s"])) <= 0.005,
+                    f"{fctx}: wall_s={fr['wall_s']} disagrees with child endpoints ({child_recomp_wall:.4f}s)",
+                )
                 validate_sampler_flags(fr, fctx, cpu_crosscheck_warnings)
                 validate_correctness_record(fr.get("correctness"), fctx, is_f3=(fname == "F3"))
                 starts.append(fr["start_monotonic_ns"])
                 ends.append(fr["end_monotonic_ns"])
                 peaks.append(float(fr["tree_peak_mb"]))
                 wrappers.append(float(fr["wrapper_peak_mb"]))
+                child_pressures.append(c_press)
 
             require_complete(len(seats_used) == 2, f"{ctx}: S5 fixtures must run on two distinct seats")
             require_complete(len(ledger_ids) == 2, f"{ctx}: S5 fixtures must have distinct ledger_run_id values")
+            expected_max_press = max(s["monitor_vm_pressure_max"], *child_pressures)
+            require_complete(
+                s["max_vm_pressure_level"] == expected_max_press,
+                f"{ctx}: pair max_vm_pressure_level={s['max_vm_pressure_level']} != max(monitor={s['monitor_vm_pressure_max']}, children={child_pressures})={expected_max_press}",
+            )
             recomp_overlap = (min(ends) - max(starts)) / 1e9
             recomp_wall = (max(ends) - min(starts)) / 1e9
             require_complete(recomp_overlap > 0.0,
@@ -813,20 +939,22 @@ def evaluate(data):
     p6_breaches = []
     p6_details = {}
     max_cache_total_gb = 0.0
+    cache_limit_bytes = cache_limit_gb * (1024 ** 3)
     for fixture in REQUIRED_FIXTURES:
         fdata = scenarios[fixture]
         s1_pairs = fdata["S1"]["pairs"]
         purpose_gb = statistics.median(float(p["samples"]["B1"]["purpose_disk_gb"]) for p in s1_pairs)
         net_growth_gb = (fdata["cache_after_s4_bytes"] - fdata["cache_after_warmup_bytes"]) / (1024.0 ** 3)
-        max_obs_gb = fdata["max_observed_cache_bytes"] / (1024.0 ** 3)
+        max_obs_bytes = fdata["max_observed_cache_bytes"]
+        max_obs_gb = max_obs_bytes / (1024.0 ** 3)
         max_cache_total_gb = max(max_cache_total_gb, max_obs_gb)
         limit_for_fixture = 1.5 * purpose_gb
-        f_ok = (net_growth_gb <= limit_for_fixture) and (max_obs_gb <= float(cache_limit_gb))
+        f_ok = (net_growth_gb <= limit_for_fixture) and (max_obs_bytes <= cache_limit_bytes)
         if net_growth_gb > limit_for_fixture:
             p6_breaches.append(
                 f"{fixture}: net .cache growth (after_warmup->after_s4)={net_growth_gb:.3f}GB > 1.5x purpose ({limit_for_fixture:.3f}GB)"
             )
-        if max_obs_gb > float(cache_limit_gb):
+        if max_obs_bytes > cache_limit_bytes:
             p6_breaches.append(f"{fixture}: max_observed_cache_gb={max_obs_gb:.3f}GB > limit {cache_limit_gb}GB")
         p6_details[fixture] = {
             "purpose_disk_gb": purpose_gb,
@@ -973,7 +1101,7 @@ def _passing_gate():
 
 
 def _sample(run_id, wall, cpu, mem, wrapper_mb, disk_gb, pools_used,
-            marker_expected=None, marker_present=None, is_f3=False):
+            marker_expected=None, marker_present=None, is_f3=False, cache_bytes=0):
     slices = (
         {"arm64": {"platform": "IOSSIMULATOR", "minos": "17.0", "sdk": "27.3"}}
         if is_f3
@@ -1001,7 +1129,7 @@ def _sample(run_id, wall, cpu, mem, wrapper_mb, disk_gb, pools_used,
         "cpu_s": cpu,
         "wait4_cpu_s": cpu,
         "cpu_accounting_consistent": True,
-        "low_cpu_magnitude": False,
+        "low_cpu_magnitude": (cpu < 0.05),
         "missed_proc_reads": 0,
         "timed_out": False,
         "interrupted": False,
@@ -1009,6 +1137,7 @@ def _sample(run_id, wall, cpu, mem, wrapper_mb, disk_gb, pools_used,
         "largest_process_mb": mem * 0.5,
         "wrapper_peak_mb": wrapper_mb,
         "purpose_disk_gb": disk_gb,
+        "cache_bytes": cache_bytes,
         "pools_used": list(pools_used),
         "lock_wait_ms": 0,
         "max_vm_pressure_level": 1,
@@ -1020,6 +1149,7 @@ def _sample(run_id, wall, cpu, mem, wrapper_mb, disk_gb, pools_used,
 def _make_passing_dataset():
     sha_a = "a" * 64
     sha_b = "b" * 64
+    gib = 1024 ** 3
     orders = [
         ["A", "B0", "B1"],
         ["B0", "B1", "A"],
@@ -1035,7 +1165,7 @@ def _make_passing_dataset():
         run_counter[0] += 1
         return v
 
-    def make_scen(a_w, a_c, b0_w, b0_c, b1_w, b1_c, is_s2=False, is_f3=False, has_cas=False):
+    def make_scen(a_w, a_c, b0_w, b0_c, b1_w, b1_c, is_s2=False, is_f3=False, has_cas=False, b1_cache_b=int(0.7 * gib)):
         pairs = []
         b1_pools = ["xcode-modules", "xcode-cas"] if has_cas else ["swiftpm"]
         base_pools = ["xcode-modules"] if has_cas else ["swiftpm"]
@@ -1046,20 +1176,38 @@ def _make_passing_dataset():
                 "pair_index": idx,
                 "order": list(order),
                 "samples": {
-                    "A": _sample(next_id(), a_w * jitter, a_c * jitter, 800.0, 4.8, 1.0, base_pools, mk, mk, is_f3),
-                    "B0": _sample(next_id(), b0_w * jitter, b0_c * jitter, 805.0, 5.2, 1.0, base_pools, mk, mk, is_f3),
-                    "B1": _sample(next_id(), b1_w * jitter, b1_c * jitter, 810.0, 5.5, 1.0, b1_pools, mk, mk, is_f3),
+                    "A": _sample(next_id(), a_w * jitter, a_c * jitter, 800.0, 4.8, 1.0, base_pools, mk, mk, is_f3, 0),
+                    "B0": _sample(next_id(), b0_w * jitter, b0_c * jitter, 805.0, 5.2, 1.0, base_pools, mk, mk, is_f3, 0),
+                    "B1": _sample(next_id(), b1_w * jitter, b1_c * jitter, 810.0, 5.5, 1.0, b1_pools, mk, mk, is_f3, b1_cache_b),
                 },
             }
             if is_f3:
                 row["f3_comparisons"] = {"B0_vs_A": True, "B1_vs_A": True}
             pairs.append(row)
-        return {"pairs": pairs}
+        out = {"pairs": pairs}
+        if is_s2:
+            out["s2_rebalance_b1_cache_bytes"] = None
+        return out
+
+    def s5_warmup_rec(wall):
+        return {
+            "ledger_run_id": next_id(),
+            "wall_s": wall,
+            "exit_code": 0,
+            "idle_gate": _passing_gate(),
+            "correctness": {
+                "exit_code": 0, "errors": 0, "warnings": 0, "warning_codes": [],
+                "product_ok": True, "codesign_ok": True,
+                "signing_id": "com.example.App", "team_id": "adhoc",
+                "entitlements_sha256": "none",
+                "macho_slices": {"arm64": {"platform": "MACOS", "minos": "14.0", "sdk": "27.3"}},
+            },
+        }
 
     s5_orders = [["A", "B"], ["B", "A"], ["A", "B"], ["B", "A"], ["A", "B"], ["B", "A"]]
     s5_pairs = []
     for idx, order in enumerate(s5_orders):
-        def s5_fix_rec(seat, wall, mem, wrapper_mb):
+        def s5_fix_rec(seat, wall, mem, wrapper_mb, press=1):
             rid = next_id()
             start_ns = 100_000_000_000
             end_ns = start_ns + int(wall * 1e9)
@@ -1079,7 +1227,8 @@ def _make_passing_dataset():
                 "tree_peak_mb": mem,
                 "wrapper_peak_mb": wrapper_mb,
                 "purpose_disk_gb": 1.0,
-                "max_vm_pressure_level": 1,
+                "vm_pressure_max": press,
+                "max_vm_pressure_level": press,
                 "start_monotonic_ns": start_ns,
                 "end_monotonic_ns": end_ns,
                 "pools_used": ["xcode-modules"],
@@ -1100,30 +1249,31 @@ def _make_passing_dataset():
                     "pair_wall_s": 24.0,
                     "overlap_s": 18.0,
                     "summed_tree_peak_mb": 2200.0,
+                    "monitor_vm_pressure_max": 2,
                     "max_vm_pressure_level": 2,
                     "wrapper_peak_mb": 5.0,
                     "idle_gate": _passing_gate(),
                     "fixtures": {
-                        "F1": s5_fix_rec("s5seat0", 24.0, 1200.0, 4.9),
-                        "F2": s5_fix_rec("s5seat1", 18.0, 1000.0, 5.0),
+                        "F1": s5_fix_rec("s5seat0", 24.0, 1200.0, 4.9, press=1),
+                        "F2": s5_fix_rec("s5seat1", 18.0, 1000.0, 5.0, press=2),
                     },
                 },
                 "B": {
                     "pair_wall_s": 22.0,
                     "overlap_s": 17.0,
                     "summed_tree_peak_mb": 1700.0,
+                    "monitor_vm_pressure_max": 1,
                     "max_vm_pressure_level": 1,
                     "wrapper_peak_mb": 5.4,
                     "idle_gate": _passing_gate(),
                     "fixtures": {
-                        "F1": s5_fix_rec("s5seat0", 22.0, 950.0, 5.2),
-                        "F2": s5_fix_rec("s5seat1", 17.0, 750.0, 5.4),
+                        "F1": s5_fix_rec("s5seat0", 22.0, 950.0, 5.2, press=1),
+                        "F2": s5_fix_rec("s5seat1", 17.0, 750.0, 5.4, press=1),
                     },
                 },
             },
         })
 
-    gib = 1024 ** 3
     return {
         "schema_version": 3,
         "cache_limit_gb": 20,
@@ -1144,16 +1294,24 @@ def _make_passing_dataset():
         },
         "golden_parity": {
             "ran": True, "strict_mode": True, "allow_busy_host": False, "busy_host": False,
-            "passed": True, "exit_code": 0, "qualifies_cutover": True, "failure_kind": "none",
-            "candidate_sha256": sha_b,
+            "passed": True, "exit_code": 0, "qualifies_cutover": True, "failure_kind": "pass",
+            "candidate_sha256": sha_b, "reference_sha256": sha_a,
         },
         "stall_tests": {"passed": True, "cases": ["T-stall-1", "T-stall-2", "T-stall-3", "T-stall-4", "T-stall-5"]},
         "micro": {
             "p1_startup": {
                 "runs": 100, "interleaved": True,
+                "interleaved_order": [["A", "B"] if i % 2 == 0 else ["B", "A"] for i in range(100)],
+                "batch_duration_s": 2.4,
                 "pairs": [{"A_ms": 14.0, "B_ms": 7.5} for _ in range(100)],
-                "A_p50_ms": 14.0, "B_p50_ms": 7.5, "B_wrapper_peak_mb": 4.2,
-                "idle_gate": _passing_gate(), "peak_idle_gate": _passing_gate(),
+                "A_p50_ms": 14.0, "B_p50_ms": 7.5,
+                "B_wrapper_peak_mb": 4.2,
+                "B_wrapper_peak_samples_mb": [4.0, 4.1, 4.2, 4.0, 4.1],
+                "B_wrapper_peak_sample_count": 5,
+                "B_wrapper_peak_scope": "max_of_5_sampled_launches",
+                "idle_gate": _passing_gate(),
+                "peak_idle_gate": _passing_gate(),
+                "peak_idle_gates": [_passing_gate() for _ in range(5)],
             },
             "p2_1gib_output": {
                 "actual_payload_bytes": EXACT_P2_BYTES, "capture_active": True,
@@ -1170,31 +1328,38 @@ def _make_passing_dataset():
                 "cache_after_warmup_bytes": int(0.4 * gib),
                 "cache_after_s4_bytes": int(0.8 * gib),
                 "max_observed_cache_bytes": int(0.9 * gib),
-                "S1": make_scen(12.0, 50.0, 11.9, 49.5, 12.1, 50.2),
-                "S2": make_scen(3.0, 8.0, 3.0, 8.0, 3.02, 8.05, is_s2=True),
-                "S3": make_scen(0.8, 1.2, 0.78, 1.18, 0.79, 1.20),
-                "S4": make_scen(12.0, 50.0, 11.9, 49.5, 11.5, 48.0),
+                "S1": make_scen(12.0, 50.0, 11.9, 49.5, 12.1, 50.2, b1_cache_b=int(0.5 * gib)),
+                "S2": make_scen(3.0, 8.0, 3.0, 8.0, 3.02, 8.05, is_s2=True, b1_cache_b=int(0.6 * gib)),
+                "S3": make_scen(0.8, 1.2, 0.78, 1.18, 0.79, 1.20, b1_cache_b=int(0.6 * gib)),
+                "S4": make_scen(12.0, 50.0, 11.9, 49.5, 11.5, 48.0, b1_cache_b=int(0.8 * gib)),
             },
             "F2": {
                 "cache_after_warmup_bytes": int(0.5 * gib),
                 "cache_after_s4_bytes": int(1.0 * gib),
                 "max_observed_cache_bytes": int(1.1 * gib),
-                "S1": make_scen(8.0, 28.0, 8.0, 28.0, 8.1, 28.2, has_cas=True),
-                "S2": make_scen(2.2, 5.0, 2.2, 5.0, 2.22, 5.05, is_s2=True, has_cas=True),
-                "S3": make_scen(0.9, 1.4, 0.89, 1.38, 0.90, 1.40, has_cas=True),
-                "S4": make_scen(8.0, 28.0, 8.0, 28.0, 4.8, 16.0, has_cas=True),
+                "S1": make_scen(8.0, 28.0, 8.0, 28.0, 8.1, 28.2, has_cas=True, b1_cache_b=int(0.6 * gib)),
+                "S2": make_scen(2.2, 5.0, 2.2, 5.0, 2.22, 5.05, is_s2=True, has_cas=True, b1_cache_b=int(0.7 * gib)),
+                "S3": make_scen(0.9, 1.4, 0.89, 1.38, 0.90, 1.40, has_cas=True, b1_cache_b=int(0.7 * gib)),
+                "S4": make_scen(8.0, 28.0, 8.0, 28.0, 4.8, 16.0, has_cas=True, b1_cache_b=int(1.0 * gib)),
             },
             "F3": {
                 "cache_after_warmup_bytes": int(0.6 * gib),
                 "cache_after_s4_bytes": int(1.2 * gib),
                 "max_observed_cache_bytes": int(1.3 * gib),
-                "S1": make_scen(18.0, 80.0, 18.1, 80.2, 18.2, 80.5, is_f3=True, has_cas=True),
-                "S2": make_scen(5.5, 14.0, 5.5, 14.0, 5.55, 14.1, is_s2=True, is_f3=True, has_cas=True),
-                "S3": make_scen(4.2, 6.0, 4.18, 5.95, 4.22, 6.02, is_f3=True, has_cas=True),
-                "S4": make_scen(18.0, 80.0, 18.0, 80.0, 10.5, 45.0, is_f3=True, has_cas=True),
+                "S1": make_scen(18.0, 80.0, 18.1, 80.2, 18.2, 80.5, is_f3=True, has_cas=True, b1_cache_b=int(0.7 * gib)),
+                "S2": make_scen(5.5, 14.0, 5.5, 14.0, 5.55, 14.1, is_s2=True, is_f3=True, has_cas=True, b1_cache_b=int(0.8 * gib)),
+                "S3": make_scen(4.2, 6.0, 4.18, 5.95, 4.22, 6.02, is_f3=True, has_cas=True, b1_cache_b=int(0.8 * gib)),
+                "S4": make_scen(18.0, 80.0, 18.0, 80.0, 10.5, 45.0, is_f3=True, has_cas=True, b1_cache_b=int(1.2 * gib)),
             },
         },
-        "contended_s5": {"fixtures": ["F1", "F2"], "pairs": s5_pairs},
+        "contended_s5": {
+            "fixtures": ["F1", "F2"],
+            "warmups": {
+                "A": {"F1": s5_warmup_rec(12.0), "F2": s5_warmup_rec(8.0)},
+                "B": {"F1": s5_warmup_rec(12.0), "F2": s5_warmup_rec(8.0)},
+            },
+            "pairs": s5_pairs,
+        },
     }
 
 
@@ -1232,6 +1397,7 @@ def run_self_test():
     for p in d_miss["scenarios"]["F2"]["S4"]["pairs"]:
         p["samples"]["B1"]["wall_s"] = p["samples"]["A"]["wall_s"] * 0.95
         p["samples"]["B1"]["cpu_s"] = p["samples"]["A"]["cpu_s"] * 0.95
+        p["samples"]["B1"]["wait4_cpu_s"] = p["samples"]["B1"]["cpu_s"]
     res = evaluate(d_miss)
     if not (res["exit_code"] == 1 and res["verdict"] == "TARGET_NOT_MET" and res["g3_cas_gate"]["status"] == "ineffective"):
         raise AssertionError(res)
@@ -1257,12 +1423,60 @@ def run_self_test():
     _expect_incomplete(d_c4_busy, "H5_C4_busy_host_incomplete", cases)
 
     d_c4_diag = copy.deepcopy(d_pass)
-    d_c4_diag["golden_parity"].update(strict_mode=False, allow_busy_host=True, passed=True, exit_code=0, qualifies_cutover=False)
+    d_c4_diag["golden_parity"].update(
+        strict_mode=False, allow_busy_host=True, passed=True, exit_code=0,
+        qualifies_cutover=False, failure_kind="diag_busy_pass",
+    )
     _expect_incomplete(d_c4_diag, "H5_C4_diagnostic_incomplete", cases)
+
+    d_c4_infra = copy.deepcopy(d_pass)
+    d_c4_infra["golden_parity"].update(
+        passed=False, exit_code=1, qualifies_cutover=False, failure_kind="infra_error",
+    )
+    _expect_incomplete(d_c4_infra, "H5_C4_infra_error_incomplete", cases)
 
     d_h7_golden_sha = copy.deepcopy(d_pass)
     d_h7_golden_sha["golden_parity"]["candidate_sha256"] = "c" * 64
     _expect_incomplete(d_h7_golden_sha, "H7_golden_candidate_sha_mismatch", cases)
+
+    d_h7_ref_sha = copy.deepcopy(d_pass)
+    d_h7_ref_sha["golden_parity"]["reference_sha256"] = "d" * 64
+    _expect_incomplete(d_h7_ref_sha, "H7_golden_reference_sha_mismatch", cases)
+
+    # H3: Producer-to-evaluator test for indented/tab/ANSI 6th warning code mismatch + 0-byte log guard
+    import importlib.util, tempfile
+    bh_spec = importlib.util.spec_from_file_location("bench_host_mod", Path(__file__).resolve().parent / "bench-host.py")
+    bh_mod = importlib.util.module_from_spec(bh_spec)
+    bh_spec.loader.exec_module(bh_mod)
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        base_5 = "\n".join(f"File{i}.swift:{i}:1: warning: msg [-Wwarn-{i}]" for i in range(1, 6))
+        log_a = tdp / "a.log"
+        log_b = tdp / "b.log"
+        log_empty = tdp / "empty.log"
+        log_a.write_text(base_5 + "\n  \t\x1b[33mwarning: indented ansi [#SixthA]\x1b[0m\t \n")
+        log_b.write_text(base_5 + "\n  \t\x1b[33mwarning: indented ansi [#SixthB]\x1b[0m\t \n")
+        log_empty.write_text("")
+        codes_a = bh_mod.extract_log_warning_codes(log_a, expected_warnings=6, expected_codes=[f"-Wwarn-{i}" for i in range(1, 6)])
+        codes_b = bh_mod.extract_log_warning_codes(log_b, expected_warnings=6, expected_codes=[f"-Wwarn-{i}" for i in range(1, 6)])
+        if "#SixthA" not in codes_a or "#SixthB" not in codes_b:
+            raise AssertionError(f"H3 indented/tab/ANSI 6th warning missed: a={codes_a} b={codes_b}")
+        try:
+            bh_mod.extract_log_warning_codes(log_empty, expected_warnings=1, expected_codes=["-Wwarn-1"])
+            raise AssertionError("H3 empty log with reported warnings was not rejected")
+        except bh_mod.BenchmarkIncompleteError:
+            cases.append(("H3_empty_log_with_warnings_guard", "INCOMPLETE (0-byte log rejected)", 2))
+        d_6th = copy.deepcopy(d_pass)
+        d_6th["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["A"]["correctness"]["warnings"] = 6
+        d_6th["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["B1"]["correctness"]["warnings"] = 6
+        d_6th["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["A"]["correctness"]["warning_codes"] = codes_a
+        d_6th["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["B0"]["correctness"]["warnings"] = 6
+        d_6th["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["B0"]["correctness"]["warning_codes"] = codes_a
+        d_6th["scenarios"]["F2"]["S1"]["pairs"][0]["samples"]["B1"]["correctness"]["warning_codes"] = codes_b
+        res_6th = evaluate(d_6th)
+        if not (res_6th["exit_code"] == 1 and res_6th["verdict"] == "FAIL" and res_6th["correctness"]["failures"][0]["check"] == "C1"):
+            raise AssertionError(f"H3 6th warning mismatch not caught by C1: {res_6th}")
+        cases.append(("H3_6th_indented_tab_ansi_C1_fail", res_6th["verdict"], res_6th["exit_code"]))
 
     d_f3_comp = copy.deepcopy(d_pass)
     d_f3_comp["scenarios"]["F3"]["S4"]["pairs"][0]["f3_comparisons"]["B1_vs_A"] = False
@@ -1320,17 +1534,50 @@ def run_self_test():
     d_s5_p2["contended_s5"]["pairs"][0]["samples"]["A"]["idle_gate"]["vm_pressure_end"] = 2
     _expect_incomplete(d_s5_p2, "H4_s5_end_pressure_2", cases)
 
-    # M1 monitor gap > 3s & zero probes on >= 2s run
+    d_s5_mask = copy.deepcopy(d_pass)
+    d_s5_mask["contended_s5"]["pairs"][0]["samples"]["B"]["fixtures"]["F1"]["vm_pressure_max"] = 4
+    d_s5_mask["contended_s5"]["pairs"][0]["samples"]["B"]["fixtures"]["F1"]["max_vm_pressure_level"] = 4
+    _expect_incomplete(d_s5_mask, "H4_s5_child_pressure_4_masked", cases)
+
+    d_s5_cwall = copy.deepcopy(d_pass)
+    d_s5_cwall["contended_s5"]["pairs"][0]["samples"]["B"]["fixtures"]["F1"]["wall_s"] = 19.0
+    _expect_incomplete(d_s5_cwall, "H4_M3_s5_child_wall_mismatch", cases)
+
+    d_s5_wrong_fix = copy.deepcopy(d_pass)
+    d_s5_wrong_fix["contended_s5"]["fixtures"] = ["F2", "F3"]
+    _expect_incomplete(d_s5_wrong_fix, "H1_s5_wrong_fixture_pair_F2_F3", cases)
+
+    d_s5_no_wu = copy.deepcopy(d_pass)
+    del d_s5_no_wu["contended_s5"]["warmups"]
+    _expect_incomplete(d_s5_no_wu, "H4_M3_s5_missing_warmups", cases)
+
+    # M1 monitor gap > 3s & P1/P2 missing probe coverage on >= 2s duration
     d_m1_gap = copy.deepcopy(d_pass)
     d_m1_gap["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["A"]["idle_gate"]["max_probe_gap_s"] = 4.5
     _expect_incomplete(d_m1_gap, "M1_monitor_probe_gap_exceeded", cases)
 
-    # M2 timed_out sample rejected & >10% CPU mismatch surfaced even at low magnitude
+    d_m1_p1_cov = copy.deepcopy(d_pass)
+    d_m1_p1_cov["micro"]["p1_startup"]["idle_gate"]["probe_count"] = 0
+    _expect_incomplete(d_m1_p1_cov, "M1_M4_p1_missing_probe_coverage", cases)
+
+    d_m1_p2_cov = copy.deepcopy(d_pass)
+    d_m1_p2_cov["micro"]["p2_1gib_output"]["idle_gate"]["probe_count"] = 0
+    _expect_incomplete(d_m1_p2_cov, "M1_M4_p2_missing_probe_coverage", cases)
+
+    # M2 timed_out sample rejected, derived CPU mismatch rejected if tampered, surfaced when accurate
     d_m2_to = copy.deepcopy(d_pass)
     d_m2_to["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["B0"]["timed_out"] = True
     _expect_incomplete(d_m2_to, "M2_timed_out_sample_rejected", cases)
 
+    d_m2_tamper = copy.deepcopy(d_pass)
+    d_m2_tamper["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["cpu_s"] = 1.0
+    d_m2_tamper["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["wait4_cpu_s"] = 1.3
+    d_m2_tamper["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["cpu_accounting_consistent"] = True
+    _expect_incomplete(d_m2_tamper, "M2_derived_cpu_flag_tampered", cases)
+
     d_m2_cpu = copy.deepcopy(d_pass)
+    d_m2_cpu["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["cpu_s"] = 0.01
+    d_m2_cpu["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["wait4_cpu_s"] = 0.04
     d_m2_cpu["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["cpu_accounting_consistent"] = False
     d_m2_cpu["scenarios"]["F1"]["S3"]["pairs"][0]["samples"]["B0"]["low_cpu_magnitude"] = True
     res_w = evaluate(d_m2_cpu)
@@ -1343,10 +1590,18 @@ def run_self_test():
     d_m4_short["micro"]["p2_1gib_output"]["actual_payload_bytes"] = EXACT_P2_BYTES - 1
     _expect_incomplete(d_m4_short, "M4_p2_short_payload_rejected", cases)
 
-    # M5 cache_limit_gb mismatch with B1 env & cache growth exceeding 1.5x purpose
+    # M5 cache_limit_gb mismatch, out-of-range cap, sample cache_bytes > max_observed, P6 growth exceeded
     d_m5_env = copy.deepcopy(d_pass)
     d_m5_env["subjects"]["B1"]["env"]["XBB_CACHE_LIMIT_GB"] = "40"
     _expect_incomplete(d_m5_env, "M5_cache_limit_env_mismatch", cases)
+
+    d_m5_cap = copy.deepcopy(d_pass)
+    d_m5_cap["cache_limit_gb"] = MAX_CACHE_LIMIT_GB + 1
+    _expect_incomplete(d_m5_cap, "M5_cache_limit_above_max_rejected", cases)
+
+    d_m5_spike = copy.deepcopy(d_pass)
+    d_m5_spike["scenarios"]["F2"]["S2"]["pairs"][0]["samples"]["B1"]["cache_bytes"] = int(25 * (1024 ** 3))
+    _expect_incomplete(d_m5_spike, "M5_sample_cache_exceeds_max_obs", cases)
 
     d_m5_p6 = copy.deepcopy(d_pass)
     d_m5_p6["scenarios"]["F2"]["cache_after_s4_bytes"] = int(2.5 * (1024 ** 3))

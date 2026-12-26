@@ -16,18 +16,43 @@ The cutover benchmark qualification matrix is scenario-specific (matching `archi
 1. All M1–M4 unit and integration tests pass (`T-stall-1`…`T-stall-5` included).
 2. Stage a fixed immutable candidate copy, record its SHA-256, and pass strict `host-golden.sh` on an **idle host** (must exit `0` and emit `qualifies_cutover: true`; `--allow-busy-host` is diagnostic-only and unconditionally emits `qualifies_cutover: false`):
    ```bash
+   ATTEMPT_ID="$(date +%Y%m%d-%H%M%S)"
    STAGE_QUAL="$(mktemp -d /Volumes/InternalFast/build/xbb-qualify.XXXXXX)"
    install -m 0555 "$HOME/.local/bin/xbb" "$STAGE_QUAL/xbb"
    ln -s "$STAGE_QUAL/xbb" "$STAGE_QUAL/eyebuild"
    QUALIFIED_SHA="$(shasum -a 256 "$STAGE_QUAL/xbb" | awk '{print $1}')"
    test -n "$QUALIFIED_SHA"
-   (
-     trap 'rm -f "$STAGE_QUAL/golden-receipt.json"' EXIT
-     bash Scripts/host-golden.sh --json-receipt "$STAGE_QUAL/golden-receipt.json" \
-       "$STAGE_QUAL/eyebuild" "$HOME/.local/bin/eyebuild"
-   )
+   bash Scripts/host-golden.sh \
+     --json-receipt "$STAGE_QUAL/golden-receipt-${ATTEMPT_ID}.json" \
+     "$STAGE_QUAL/eyebuild" "$HOME/.local/bin/eyebuild"
    ```
-3. Run idle-gated host benchmarks (`Scripts/bench-host.py` + `Scripts/check-host-performance.py`) against the same `$STAGE_QUAL/xbb` binary; verify C1–C4 and `B0 vs A` no-regression gates pass (`exit 0`, or owner-approved `TARGET_NOT_MET` on non-blocking claims), with `golden_parity.candidate_sha256 == subjects.B0.sha256 == subjects.B1.sha256 == subjects.B.sha256 == "$QUALIFIED_SHA"`.
+   (Retain `$STAGE_QUAL/golden-receipt-${ATTEMPT_ID}.json` until Phase B completes so any failure preserves diagnostic evidence.)
+3. Run idle-gated host benchmarks against the **exact same `$STAGE_QUAL/xbb` copy** using fresh timestamped output paths, chained with `&&` so an incomplete collection can never fall through to evaluate a stale file, and programmatically verify `$QUALIFIED_SHA` matches the evaluated attempt record:
+   ```bash
+   BENCH_OUT="Benchmarks/Host/host-bench-${ATTEMPT_ID}.json"
+   BENCH_PRIV="/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private-${ATTEMPT_ID}.json"
+   python3 -B Scripts/bench-host.py --check-idle \
+     && python3 -B Scripts/bench-host.py \
+          --subject-a "$HOME/.local/bin/eyebuild" \
+          --xbb "$STAGE_QUAL/xbb" \
+          --fixtures F1 F2 F3 \
+          --scenarios S1 S2 S3 S4 S5 \
+          --pairs 6 \
+          --output "$BENCH_OUT" \
+          --private-out "$BENCH_PRIV" \
+     && python3 -B Scripts/check-host-performance.py "$BENCH_OUT" \
+     && python3 -B - "$BENCH_OUT" "$QUALIFIED_SHA" <<'PY'
+   import json, sys
+   data = json.load(open(sys.argv[1]))
+   expected = sys.argv[2]
+   assert data["golden_parity"]["candidate_sha256"] == expected
+   for k in ("B0", "B1", "B"):
+       assert data["subjects"][k]["sha256"] == expected
+       assert data["subjects"][k]["sha256_after"] == expected
+   print(f"Verified benchmark & golden digests == {expected}")
+   PY
+   ```
+   (If reusing an output path deliberately, `bench-host.py` refuses pre-existing files unless `--overwrite` is passed, and `--overwrite` immediately replaces any prior file with an `INCOMPLETE` stub before running.)
 4. **CAS default decision (D2):** Flip `XBB_CAS` default from opt-in to on **only** if gate `G3` (`C1–C3` with `XBB_CAS=1` + `P4` across both F2 and F3 + `P5`) passes on the full matrix.
 
 ---
@@ -58,18 +83,21 @@ PATH="$HOME/.local/share/xbb-canary:$PATH" eyebuild status --json
 ## Phase B — Digest-Pinned Atomic Cutover (Owner Action)
 
 Activate the **exact qualified binary copy** (`$STAGE_QUAL/xbb`) and digest (`$QUALIFIED_SHA`) verified in Preconditions 2–3. `Scripts/install-host.sh`:
-- Requires a non-empty 64-hex `--expected-sha256` whenever `--install-eyebuild-shim` is passed OR whenever `~/.local/bin/eyebuild` is already a symlink to `xbb`.
-- Uses same-filesystem `mktemp -d` staging, verifies/publishes the regular non-symlink backup pair `eyebuild.before-xbb` + `eyebuild.before-xbb.sha256` matching the live legacy binary (safely recovering a half-published pair if digests match, and refusing stale/corrupt/symlink backups), skips replacing `xbb` when its digest already matches, and atomically links `eyebuild -> xbb`.
-- Refuses to create a shim when `~/.local/bin/eyebuild` does not exist and no verified backup pair exists unless `--allow-fresh-shim` is explicitly passed.
+- Requires a non-empty 64-hex `--expected-sha256` whenever `--install-eyebuild-shim` is passed OR whenever `~/.local/bin/eyebuild` canonically resolves to `~/.local/bin/xbb` (e.g. `xbb`, `./xbb`, or `~/.local/bin/xbb`), and requires a verified `eyebuild.before-xbb` + `eyebuild.before-xbb.sha256` pair before updating any active shim target (in both Phase A and Phase B).
+- Uses same-filesystem `mktemp -d` staging, serializes publication under an advisory `fcntl.flock` on `<prefix>/.install-host.lock` with a locked pre-rename recheck, verifies/publishes the regular non-symlink backup pair `eyebuild.before-xbb` + `eyebuild.before-xbb.sha256` matching the live legacy binary (safely recovering a half-published pair if digests match, and refusing stale/corrupt/symlink backups), skips replacing `xbb` when its digest already matches, and atomically links `eyebuild -> xbb`.
+- Refuses to create a shim when `~/.local/bin/eyebuild` does not exist and no verified backup pair exists unless `--allow-fresh-shim` is explicitly passed — and restricts `--allow-fresh-shim` strictly to a genuinely empty prefix (`eyebuild`, `eyebuild.before-xbb`, and `eyebuild.before-xbb.sha256` all absent).
 
 ```bash
-test -n "$QUALIFIED_SHA"
-bash Scripts/install-host.sh \
-  --from-binary "$STAGE_QUAL/xbb" \
-  --expected-sha256 "$QUALIFIED_SHA" \
-  --install-eyebuild-shim
-rm -rf "$STAGE_QUAL"
+test -n "$QUALIFIED_SHA" \
+  && bash Scripts/install-host.sh \
+       --from-binary "$STAGE_QUAL/xbb" \
+       --expected-sha256 "$QUALIFIED_SHA" \
+       --install-eyebuild-shim \
+  && rm -rf "$STAGE_QUAL"
 ```
+(Chaining `&& rm -rf "$STAGE_QUAL"` preserves any non-zero exit code from `install-host.sh` and retains `$STAGE_QUAL` + its golden receipt for investigation if installation aborts.)
+
+> **Pre-rename test backup note (`eyebuild.v2`):** Earlier draft scripts (`architecture-and-roadmap.md` §3.6 / commit `cb68ad1`) named the legacy backup `eyebuild.v2` instead of `eyebuild.before-xbb`. If an earlier test prefix already contains `<prefix>/eyebuild.v2` without `eyebuild.before-xbb`, verify its SHA-256 against the legacy Go binary (`shasum -a 256 <prefix>/eyebuild.v2`) and explicitly migrate or clean that prefix before running `install-host.sh`.
 
 Verify immediately after cutover:
 ```bash

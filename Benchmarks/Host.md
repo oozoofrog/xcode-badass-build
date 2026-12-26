@@ -29,18 +29,26 @@ Per `architecture-and-roadmap.md` §6.1–§6.5, cutover qualification requires 
 
 ## Reproduction Plan (Once Integrated Binary Exists and Host Is Idle)
 
+Use a fresh timestamped result path per attempt and chain every step with `&&` so an idle-gate failure or aborted run can never fall through to evaluate a stale artifact:
+
 ```bash
-python3 -B Scripts/bench-host.py --check-idle
-python3 -B Scripts/bench-host.py \
-  --subject-a "$HOME/.local/bin/eyebuild" \
-  --xbb "$PWD/.build/release/xbb" \
-  --fixtures F1 F2 F3 \
-  --scenarios S1 S2 S3 S4 S5 \
-  --pairs 6 \
-  --output "Benchmarks/Host/host-bench.json" \
-  --private-out "/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private.json"
-python3 -B Scripts/check-host-performance.py "Benchmarks/Host/host-bench.json"
+ATTEMPT_ID="$(date +%Y%m%d-%H%M%S)"
+BENCH_OUT="Benchmarks/Host/host-bench-${ATTEMPT_ID}.json"
+BENCH_PRIV="/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private-${ATTEMPT_ID}.json"
+
+python3 -B Scripts/bench-host.py --check-idle \
+  && python3 -B Scripts/bench-host.py \
+       --subject-a "$HOME/.local/bin/eyebuild" \
+       --xbb "$STAGE_QUAL/xbb" \
+       --fixtures F1 F2 F3 \
+       --scenarios S1 S2 S3 S4 S5 \
+       --pairs 6 \
+       --output "$BENCH_OUT" \
+       --private-out "$BENCH_PRIV" \
+  && python3 -B Scripts/check-host-performance.py "$BENCH_OUT"
 ```
+
+(`bench-host.py` also refuses pre-existing `--output` / `--private-out` paths unless `--overwrite` is explicitly passed, and `--overwrite` replaces any prior file with an `INCOMPLETE` stub before starting.)
 
 ## Pending Result Tables (`not measured`)
 

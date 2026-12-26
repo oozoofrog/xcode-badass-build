@@ -174,6 +174,16 @@ private func timevalToSeconds(_ tv: timeval) -> Double {
     Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000.0
 }
 
+private func aliveVerifiedDescendants(rootPid: pid_t, verifiedKeys: [ProcKey]) -> [ProcKey] {
+    var alive: [ProcKey] = []
+    for key in verifiedKeys where key.pid != rootPid {
+        if let info = readPidRusage(key.pid), info.ri_proc_start_abstime == key.startAbstime {
+            alive.append(key)
+        }
+    }
+    return alive
+}
+
 private func terminateVerifiedTree(rootPid: pid_t, verifiedKeys: [ProcKey], sig: Int32) {
     // Re-verify each descendant's (pid, start_abstime) before signaling so a recycled PID is never signaled.
     var signaledRoot = false
@@ -185,6 +195,38 @@ private func terminateVerifiedTree(rootPid: pid_t, verifiedKeys: [ProcKey], sig:
     }
     if !signaledRoot {
         _ = kill(rootPid, sig)
+    }
+}
+
+private func cleanupVerifiedDescendants(rootPid: pid_t, verifiedKeys: [ProcKey], termGraceSec: Double = 1.0) {
+    // M2: Escalate SIGTERM -> SIGKILL for surviving verified (pid, start_abstime) descendants even if rootPid exited on SIGTERM.
+    let survivors = aliveVerifiedDescendants(rootPid: rootPid, verifiedKeys: verifiedKeys)
+    guard !survivors.isEmpty else { return }
+    for key in survivors.reversed() {
+        if let info = readPidRusage(key.pid), info.ri_proc_start_abstime == key.startAbstime {
+            _ = kill(key.pid, SIGTERM)
+        }
+    }
+    let graceStartNs = monotonicNanoseconds()
+    let graceNs = UInt64(termGraceSec * 1_000_000_000.0)
+    while (monotonicNanoseconds() &- graceStartNs) < graceNs {
+        if aliveVerifiedDescendants(rootPid: rootPid, verifiedKeys: verifiedKeys).isEmpty {
+            return
+        }
+        usleep(25_000)
+    }
+    let stubborn = aliveVerifiedDescendants(rootPid: rootPid, verifiedKeys: verifiedKeys)
+    for key in stubborn.reversed() {
+        if let info = readPidRusage(key.pid), info.ri_proc_start_abstime == key.startAbstime {
+            _ = kill(key.pid, SIGKILL)
+        }
+    }
+    let killWaitStartNs = monotonicNanoseconds()
+    while (monotonicNanoseconds() &- killWaitStartNs) < 500_000_000 {
+        if aliveVerifiedDescendants(rootPid: rootPid, verifiedKeys: verifiedKeys).isEmpty {
+            return
+        }
+        usleep(20_000)
     }
 }
 
@@ -474,7 +516,8 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     var timedOut = false
     var interrupted = false
     var sentTermAtNs: UInt64? = nil
-    var sentKill = false
+    var sentKillAtNs: UInt64? = nil
+    let postKillSemDeadlineNs: UInt64 = 2_000_000_000
 
     while true {
         takeSample()
@@ -494,26 +537,38 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
             terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGTERM)
             sentTermAtNs = nowNs
         }
-        if let termNs = sentTermAtNs, !sentKill, (nowNs &- termNs) >= 3_000_000_000 {
-            sentKill = true
+        if let termNs = sentTermAtNs, sentKillAtNs == nil, (nowNs &- termNs) >= 3_000_000_000 {
+            sentKillAtNs = nowNs
             terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGKILL)
         }
+        // M2: Bound post-SIGKILL semaphore wait (2 s) so cancellation never hangs indefinitely.
+        if let killNs = sentKillAtNs, (nowNs &- killNs) >= postKillSemDeadlineNs {
+            takeSample()
+            break
+        }
+    }
+
+    // M2: Unconditionally check gReceivedSignal after exiting wait loop so a late signal is never missed.
+    if gReceivedSignal != 0 {
+        interrupted = true
     }
 
     waitStateLock.lock()
     let recordedWaitidErr = waitidErrno
+    let didObserveWaitid = waitidDone
     let observedExitNs = waitidDone ? waitidObservedNs : monotonicNanoseconds()
     waitStateLock.unlock()
 
-    // On cancellation/timeout, also clean up any verified descendants that outlived root.
-    if timedOut || interrupted || recordedWaitidErr != 0 {
-        terminateVerifiedTree(rootPid: childPid, verifiedKeys: Array(seen.keys), sig: SIGTERM)
+    // M2: On cancellation/timeout/error, escalate SIGTERM -> SIGKILL on any surviving verified descendants
+    // even when rootPid already exited on SIGTERM.
+    if timedOut || interrupted || recordedWaitidErr != 0 || !didObserveWaitid {
+        cleanupVerifiedDescendants(rootPid: childPid, verifiedKeys: Array(seen.keys), termGraceSec: 1.0)
     }
 
     var status: Int32 = 0
     var ru = rusage()
     var reaped = false
-    if recordedWaitidErr == 0 {
+    if didObserveWaitid && recordedWaitidErr == 0 {
         // Child is already a waitable zombie via WNOWAIT; reap with wait4.
         while true {
             errno = 0
@@ -528,7 +583,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
             break
         }
     } else {
-        // M2: Bounded reap path after waitid error (never block indefinitely).
+        // M2: Bounded WNOHANG reap path after waitid error or post-SIGKILL semaphore deadline.
         reaped = boundedReapWait4(childPid: childPid, verifiedKeys: Array(seen.keys), deadlineSec: 5.0, status: &status, ru: &ru)
     }
     let wallSeconds = Double(monotonicNanoseconds() &- spawnStartNs) / 1_000_000_000.0
@@ -540,7 +595,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     }
     guard reaped else {
         throw NSError(domain: "proctree-sampler", code: Int(ECHILD), userInfo: [
-            NSLocalizedDescriptionKey: "wait4 failed to reap pid \(childPid)",
+            NSLocalizedDescriptionKey: "wait4 failed to reap pid \(childPid) within bounded deadline",
         ])
     }
 

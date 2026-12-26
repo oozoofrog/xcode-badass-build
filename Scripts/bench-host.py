@@ -58,8 +58,10 @@ MIN_FREE_SPACE_GIB = 40.0
 MAX_A_S1_SPREAD = 0.10
 MAX_MONITOR_GAP_S = 3.0
 EXACT_P2_BYTES = 1073741824
+MAX_CACHE_LIMIT_GB = 1048576
+P1_PEAK_SAMPLE_COUNT = 5
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[\x40-\x7e]")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 F1_PROBE_REL = Path("Sources/XBB/CLI.swift")
 F1_PROBE_ORIG = "Only build trusted projects."
@@ -120,17 +122,35 @@ def sanitized_child_env(extra_overrides, isolated_tmpdir=None):
     return clean
 
 
-def effective_cache_limit_gb():
-    """Normalized integer GiB cap matching M3 CacheLayout.swift (default 20)."""
-    raw = os.environ.get("XBB_CACHE_LIMIT_GB", "").strip()
-    if not raw:
-        return 20
-    try:
-        val = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"XBB_CACHE_LIMIT_GB must be a positive integer GiB (got {raw!r})") from exc
-    if val <= 0:
-        raise ValueError(f"XBB_CACHE_LIMIT_GB must be positive (got {raw!r})")
+def validate_all_cli_paths(args):
+    """M1/M7: Enforce live protected-path containment across all modes (including --dry-run & --check-idle)."""
+    scratch = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
+    output = assert_not_live_eyebuild_path(args.output, "--output")
+    assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
+    assert_not_live_eyebuild_path(args.xbb, "--xbb")
+    assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart")
+    private_out = None
+    if getattr(args, "private_out", None):
+        private_out = assert_not_live_eyebuild_path(args.private_out, "--private-out")
+        if private_out == output:
+            raise RuntimeError("--private-out must be distinct from --output")
+    return scratch, output, private_out
+
+
+def effective_cache_limit_gb(cli_override=None):
+    """Normalized integer GiB cap bounded to 1..1048576 matching CacheLayout.swift (default 20)."""
+    if cli_override is not None:
+        val = cli_override
+    else:
+        raw = os.environ.get("XBB_CACHE_LIMIT_GB", "").strip()
+        if not raw:
+            return 20
+        try:
+            val = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"XBB_CACHE_LIMIT_GB must be a positive integer GiB (got {raw!r})") from exc
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1 or val > MAX_CACHE_LIMIT_GB:
+        raise ValueError(f"cache_limit_gb must be an integer in 1..{MAX_CACHE_LIMIT_GB} (got {val!r})")
     return val
 
 
@@ -529,17 +549,22 @@ def read_bound_ledger_run(eyebuild_root, prev_max_id, project, purpose, expected
         con.close()
 
 
-def extract_log_warning_codes(log_path):
-    """H3: Require captured log file and match Scanner.swift:220-250 diagnostic & warning-code grammar."""
+def extract_log_warning_codes(log_path, expected_warnings=0, expected_codes=None):
+    """H3: Require captured log file, guard 0-byte log vs non-zero ledger warnings, and match Scanner.swift ANSI+whitespace grammar."""
     p = Path(log_path)
     if not p.is_file():
         raise BenchmarkIncompleteError(f"Missing captured build log at {p}")
+    size = p.stat().st_size
+    if size == 0 and (expected_warnings > 0 or (expected_codes and len(expected_codes) > 0)):
+        raise BenchmarkIncompleteError(
+            f"Captured log {p} is 0 bytes while ledger reported warnings={expected_warnings}, warning_codes={expected_codes}"
+        )
     codes = set()
     for raw_line in p.read_text(errors="replace").splitlines():
-        line = ANSI_RE.sub("", raw_line).rstrip("\r\n ")
+        # Mirror Scanner.swift:120-129,174-186,231-253,280-292: strip ANSI CSI and whitespace/tabs on BOTH ends.
+        line = ANSI_RE.sub("", raw_line).strip(" \t\r\n")
         if not line:
             continue
-        # Mirror Scanner.swift diagnosticLevel(of:)
         best_off = None
         best_lvl = None
         for needle, lvl in ((": fatal error: ", "error"), (": error: ", "error"), (": warning: ", "warning")):
@@ -554,7 +579,6 @@ def extract_log_warning_codes(log_path):
                 best_lvl = "warning"
         if best_lvl != "warning":
             continue
-        # Mirror Scanner.swift warningCode(of:): trailing `[-W...]` or `[#...]`, comma-qualified -> first token
         if not line.endswith("]"):
             continue
         open_idx = line.rfind("[")
@@ -563,7 +587,7 @@ def extract_log_warning_codes(log_path):
         inner = line[open_idx + 1:-1]
         if not (inner.startswith("-W") or inner.startswith("#")):
             continue
-        first = inner.split(",", 1)[0].strip()
+        first = inner.split(",", 1)[0].strip(" \t")
         if first:
             codes.add(first)
     return sorted(codes)
@@ -768,7 +792,7 @@ def stage_subjects(session_dir, subject_a_path, xbb_path, cache_limit_gb):
     cap_str = str(cache_limit_gb)
 
     roots = {}
-    for subj in ("A", "B0", "B1", "s5_A", "s5_B"):
+    for subj in ("A", "B0", "B1", "s5_A", "s5_B", "micro_A", "micro_B"):
         r = session_dir / "roots" / subj
         r.mkdir(parents=True, exist_ok=True)
         roots[subj] = r
@@ -823,6 +847,22 @@ def stage_subjects(session_dir, subject_a_path, xbb_path, cache_limit_gb):
                 "XBB_CACHE_LIMIT_GB": cap_str,
             },
         },
+        "micro_A": {
+            "bin": str(staged_a),
+            "root": roots["micro_A"],
+            "sha256": sha_a,
+            "env": {"EYEBUILD_ROOT": str(roots["micro_A"]), "EYEBUILD_QUIET": "1"},
+        },
+        "micro_B": {
+            "bin": str(b_symlink),
+            "root": roots["micro_B"],
+            "sha256": sha_b,
+            "env": {
+                "EYEBUILD_ROOT": str(roots["micro_B"]),
+                "EYEBUILD_QUIET": "1",
+                "XBB_CACHE_LIMIT_GB": cap_str,
+            },
+        },
     }
 
 
@@ -865,20 +905,26 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_p
     full_env = sanitized_child_env(env_overrides, isolated_tmpdir=child_tmp)
 
     monitor.start()
-    proc = subprocess.run(
-        [
-            str(sampler_bin),
-            "--interval-ms", "100",
-            "--timeout-s", str(timeout_s),
-            "--output", str(sample_json),
-            "--stdout", str(stdout_path),
-            "--stderr", str(stderr_path),
-            "--cwd", str(cwd),
-            "--",
-            *cmd,
-        ],
-        env=full_env,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                str(sampler_bin),
+                "--interval-ms", "100",
+                "--timeout-s", str(timeout_s),
+                "--output", str(sample_json),
+                "--stdout", str(stdout_path),
+                "--stderr", str(stderr_path),
+                "--cwd", str(cwd),
+                "--",
+                *cmd,
+            ],
+            env=full_env,
+            timeout=timeout_s + 30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        monitor.stop()
+        sample_json.unlink(missing_ok=True)
+        raise BenchmarkIncompleteError(f"proctree-sampler exceeded outer timeout ({timeout_s + 30}s): {exc}") from exc
     mon_res = monitor.stop()
     gate_record = finalize_idle_gate(start_gate, mon_res)
     if not gate_record["passed"]:
@@ -911,50 +957,62 @@ def alternating_orders(subjects, count):
 # MARK: - Micro-benchmarks (P1, P2, P3)
 
 def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_max_s, child_tmp):
+    """Run P1/P2/P3 in dedicated micro_A / micro_B roots (never polluting S1-S4 or s5_B roots)."""
     micro = {}
 
-    # P1 (M1): Interleaved 100 pairs retained + peak run with its own idle gate
-    for key in ("A", "s5_B"):
+    # P1 (M1/M4): Interleaved 100 pairs with batch_duration_s, interleaved_order, and 5 sampled B peak runs
+    for key in ("micro_A", "micro_B"):
         subprocess.run(
             [subjects[key]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
             env=sanitized_child_env(subjects[key]["env"], isolated_tmpdir=child_tmp),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
         )
     p1_gate_start = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
     mon = SampleActivityMonitor(os.getpid(), p1_gate_start["swap_used_bytes_start"])
     mon.start()
+    batch_t0 = time.monotonic()
     retained_pairs = []
+    interleaved_order = []
     for i in range(100):
         row = {}
-        order = (("A", "A"), ("B", "s5_B")) if i % 2 == 0 else (("B", "s5_B"), ("A", "A"))
+        order = (("A", "micro_A"), ("B", "micro_B")) if i % 2 == 0 else (("B", "micro_B"), ("A", "micro_A"))
+        interleaved_order.append([order[0][0], order[1][0]])
         for label, sk in order:
             env = sanitized_child_env(subjects[sk]["env"], isolated_tmpdir=child_tmp)
             t0 = time.perf_counter_ns()
             subprocess.run(
                 [subjects[sk]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
             )
             row[f"{label}_ms"] = (time.perf_counter_ns() - t0) / 1e6
         retained_pairs.append(row)
+    batch_duration_s = time.monotonic() - batch_t0
     p1_mon_res = mon.stop()
     p1_gate = finalize_idle_gate(p1_gate_start, p1_mon_res)
     if not p1_gate["passed"]:
         raise BenchmarkIncompleteError(f"P1 micro-benchmark idle gate failed: {p1_gate}")
 
-    p1_log = session_dir / "p1-b-peak.log"
-    p1_b_data, p1_b_gate, p1_b_rc = run_sampled_once(
-        sampler_bin,
-        [subjects["s5_B"]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-        session_dir, subjects["s5_B"]["env"], p1_log, p1_log, fs_path, idle_wait_max_s, child_tmp,
-    )
-    if p1_b_rc != 0:
-        raise BenchmarkIncompleteError(f"P1 B peak sample exited {p1_b_rc}")
+    p1_peak_samples = []
+    p1_peak_gates = []
+    for k in range(P1_PEAK_SAMPLE_COUNT):
+        p1_log = session_dir / f"p1-b-peak-{k}.log"
+        p1_b_data, p1_b_gate, p1_b_rc = run_sampled_once(
+            sampler_bin,
+            [subjects["micro_B"]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
+            session_dir, subjects["micro_B"]["env"], p1_log, p1_log, fs_path, idle_wait_max_s, child_tmp,
+        )
+        if p1_b_rc != 0:
+            raise BenchmarkIncompleteError(f"P1 B peak sample {k} exited {p1_b_rc}")
+        p1_peak_samples.append(p1_b_data["wrapper_lifetime_max_footprint_mb"])
+        p1_peak_gates.append(p1_b_gate)
 
     a_vals = [r["A_ms"] for r in retained_pairs]
     b_vals = [r["B_ms"] for r in retained_pairs]
     micro["p1_startup"] = {
         "runs": len(retained_pairs),
         "interleaved": True,
+        "interleaved_order": interleaved_order,
+        "batch_duration_s": batch_duration_s,
         "pairs": retained_pairs,
         "A_p50_ms": statistics.median(a_vals),
         "A_min_ms": min(a_vals),
@@ -962,12 +1020,16 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
         "B_p50_ms": statistics.median(b_vals),
         "B_min_ms": min(b_vals),
         "B_max_ms": max(b_vals),
-        "B_wrapper_peak_mb": p1_b_data["wrapper_lifetime_max_footprint_mb"],
+        "B_wrapper_peak_mb": max(p1_peak_samples),
+        "B_wrapper_peak_samples_mb": p1_peak_samples,
+        "B_wrapper_peak_sample_count": P1_PEAK_SAMPLE_COUNT,
+        "B_wrapper_peak_scope": f"max_of_{P1_PEAK_SAMPLE_COUNT}_sampled_launches",
         "idle_gate": p1_gate,
-        "peak_idle_gate": p1_b_gate,
+        "peak_idle_gate": p1_peak_gates[0],
+        "peak_idle_gates": p1_peak_gates,
     }
 
-    # P2 (M4): Separate stdout & stderr files so actual_payload_bytes == 1,073,741,824 is exact!
+    # P2 (M4): Separate stdout & stderr files in micro_B root so actual_payload_bytes == 1,073,741,824 is exact!
     gen_script = session_dir / "gen_1gib.py"
     gen_script.write_text(
         "import sys\n"
@@ -988,13 +1050,13 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
     try:
         p2_data, p2_gate, p2_rc = run_sampled_once(
             sampler_bin,
-            [subjects["s5_B"]["bin"], "-p", "MicroP2", "run", "p2", "--", sys.executable, str(gen_script)],
-            session_dir, subjects["s5_B"]["env"], p2_stdout, p2_stderr, fs_path, idle_wait_max_s, child_tmp,
+            [subjects["micro_B"]["bin"], "-p", "MicroP2", "run", "p2", "--", sys.executable, str(gen_script)],
+            session_dir, subjects["micro_B"]["env"], p2_stdout, p2_stderr, fs_path, idle_wait_max_s, child_tmp,
         )
         actual_payload_bytes = p2_stdout.stat().st_size if p2_stdout.is_file() else 0
     finally:
         p2_stdout.unlink(missing_ok=True)
-    runs_dir = subjects["s5_B"]["root"] / "MicroP2" / "p2" / ".eyebuild-runs"
+    runs_dir = subjects["micro_B"]["root"] / "MicroP2" / "p2" / ".eyebuild-runs"
     capture_logs = list(runs_dir.glob("*.log*")) if runs_dir.is_dir() else []
     capture_active = any(f.stat().st_size > 0 for f in capture_logs)
     micro["p2_1gib_output"] = {
@@ -1006,12 +1068,12 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
         "idle_gate": p2_gate,
     }
 
-    # P3 (M4): 60 s silent child — root-only wrapper CPU & wrapper peak!
+    # P3 (M4): 60 s silent child in micro_B root — root-only wrapper CPU & wrapper peak!
     p3_log = session_dir / "p3-silent.log"
     p3_data, p3_gate, p3_rc = run_sampled_once(
         sampler_bin,
-        [subjects["s5_B"]["bin"], "-p", "MicroP3", "run", "p3", "--", "/bin/sleep", "60"],
-        session_dir, subjects["s5_B"]["env"], p3_log, p3_log, fs_path, idle_wait_max_s, child_tmp,
+        [subjects["micro_B"]["bin"], "-p", "MicroP3", "run", "p3", "--", "/bin/sleep", "60"],
+        session_dir, subjects["micro_B"]["env"], p3_log, p3_log, fs_path, idle_wait_max_s, child_tmp,
     )
     micro["p3_silent_child"] = {
         "duration_s": p3_data["wrapper_wall_seconds"],
@@ -1185,7 +1247,13 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
     ledger = read_bound_ledger_run(
         subj_cfg["root"], prev_run_id, project_name, purpose, sdata["root_pid"], rc
     )
-    log_codes = extract_log_warning_codes(log_path)
+    if subj_key == "B1" and fixture in ("F2", "F3") and "xcode-cas" in ledger["pools_used"] and after_cache_bytes <= 0:
+        raise BenchmarkIncompleteError(
+            f"{fixture} {purpose} B1 reported xcode-cas active but .cache size is 0 bytes"
+        )
+    log_codes = extract_log_warning_codes(
+        log_path, expected_warnings=ledger["warnings"], expected_codes=ledger["warning_codes"]
+    )
     merged_codes = sorted(set(ledger["warning_codes"]) | set(log_codes))
 
     product_path = fixture_product_path(fixture, subj_cfg["root"], purpose)
@@ -1216,6 +1284,7 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
         "wrapper_cpu_s": sdata["wrapper_total_cpu_seconds"],
         "purpose_disk_gb": purpose_gb,
         "pools_total_bytes": pools_bytes,
+        "cache_bytes": after_cache_bytes,
         "cache_total_bytes": after_cache_bytes,
         "pools_used": ledger["pools_used"],
         "lock_wait_ms": ledger["lock_wait_ms"],
@@ -1232,8 +1301,9 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
 
 def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_count,
                      session_dir, fs_path, idle_wait_max_s, child_tmp):
-    """H4 & M3: Fresh dedicated s5_A/s5_B roots with symmetric checked F1+F2 warmups & barrier launch."""
+    """H4 & M3: Fresh dedicated s5_A/s5_B roots with retained symmetric F1+F2 warmups & barrier launch."""
     s5_map = {"A": subjects["s5_A"], "B": subjects["s5_B"]}
+    s5_warmups = {"A": {}, "B": {}}
     for subj_key, subj_cfg in s5_map.items():
         for fix_name in fixtures_pair:
             w_rec, _ = execute_one_build(
@@ -1242,6 +1312,13 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
             )
             if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
                 raise BenchmarkIncompleteError(f"S5 warmup failed for {subj_key}/{fix_name}")
+            s5_warmups[subj_key][fix_name] = {
+                "ledger_run_id": w_rec["ledger_run_id"],
+                "wall_s": w_rec["wall_s"],
+                "exit_code": w_rec["correctness"]["exit_code"],
+                "idle_gate": w_rec["idle_gate"],
+                "correctness": w_rec["correctness"],
+            }
 
     orders = alternating_orders(["A", "B"], pairs_count)
     pairs = []
@@ -1275,6 +1352,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                             "--cwd", str(checkouts[fix_name]["source"]), "--", *cmd,
                         ],
                         env=env,
+                        timeout=1830,
                     )
                     sdata = json.loads(sample_json.read_text())
                     if sdata.get("timed_out") or sdata.get("interrupted"):
@@ -1282,10 +1360,13 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                     ledger = read_bound_ledger_run(
                         subj_cfg["root"], prev_id, project_name, purpose, sdata["root_pid"], p.returncode
                     )
-                    log_codes = extract_log_warning_codes(log_p)
+                    log_codes = extract_log_warning_codes(
+                        log_p, expected_warnings=ledger["warnings"], expected_codes=ledger["warning_codes"]
+                    )
                     prod_path = fixture_product_path(fix_name, subj_cfg["root"], purpose)
                     prod = inspect_product(prod_path, fix_name)
                     purpose_gb = du_gb(subj_cfg["root"] / project_name / purpose)
+                    child_press = sdata["max_vm_pressure_level"]
                     results_box[fix_name] = {
                         "sdata": sdata,
                         "prod_path": prod_path,
@@ -1305,7 +1386,8 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                             "tree_peak_mb": sdata["tree_peak_footprint_mb"],
                             "wrapper_peak_mb": sdata["wrapper_lifetime_max_footprint_mb"],
                             "purpose_disk_gb": purpose_gb,
-                            "max_vm_pressure_level": sdata["max_vm_pressure_level"],
+                            "vm_pressure_max": child_press,
+                            "max_vm_pressure_level": child_press,
                             "start_monotonic_ns": sdata["spawn_start_monotonic_ns"],
                             "end_monotonic_ns": sdata["exit_observed_monotonic_ns"],
                             "pools_used": ledger["pools_used"],
@@ -1326,7 +1408,10 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
             for t in threads:
                 t.start()
             for t in threads:
-                t.join()
+                t.join(timeout=1860.0)
+            if any(t.is_alive() for t in threads):
+                mon.stop()
+                raise BenchmarkIncompleteError(f"S5 {subj_key} pair {idx} worker thread exceeded join deadline")
             mon_res = mon.stop()
             gate_rec = finalize_idle_gate(start_gate, mon_res)
             if errors_box or not gate_rec["passed"]:
@@ -1341,10 +1426,10 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
 
             summed_mem = sum(results_box[fn]["sdata"]["tree_peak_footprint_mb"] for fn in fixtures_pair)
             max_wrapper = max(results_box[fn]["sdata"]["wrapper_lifetime_max_footprint_mb"] for fn in fixtures_pair)
+            monitor_press_max = max(mon_res["max_pressure"], gate_rec["vm_pressure_end"])
             max_press = max(
-                mon_res["max_pressure"],
-                gate_rec["vm_pressure_end"],
-                *(results_box[fn]["sdata"].get("max_vm_pressure_level", 1) for fn in fixtures_pair),
+                monitor_press_max,
+                *(results_box[fn]["record"]["vm_pressure_max"] for fn in fixtures_pair),
             )
             for fn in fixtures_pair:
                 pair_products[subj_key][fn] = results_box[fn]["prod_path"]
@@ -1352,6 +1437,7 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                 "pair_wall_s": pair_wall_s,
                 "overlap_s": overlap_s,
                 "summed_tree_peak_mb": summed_mem,
+                "monitor_vm_pressure_max": monitor_press_max,
                 "max_vm_pressure_level": max_press,
                 "wrapper_peak_mb": max_wrapper,
                 "idle_gate": gate_rec,
@@ -1364,10 +1450,21 @@ def run_contended_s5(sampler_bin, subjects, checkouts, fixtures_pair, pairs_coun
                 "B_vs_A": verify_f3_pair(pair_products["A"]["F3"], pair_products["B"]["F3"], checkouts["F3"]["commit"])
             }
         pairs.append(row)
-    return {"fixtures": list(fixtures_pair), "pairs": pairs}
+    return {"fixtures": list(fixtures_pair), "warmups": s5_warmups, "pairs": pairs}
 
 
 # MARK: - Redaction for Publication (M7)
+
+def _alias_f3_correctness(corr):
+    if not isinstance(corr, dict):
+        return
+    sid = corr.get("signing_id")
+    if isinstance(sid, str) and sid.strip():
+        corr["signing_id"] = "com.anonymized.app3." + hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12]
+    tid = corr.get("team_id")
+    if isinstance(tid, str) and tid.strip() and tid != "adhoc":
+        corr["team_id"] = "TEAM-" + hashlib.sha256(tid.encode("utf-8")).hexdigest()[:8]
+
 
 def redact_for_publication(payload):
     pub = json.loads(json.dumps(payload))
@@ -1381,14 +1478,45 @@ def redact_for_publication(payload):
         pub["fixtures"]["F3"].pop("probe_commit", None)
     if "golden_parity" in pub and "command" in pub["golden_parity"]:
         pub["golden_parity"]["command"] = "bash Scripts/host-golden.sh <staged-B-eyebuild> <staged-A-eyebuild>"
+
+    # M7: Deterministically alias F3 (App3) signing_id and team_id across all F3 records (preserving equality checks).
+    f3_scens = pub.get("scenarios", {}).get("F3")
+    if isinstance(f3_scens, dict):
+        for scen_name, scen_obj in f3_scens.items():
+            if not isinstance(scen_obj, dict):
+                continue
+            for pair in scen_obj.get("pairs", []):
+                if isinstance(pair, dict) and isinstance(pair.get("samples"), dict):
+                    for srec in pair["samples"].values():
+                        if isinstance(srec, dict):
+                            _alias_f3_correctness(srec.get("correctness"))
+            cz = scen_obj.get("cold_zero_info")
+            if isinstance(cz, dict):
+                for srec in cz.values():
+                    if isinstance(srec, dict):
+                        _alias_f3_correctness(srec.get("correctness"))
+    s5 = pub.get("contended_s5")
+    if isinstance(s5, dict):
+        warmups = s5.get("warmups")
+        if isinstance(warmups, dict):
+            for subj_w in warmups.values():
+                if isinstance(subj_w, dict) and isinstance(subj_w.get("F3"), dict):
+                    _alias_f3_correctness(subj_w["F3"].get("correctness"))
+        for pair in s5.get("pairs", []):
+            if isinstance(pair, dict) and isinstance(pair.get("samples"), dict):
+                for srec in pair["samples"].values():
+                    if isinstance(srec, dict) and isinstance(srec.get("fixtures"), dict):
+                        f3_rec = srec["fixtures"].get("F3")
+                        if isinstance(f3_rec, dict):
+                            _alias_f3_correctness(f3_rec.get("correctness"))
     return pub
 
 
 # MARK: - CLI Modes (--check-idle, --dry-run, Full Run)
 
 def cmd_check_idle(args):
-    # M1: Run canonical containment check in --check-idle too.
-    fs_target = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
+    # M1/M7: Run full protected-path containment check across all CLI paths in --check-idle too.
+    fs_target, _, _ = validate_all_cli_paths(args)
     gate = check_idle_start(fs_target)
     if args.json:
         print(json.dumps(gate, indent=2))
@@ -1402,13 +1530,11 @@ def cmd_check_idle(args):
 
 
 def cmd_dry_run(args):
-    assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
-    assert_not_live_eyebuild_path(args.output, "--output")
-    if args.private_out:
-        assert_not_live_eyebuild_path(args.private_out, "--private-out")
+    scratch_base, output_path, private_out = validate_all_cli_paths(args)
+    cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
     f2_info = validate_f2_weatherdesk()
     f3_info = validate_f3_runners_heart(args.runners_heart)
-    gate = check_idle_start(args.scratch_base)
+    gate = check_idle_start(scratch_base)
     f1_commit = _run_out("git", "-C", str(REPO_ROOT), "rev-parse", "HEAD")
 
     subjs_plan = ["A", "B0", "B1"]
@@ -1423,8 +1549,9 @@ def cmd_dry_run(args):
         "qualification_matrix": {
             "S1_to_S4": {"fixtures": ["F1", "F2", "F3"], "subjects": ["A", "B0", "B1"]},
             "S5": {"fixtures": ["F1", "F2"], "subjects": ["A", "B"], "dedicated_roots": ["s5_A", "s5_B"]},
+            "micro": {"dedicated_roots": ["micro_A", "micro_B"], "p1_peak_samples": P1_PEAK_SAMPLE_COUNT},
         },
-        "effective_cache_limit_gb": effective_cache_limit_gb(),
+        "effective_cache_limit_gb": cache_limit_gb,
         "sampler_source": str(SAMPLER_SOURCE),
         "sampler_exists": SAMPLER_SOURCE.is_file(),
         "golden_script": str(GOLDEN_SCRIPT),
@@ -1439,7 +1566,7 @@ def cmd_dry_run(args):
             "B0": {"xbb_path": str(args.xbb), "executable": os.access(args.xbb, os.X_OK),
                    "env": {"XBB_GOVERNOR": "0", "XBB_CAS": "0"}},
             "B1": {"xbb_path": str(args.xbb), "executable": os.access(args.xbb, os.X_OK),
-                   "env": {"XBB_CAS": "1", "XBB_CACHE_LIMIT_GB": str(effective_cache_limit_gb())}},
+                   "env": {"XBB_CAS": "1", "XBB_CACHE_LIMIT_GB": str(cache_limit_gb)}},
         },
         "fixtures": {
             "F1": {"name": "xcode-badass-build", "commit": f1_commit, "selected": "F1" in args.fixtures},
@@ -1451,8 +1578,9 @@ def cmd_dry_run(args):
         "pairs_per_scenario": args.pairs,
         "alternating_orders": orders,
         "s5_orders": s5_orders,
-        "output_path": str(args.output),
-        "private_out": str(args.private_out) if args.private_out else None,
+        "output_path": str(output_path),
+        "private_out": str(private_out) if private_out else None,
+        "overwrite": args.overwrite,
         "idle_gate_snapshot": {
             "passed": gate["passed"],
             "failing_checks": [k for k, v in gate["checks"].items() if not v["passed"]],
@@ -1470,25 +1598,29 @@ def cmd_dry_run(args):
         print(f"  F3:          RunnersHeart available={f3_info['available']} (selected={'F3' in args.fixtures})")
         print(f"  scenarios:   {', '.join(args.scenarios)} (pairs={args.pairs}, include_cold_zero={args.include_cold_zero})")
         print(f"  orders:      {orders}")
-        print(f"  output:      {args.output}")
+        print(f"  output:      {output_path} (overwrite={args.overwrite})")
         print(f"  idle_gate:   {'PASS' if gate['passed'] else 'FAIL'} (failing={plan['idle_gate_snapshot']['failing_checks']})")
     return 0
 
 
+def _write_incomplete_stub(output_path, private_out, started_at, reason):
+    stub = {
+        "schema_version": 3,
+        "started_at": started_at,
+        "completed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "status": "incomplete",
+        "session_invalid": True,
+        "session_invalid_reason": reason,
+    }
+    write_json_atomic(output_path, stub)
+    if private_out is not None:
+        write_json_atomic(private_out, stub, mode=0o600)
+
+
 def cmd_run(args):
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    scratch_base = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
-    output_path = assert_not_live_eyebuild_path(args.output, "--output")
-    assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
-    assert_not_live_eyebuild_path(args.xbb, "--xbb")
-    assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart")
-    private_out = None
-    if args.private_out:
-        private_out = assert_not_live_eyebuild_path(args.private_out, "--private-out")
-        if private_out == output_path:
-            raise RuntimeError("--private-out must be distinct from --output")
-
-    cache_limit_gb = effective_cache_limit_gb()
+    scratch_base, output_path, private_out = validate_all_cli_paths(args)
+    cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
 
     if args.pairs < 6:
         raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
@@ -1497,7 +1629,27 @@ def cmd_run(args):
     if not os.access(args.xbb, os.X_OK):
         raise RuntimeError(f"Subject B (xbb) not executable: {args.xbb}")
 
-    wait_for_idle_or_fail(scratch_base, args.idle_wait_max)
+    # H5/H7: Refuse pre-existing --output / --private-out unless --overwrite is passed.
+    # With --overwrite, immediately replace any prior file with an INCOMPLETE stub so an aborted
+    # run can NEVER leave a stale PASS artifact behind!
+    for label, p in (("--output", output_path), ("--private-out", private_out)):
+        if p is not None and (p.exists() or p.is_symlink()):
+            if not args.overwrite:
+                raise RuntimeError(
+                    f"Refusing to overwrite existing {label} path {p} (use a fresh filename or pass --overwrite)"
+                )
+    if args.overwrite:
+        _write_incomplete_stub(
+            output_path, private_out, started_at,
+            "run initialized with --overwrite; did not complete",
+        )
+
+    try:
+        wait_for_idle_or_fail(scratch_base, args.idle_wait_max)
+    except BenchmarkIncompleteError as exc:
+        if args.overwrite:
+            _write_incomplete_stub(output_path, private_out, started_at, str(exc))
+        raise
 
     scratch_base.mkdir(parents=True, exist_ok=True)
     session_dir = Path(tempfile.mkdtemp(prefix="xbb-bench-host-", dir=scratch_base))
@@ -1532,42 +1684,63 @@ def cmd_run(args):
         sampler_bin = compile_sampler(session_dir)
         subjects = stage_subjects(session_dir, args.subject_a, args.xbb, cache_limit_gb)
 
-        # H5 & H7: Strict cutover golden parity run with structured JSON receipt
+        # H5/H7/M6: Strict cutover golden parity run with 300 s timeout, mandatory receipt, and exit/digest reconciliation.
         receipt_path = session_dir / "golden-receipt.json"
-        golden_proc = subprocess.run(
-            ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
-             subjects["s5_B"]["bin"], subjects["A"]["bin"]],
-            env=sanitized_child_env({}, isolated_tmpdir=child_tmp),
-            capture_output=True, text=True,
-        )
-        if receipt_path.is_file():
-            golden_rec = json.loads(receipt_path.read_text())
-        else:
-            golden_rec = {
-                "ran": True,
-                "strict_mode": True,
-                "allow_busy_host": False,
-                "busy_host": golden_proc.returncode == 2,
-                "passed": False,
-                "exit_code": golden_proc.returncode,
-                "qualifies_cutover": False,
-                "failure_kind": "busy_host" if golden_proc.returncode == 2 else "error",
-                "candidate_sha256": subjects["sha_b_before"],
-            }
-        golden_rec["command"] = f"bash Scripts/host-golden.sh {subjects['s5_B']['bin']} {subjects['A']['bin']}"
+        try:
+            golden_proc = subprocess.run(
+                ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
+                 subjects["micro_B"]["bin"], subjects["micro_A"]["bin"]],
+                env=sanitized_child_env({}, isolated_tmpdir=child_tmp),
+                capture_output=True, text=True, timeout=300,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise BenchmarkIncompleteError(f"host-golden.sh timed out (>300s): {exc}") from exc
 
-        # H5: Stop early on strict golden failure, persisting the strict failure record.
-        if golden_rec["exit_code"] == 1 and not golden_rec["busy_host"]:
+        if not receipt_path.is_file():
+            raise BenchmarkIncompleteError(
+                f"host-golden.sh (rc={golden_proc.returncode}) exited without writing structured receipt at {receipt_path}"
+            )
+        try:
+            golden_rec = json.loads(receipt_path.read_text())
+        except Exception as exc:
+            raise BenchmarkIncompleteError(f"Malformed host-golden.sh receipt JSON: {exc}") from exc
+
+        if type(golden_rec.get("exit_code")) is not int or golden_rec["exit_code"] != golden_proc.returncode:
+            raise BenchmarkIncompleteError(
+                f"host-golden.sh receipt exit_code={golden_rec.get('exit_code')!r} != subprocess rc={golden_proc.returncode}"
+            )
+        if golden_rec.get("candidate_sha256") != subjects["sha_b_before"]:
+            raise BenchmarkIncompleteError(
+                f"host-golden.sh receipt candidate_sha256 ({golden_rec.get('candidate_sha256')}) != staged B ({subjects['sha_b_before']})"
+            )
+        if golden_rec.get("reference_sha256") != subjects["sha_a_before"]:
+            raise BenchmarkIncompleteError(
+                f"host-golden.sh receipt reference_sha256 ({golden_rec.get('reference_sha256')}) != staged A ({subjects['sha_a_before']})"
+            )
+        golden_rec["command"] = f"bash Scripts/host-golden.sh {subjects['micro_B']['bin']} {subjects['micro_A']['bin']}"
+
+        # H5: Stop early with exit 1 ONLY on explicit strict parity/latency failure; treat infra_error/busy_host as exit 2.
+        is_strict_c4_fail = (
+            golden_rec.get("strict_mode") is True
+            and golden_rec.get("allow_busy_host") is False
+            and golden_rec.get("busy_host") is False
+            and golden_rec.get("exit_code") == 1
+            and golden_rec.get("passed") is False
+            and golden_rec.get("failure_kind") in ("parity_fail", "latency_fail")
+        )
+        if is_strict_c4_fail:
             fail_payload = {
                 "schema_version": 3,
                 "started_at": started_at,
                 "completed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "golden_parity": golden_rec,
             }
+            if private_out is not None:
+                write_json_atomic(private_out, fail_payload, mode=0o600)
             write_json_atomic(output_path, redact_for_publication(fail_payload))
             print(f"Strict host-golden.sh failed ({golden_rec['failure_kind']}); stopped early -> {output_path}", file=sys.stderr)
             return 1
-        if not golden_rec["qualifies_cutover"]:
+        if not golden_rec.get("qualifies_cutover") or golden_rec.get("failure_kind") != "pass":
             raise BenchmarkIncompleteError(f"host-golden.sh did not qualify for cutover: {golden_rec}")
 
         micro = run_micro_benchmarks(sampler_bin, subjects, session_dir, scratch_base, args.idle_wait_max, child_tmp)
@@ -1601,6 +1774,7 @@ def cmd_run(args):
                     cold_zero_info[sk] = rec
 
             # Checked warm-up per subject; capture B1 after_warmup_bytes right after warm-up (M5)
+            b1_warmup_cache_bytes = 0
             for sk in subjs_list:
                 w_rec, _ = execute_one_build(
                     sampler_bin, fix, sk, subjects[sk], "warmup-s1", f_dir,
@@ -1608,9 +1782,11 @@ def cmd_run(args):
                 )
                 if w_rec["correctness"]["exit_code"] != 0 or not w_rec["correctness"]["product_ok"]:
                     raise BenchmarkIncompleteError(f"{fix} warmup failed for {sk}")
+                if sk == "B1":
+                    b1_warmup_cache_bytes = w_rec["cache_bytes"]
 
             b1_cache_after_warmup = du_bytes(subjects["B1"]["root"] / ".cache")
-            b1_max_cache_bytes = b1_cache_after_warmup
+            b1_max_cache_bytes = max(b1_cache_after_warmup, b1_warmup_cache_bytes)
 
             # S1: cold w/ warm pools (H2: never retry on post-build discard -> exit 2)
             s1_purposes = {}
@@ -1626,7 +1802,7 @@ def cmd_run(args):
                             session_dir / f"{fix}-s1-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                         )
                         if sk == "B1":
-                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
                         ps[sk] = rec
                         prods[sk] = prod
                         s1_purposes[sk] = purpose
@@ -1645,10 +1821,11 @@ def cmd_run(args):
                     session_invalid_reasons.append(f"{fix}.S1 A spread {a_spread * 100:.2f}% > 10%")
                 scenarios_out[fix]["S1"] = {"pairs": s1_pairs, "a_s1_spread": a_spread, "cold_zero_info": cold_zero_info}
 
-            # S2: 1-file incremental + verified odd-S2 revert rebuild before S3 (H2)
+            # S2: 1-file incremental + verified odd-S2 revert rebuild before S3 (H2, M5)
             if "S2" in args.scenarios:
                 s2_pairs = []
                 last_edited = False
+                s2_rebalance_b1_cache = None
                 for idx, order in enumerate(orders):
                     edited = (idx % 2 == 0)
                     active_commit = apply_s2_state(fix, co, edited)
@@ -1663,7 +1840,7 @@ def cmd_run(args):
                             marker_expected=edited,
                         )
                         if sk == "B1":
-                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
                         ps[sk] = rec
                         prods[sk] = prod
                     row = {"pair_index": idx, "order": order, "samples": ps}
@@ -1682,12 +1859,18 @@ def cmd_run(args):
                             session_dir / f"{fix}-s2-rebalance-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                             marker_expected=False,
                         )
+                        if sk == "B1":
+                            s2_rebalance_b1_cache = r_rec["cache_bytes"]
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, r_rec["cache_bytes"])
                         c = r_rec["correctness"]
                         if c["exit_code"] != 0 or not c["product_ok"] or c.get("marker_present") is not False:
                             raise BenchmarkIncompleteError(
                                 f"{fix} odd-S2 revert verification failed for {sk}: {c}"
                             )
-                scenarios_out[fix]["S2"] = {"pairs": s2_pairs}
+                scenarios_out[fix]["S2"] = {
+                    "pairs": s2_pairs,
+                    "s2_rebalance_b1_cache_bytes": s2_rebalance_b1_cache,
+                }
 
             # S3: true no-op on verified reverted+built baseline
             if "S3" in args.scenarios:
@@ -1702,7 +1885,7 @@ def cmd_run(args):
                             session_dir / f"{fix}-s3-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                         )
                         if sk == "B1":
-                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
+                            b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
                         ps[sk] = rec
                         prods[sk] = prod
                     row = {"pair_index": idx, "order": order, "samples": ps}
@@ -1733,7 +1916,7 @@ def cmd_run(args):
                                 session_dir / f"{fix}-s4-{idx}-{sk}.log", scratch_base, args.idle_wait_max, child_tmp,
                             )
                             if sk == "B1":
-                                b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_total_bytes"])
+                                b1_max_cache_bytes = max(b1_max_cache_bytes, rec["cache_bytes"])
                             ps[sk] = rec
                             prods[sk] = prod
                         row = {"pair_index": idx, "order": order, "samples": ps}
@@ -1753,11 +1936,15 @@ def cmd_run(args):
             scenarios_out[fix]["cache_after_s4_bytes"] = b1_cache_after_s4
             scenarios_out[fix]["max_observed_cache_bytes"] = b1_max_cache_bytes
 
-        # S5: contended two-seat pair in fresh dedicated s5_A/s5_B roots
+        # H1/H4: Always select specifically ("F1", "F2") for S5 regardless of --fixtures CLI order.
         s5_out = {}
         if "S5" in args.scenarios and len(selected_fixtures) >= 2:
+            if "F1" in selected_fixtures and "F2" in selected_fixtures:
+                s5_fixtures_pair = ["F1", "F2"]
+            else:
+                s5_fixtures_pair = selected_fixtures[:2]
             s5_out = run_contended_s5(
-                sampler_bin, subjects, checkouts, selected_fixtures[:2],
+                sampler_bin, subjects, checkouts, s5_fixtures_pair,
                 args.pairs, session_dir, scratch_base, args.idle_wait_max, child_tmp,
             )
 
@@ -1819,6 +2006,10 @@ def cmd_run(args):
             print(f"Session invalid: {'; '.join(session_invalid_reasons)}", file=sys.stderr)
             return 2
         return 0
+    except BenchmarkIncompleteError as exc:
+        if args.overwrite:
+            _write_incomplete_stub(output_path, private_out, started_at, str(exc))
+        raise
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
@@ -1844,6 +2035,8 @@ def parse_args():
     parser.add_argument("--scenarios", nargs="+", choices=("S1", "S2", "S3", "S4", "S5"),
                         default=["S1", "S2", "S3", "S4", "S5"])
     parser.add_argument("--pairs", type=int, default=6, help="Measured pairs per scenario (minimum 6)")
+    parser.add_argument("--cache-limit-gb", type=int, default=None,
+                        help=f"Optional integer GiB cap (1..{MAX_CACHE_LIMIT_GB}, overrides XBB_CACHE_LIMIT_GB)")
     parser.add_argument("--include-cold-zero", action="store_true", help="Record extra isolated cold-zero S1 info sample")
     parser.add_argument("--runners-heart", type=Path, default=DEFAULT_RUNNERS_HEART, help="Path to RunnersHeart repo for F3")
     parser.add_argument("--volume", type=Path, default=DEFAULT_BUILD_VOLUME, help="Legacy alias; free space checks --scratch-base")
@@ -1854,6 +2047,8 @@ def parse_args():
                         help="Output redacted publication JSON path under Benchmarks/Host/")
     parser.add_argument("--private-out", "--private-output", dest="private_out", type=Path, default=None,
                         help="Optional distinct path for 0600 unredacted reproducible JSON record")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Allow overwriting pre-existing --output/--private-out (writes an INCOMPLETE stub before running)")
     parser.add_argument("--keep-scratch", action="store_true", help="Retain temporary private EYEBUILD_ROOTs")
     parser.add_argument("--json", action="store_true", help="Emit JSON for --check-idle / --dry-run")
     return parser.parse_args()
