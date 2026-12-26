@@ -1,6 +1,8 @@
 import Foundation
 
 public enum InsightCommands {
+    private static let textFindingsLimit = 15
+
     public static func run(_ parsed: ParsedCLI, _ context: HostContext) -> Int32? {
         do {
             switch parsed.command {
@@ -31,6 +33,7 @@ public enum InsightCommands {
                 let now = Date().timeIntervalSince1970
                 let since = now - Double(max(days, 0)) * 86400
                 let cutoff = now - 3 * 86400
+                let maxFindings: Int? = json ? nil : textFindingsLimit
                 // Pin historical statistics and cached size rows in a single read snapshot,
                 // ending the transaction before filesystem walks or live PID probes.
                 let snapshot = reader?.readHistoricalSnapshot(
@@ -38,7 +41,8 @@ public enum InsightCommands {
                     since: since,
                     cutoff: cutoff,
                     now: now,
-                    includeCachedSizes: true
+                    includeCachedSizes: true,
+                    maxFindings: maxFindings
                 )
                 let dirs = (try? Paths.managedDirectories(config: context.config, projectFilter: scope)) ?? []
                 let sizes = AgenticViews.resolveDirectorySizes(dirs: dirs, cachedSizes: snapshot?.cachedSizes ?? [:])
@@ -47,6 +51,7 @@ public enum InsightCommands {
                     projectFilter: scope,
                     managedDirs: dirs,
                     dirSizes: sizes,
+                    maxFindings: maxFindings,
                     now: now
                 )
                 writeStdout(AgenticViews.formatInsights(items, json: json) + "\n")
@@ -101,12 +106,16 @@ public enum AgenticViews {
         allowedRoot: String? = nil
     ) -> String {
         guard let r = run else { return json ? "null" : "no recorded runs" }
-        let log = mode == .log ? RingLogReader.tail(
-            r.logPath,
-            count: logLines,
-            allowedRoot: allowedRoot,
-            expectedRunId: r.id > 0 ? r.id : nil
-        ) : nil
+        let log: String?
+        if mode == .log {
+            if let allowedRoot, r.id > 0 {
+                log = RingLogReader.tail(r.logPath, count: logLines, allowedRoot: allowedRoot, expectedRunId: r.id)
+            } else {
+                log = "log unavailable"
+            }
+        } else {
+            log = nil
+        }
         let errors = Dictionary(grouping: failures, by: \.fingerprint).compactMap { _, group -> FailureRecord? in
             guard let f = group.first else { return nil }
             return FailureRecord(
@@ -147,13 +156,22 @@ public enum AgenticViews {
         }.joined(separator: "\n")
     }
 
-    private static func top(_ totals: [String: Int], unit: String = "") -> String {
-        totals.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
-            .prefix(3).map { "\($0.key)=\($0.value)\(unit)" }.joined(separator: ", ")
-    }
-
     private static func formatTopEntries(_ entries: [InsightLedgerReader.TopEntry], unit: String = "") -> String {
         entries.prefix(3).map { "\($0.name)=\($0.total)\(unit)" }.joined(separator: ", ")
+    }
+
+    private static func insightRank(_ severity: Severity) -> Int {
+        switch severity {
+        case .fail: return 0
+        case .warn: return 1
+        case .info: return 2
+        case .ok: return 3
+        }
+    }
+
+    private static func precedes(_ lhs: InsightItem, _ rhs: InsightItem) -> Bool {
+        (insightRank(lhs.severity), lhs.project ?? "", lhs.category, lhs.evidence) <
+        (insightRank(rhs.severity), rhs.project ?? "", rhs.category, rhs.evidence)
     }
 
     static func resolveDirectorySizes(
@@ -200,6 +218,7 @@ public enum AgenticViews {
             days: days,
             managedDirs: managedDirs,
             dirSizes: dirSizes,
+            maxFindings: nil,
             now: now
         )
     }
@@ -210,6 +229,7 @@ public enum AgenticViews {
         days: Int,
         managedDirs: [ManagedDirectory],
         dirSizes: [String: Int64],
+        maxFindings: Int? = nil,
         now: Double = Date().timeIntervalSince1970,
         onAfterCountsBeforeMedians: (() -> Void)? = nil
     ) -> [InsightItem] {
@@ -221,6 +241,7 @@ public enum AgenticViews {
             cutoff: cutoff,
             now: now,
             includeCachedSizes: false,
+            maxFindings: maxFindings,
             onAfterCountsBeforeMedians: onAfterCountsBeforeMedians
         )
         return computeInsights(
@@ -228,6 +249,7 @@ public enum AgenticViews {
             projectFilter: projectFilter,
             managedDirs: managedDirs,
             dirSizes: dirSizes,
+            maxFindings: maxFindings,
             now: now
         )
     }
@@ -237,6 +259,7 @@ public enum AgenticViews {
         projectFilter: String?,
         managedDirs: [ManagedDirectory],
         dirSizes: [String: Int64],
+        maxFindings: Int? = nil,
         now: Double = Date().timeIntervalSince1970
     ) -> [InsightItem] {
         let statsByProject = snapshot?.projectStats ?? [:]
@@ -246,6 +269,9 @@ public enum AgenticViews {
         )
 
         var items = [InsightItem]()
+        func appendFinding(_ item: InsightItem) {
+            InsightLedgerReader.insertBounded(item, into: &items, limit: maxFindings, precedes: precedes)
+        }
 
         for project in Set(statsByProject.keys).union(dirsByProject.keys).sorted() {
             let stats = statsByProject[project]
@@ -257,7 +283,7 @@ public enum AgenticViews {
             let scope = (try? Paths.validateName(project)) != nil ? " -p " + project : ""
 
             func add(_ category: String, _ severity: Severity, _ summary: String, _ evidence: String, _ action: String) {
-                items.append(InsightItem(
+                appendFinding(InsightItem(
                     category: category,
                     severity: severity,
                     project: project,
@@ -273,7 +299,7 @@ public enum AgenticViews {
                         "thrash",
                         .fail,
                         "Repeated build failure",
-                        "\(hit.count)× in \(hit.spanMinutes)m, fp=\(hit.fp)",
+                        hit.evidence,
                         "eyebuild last" + (hit.purpose.map { " " + $0 } ?? "") + " --errors" + scope
                     )
                 }
@@ -303,12 +329,12 @@ public enum AgenticViews {
 
             let p95 = snapshot?.lockWaitP95[project] ?? 0
             if waitTotal > 30_000 || p95 > 15_000 {
-                let byAgent = snapshot?.lockWaitByAgent[project] ?? [:]
+                let topAgents = snapshot?.topLockWaitAgents[project] ?? []
                 add(
                     "lock_contention",
                     .warn,
                     "Build lock contention",
-                    "total \(waitTotal)ms, p95 \(p95)ms, " + top(byAgent, unit: "ms"),
+                    "total \(waitTotal)ms, p95 \(p95)ms, " + formatTopEntries(topAgents, unit: "ms"),
                     "Use read-only queries or batch commands with eyebuild lock batch" + scope + " -- ./build.sh"
                 )
             }
@@ -319,7 +345,7 @@ public enum AgenticViews {
                         "duration_regression",
                         .warn,
                         "Slower builds for \(reg.signature)",
-                        "median \(reg.baselineMedian)ms → \(reg.currentMedian)ms (n=\(reg.baselineCount)/\(reg.currentCount))",
+                        reg.evidence,
                         "eyebuild history -n 20" + scope
                     )
                 }
@@ -347,18 +373,19 @@ public enum AgenticViews {
         }
 
         if let snapshot {
-            items.append(contentsOf: InsightLedgerReader.contentionFindings(
+            for item in InsightLedgerReader.contentionFindings(
                 waiters: snapshot.liveWaiterCandidates,
                 leases: snapshot.liveLeaseCandidates,
                 now: now
-            ))
+            ) {
+                appendFinding(item)
+            }
         }
 
-        let rank: [Severity: Int] = [.fail: 0, .warn: 1, .info: 2, .ok: 3]
-        return items.sorted {
-            (rank[$0.severity, default: 3], $0.project ?? "", $0.category, $0.evidence) <
-            (rank[$1.severity, default: 3], $1.project ?? "", $1.category, $1.evidence)
+        if maxFindings != nil {
+            return items
         }
+        return items.sorted(by: precedes)
     }
 
     public static func formatInsights(_ items: [InsightItem], json: Bool) -> String {

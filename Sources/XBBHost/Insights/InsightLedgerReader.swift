@@ -322,6 +322,28 @@ final class InsightLedgerReader {
         return sizes
     }
 
+    // MARK: - Bounded Insertion Helper
+
+    /// Inserts `item` into `buffer` keeping it sorted ascending by `precedes` and bounded to `limit`.
+    static func insertBounded<T>(_ item: T, into buffer: inout [T], limit: Int?, precedes: (T, T) -> Bool) {
+        if let limit {
+            guard limit > 0 else { return }
+            if buffer.count == limit, let last = buffer.last, !precedes(item, last) {
+                return
+            }
+            var idx = buffer.count
+            while idx > 0 && precedes(item, buffer[idx - 1]) {
+                idx -= 1
+            }
+            buffer.insert(item, at: idx)
+            if buffer.count > limit {
+                buffer.removeLast()
+            }
+        } else {
+            buffer.append(item)
+        }
+    }
+
     // MARK: - Streamed / SQL-Aggregated `insights` Queries
 
     struct ProjectStats {
@@ -339,6 +361,8 @@ final class InsightLedgerReader {
         let count: Int
         let spanMinutes: Int
         let purpose: String?
+
+        var evidence: String { "\(count)× in \(spanMinutes)m, fp=\(fp)" }
     }
 
     struct RegressionHit {
@@ -348,6 +372,8 @@ final class InsightLedgerReader {
         let baselineMedian: Int
         let currentCount: Int
         let currentMedian: Int
+
+        var evidence: String { "median \(baselineMedian)ms → \(currentMedian)ms (n=\(baselineCount)/\(currentCount))" }
     }
 
     struct TopEntry {
@@ -360,7 +386,7 @@ final class InsightLedgerReader {
         let coldMedians: [String: Int]
         let warmMedians: [String: Int]
         let lockWaitP95: [String: Int]
-        let lockWaitByAgent: [String: [String: Int]]
+        let topLockWaitAgents: [String: [TopEntry]]
         let thrashByProject: [String: [ThrashHit]]
         let regressionsByProject: [String: [RegressionHit]]
         let topWarningsByProject: [String: [TopEntry]]
@@ -376,6 +402,7 @@ final class InsightLedgerReader {
         cutoff: Double,
         now: Double,
         includeCachedSizes: Bool,
+        maxFindings: Int? = nil,
         onAfterCountsBeforeMedians: (() -> Void)? = nil
     ) -> HistoricalSnapshot? {
         withReadSnapshot {
@@ -385,7 +412,7 @@ final class InsightLedgerReader {
             var coldMedians = [String: Int]()
             var warmMedians = [String: Int]()
             var p95ByProject = [String: Int]()
-            var byAgent = [String: [String: Int]]()
+            var topAgents = [String: [TopEntry]]()
 
             for (project, s) in stats {
                 if s.coldCount > 0, let m = try medianDurationThrowing(project: project, since: since, now: now, warm: false, count: s.coldCount) {
@@ -398,18 +425,18 @@ final class InsightLedgerReader {
                     let p95 = try lockWaitP95Throwing(project: project, since: since, now: now, runCount: s.runCount)
                     p95ByProject[project] = p95
                     if s.lockWaitTotal > 30_000 || p95 > 15_000 {
-                        byAgent[project] = try lockWaitByAgentThrowing(project: project, since: since, now: now)
+                        topAgents[project] = try topLockWaitAgentsThrowing(project: project, since: since, now: now)
                     }
                 }
             }
 
             var thrashByProject = [String: [ThrashHit]]()
-            for hit in try thrashHitsThrowing(projectFilter: projectFilter, since: since, now: now) {
+            for hit in try thrashHitsThrowing(projectFilter: projectFilter, since: since, now: now, maxFindings: maxFindings) {
                 thrashByProject[hit.project, default: []].append(hit)
             }
 
             var regressionsByProject = [String: [RegressionHit]]()
-            for hit in try regressionHitsThrowing(projectFilter: projectFilter, since: since, cutoff: cutoff, now: now) {
+            for hit in try regressionHitsThrowing(projectFilter: projectFilter, since: since, cutoff: cutoff, now: now, maxFindings: maxFindings) {
                 regressionsByProject[hit.project, default: []].append(hit)
             }
 
@@ -424,7 +451,7 @@ final class InsightLedgerReader {
                 coldMedians: coldMedians,
                 warmMedians: warmMedians,
                 lockWaitP95: p95ByProject,
-                lockWaitByAgent: byAgent,
+                topLockWaitAgents: topAgents,
                 thrashByProject: thrashByProject,
                 regressionsByProject: regressionsByProject,
                 topWarningsByProject: topWarnings,
@@ -511,24 +538,46 @@ final class InsightLedgerReader {
         return result
     }
 
-    func lockWaitByAgentThrowing(project: String, since: Double, now: Double) throws -> [String: Int] {
-        var totals = [String: Int]()
+    /// Selects only the top 3 agents by summed lock wait directly in SQLite (`temp_store=FILE`),
+    /// preserving exact `eyebuild` tie order (`total_wait DESC, agent ASC`).
+    func topLockWaitAgentsThrowing(project: String, since: Double, now: Double) throws -> [TopEntry] {
+        var entries = [TopEntry]()
         let sql = """
-            SELECT COALESCE(agent, 'unknown'), SUM(COALESCE(lock_wait_ms, 0))
-            FROM runs
-            WHERE started_at >= ? AND started_at <= ?
-              AND project = ?
-            GROUP BY COALESCE(agent, 'unknown')
+            WITH agent_totals AS (
+              SELECT
+                COALESCE(agent, 'unknown') AS agent_name,
+                SUM(COALESCE(lock_wait_ms, 0)) AS total_wait
+              FROM runs
+              WHERE started_at >= ? AND started_at <= ?
+                AND project = ?
+              GROUP BY COALESCE(agent, 'unknown')
+            )
+            SELECT agent_name, total_wait
+            FROM (
+              SELECT
+                agent_name,
+                total_wait,
+                ROW_NUMBER() OVER (ORDER BY total_wait DESC, agent_name ASC) AS rn
+              FROM agent_totals
+            )
+            WHERE rn <= 3
+            ORDER BY rn
             """
         try step(sql, [since, now, project]) { s in
-            totals[string(s, 0)] = Int(sqlite3_column_int64(s, 1))
+            entries.append(TopEntry(name: string(s, 0), total: Int(sqlite3_column_int64(s, 1))))
         }
-        return totals
+        return entries
     }
 
     /// Streams qualifying thrash candidates ordered by `(project, fp_set, started_at DESC, id DESC)`
-    /// using O(1) active tracker memory. Discards incomplete hits if `step` throws.
-    func thrashHitsThrowing(projectFilter: String?, since: Double, now: Double) throws -> [ThrashHit] {
+    /// using O(1) active tracker memory. When `maxFindings` is set (text mode), retains only the
+    /// top `maxFindings` hits matching the final sort order. Discards incomplete hits if `step` throws.
+    func thrashHitsThrowing(
+        projectFilter: String?,
+        since: Double,
+        now: Double,
+        maxFindings: Int? = nil
+    ) throws -> [ThrashHit] {
         let sql = """
             SELECT r.project, r.fp_set, r.started_at, r.purpose
             FROM runs r
@@ -564,7 +613,10 @@ final class InsightLedgerReader {
                 return
             }
             let minutes = Int((front.startedAt - lockedOldest) / 60)
-            hits.append(ThrashHit(project: proj, fp: fp, count: lockedCount, spanMinutes: minutes, purpose: front.purpose))
+            let hit = ThrashHit(project: proj, fp: fp, count: lockedCount, spanMinutes: minutes, purpose: front.purpose)
+            Self.insertBounded(hit, into: &hits, limit: maxFindings) { lhs, rhs in
+                (lhs.project, lhs.evidence) < (rhs.project, rhs.evidence)
+            }
             resolved = true
             candidates.removeAll(keepingCapacity: true)
         }
@@ -614,12 +666,13 @@ final class InsightLedgerReader {
     }
 
     /// Computes all per-signature baseline and current medians in a single window-function pass
-    /// and returns only regressions exceeding 1.3× baseline.
+    /// and returns only regressions exceeding 1.3× baseline (bounded to `maxFindings` for text mode).
     func regressionHitsThrowing(
         projectFilter: String?,
         since: Double,
         cutoff: Double,
-        now: Double
+        now: Double,
+        maxFindings: Int? = nil
     ) throws -> [RegressionHit] {
         let sql = """
             WITH ranked AS (
@@ -670,40 +723,66 @@ final class InsightLedgerReader {
             """
         var hits = [RegressionHit]()
         try step(sql, [cutoff, cutoff, cutoff, since, now, projectFilter, projectFilter]) { s in
-            hits.append(RegressionHit(
+            let hit = RegressionHit(
                 project: string(s, 0),
                 signature: string(s, 1),
                 baselineCount: Int(sqlite3_column_int64(s, 2)),
                 baselineMedian: Int(sqlite3_column_int64(s, 3)),
                 currentCount: Int(sqlite3_column_int64(s, 4)),
                 currentMedian: Int(sqlite3_column_int64(s, 5))
-            ))
+            )
+            Self.insertBounded(hit, into: &hits, limit: maxFindings) { lhs, rhs in
+                (lhs.project, lhs.evidence) < (rhs.project, rhs.evidence)
+            }
         }
         return hits
     }
 
     /// Aggregates recurring warning codes directly in SQLite (`json_each`, disk-backed `temp_store=FILE`)
-    /// and returns only the top 3 per project so Swift working memory stays O(projects).
+    /// with strict lazy `CASE` object and field type guards so malformed JSON or primitive arrays never
+    /// abort the snapshot. Returns only the top 3 per project.
     func topRecurringWarningsThrowing(
         projectFilter: String?,
         since: Double,
         now: Double
     ) throws -> [String: [TopEntry]] {
         let sql = """
-            WITH run_codes AS (
+            WITH parsed_codes AS (
               SELECT
                 r.project AS project,
                 r.id AS run_id,
-                json_extract(j.value, '$.code') AS code,
-                SUM(CAST(json_extract(j.value, '$.count') AS INTEGER)) AS run_total
-              FROM runs r, json_each(CASE WHEN json_valid(r.top_codes_json) THEN r.top_codes_json ELSE '[]' END) j
+                CASE WHEN j.type = 'object' THEN
+                  CASE WHEN json_type(j.value, '$.code') = 'text' THEN
+                    CASE WHEN json_type(j.value, '$.count') = 'integer' THEN
+                      json_extract(j.value, '$.code')
+                    END
+                  END
+                END AS code,
+                CASE WHEN j.type = 'object' THEN
+                  CASE WHEN json_type(j.value, '$.code') = 'text' THEN
+                    CASE WHEN json_type(j.value, '$.count') = 'integer' THEN
+                      json_extract(j.value, '$.count')
+                    END
+                  END
+                END AS cnt
+              FROM runs r, json_each(
+                CASE
+                  WHEN json_valid(r.top_codes_json) = 1 AND json_type(r.top_codes_json) = 'array'
+                  THEN r.top_codes_json
+                  ELSE '[]'
+                END
+              ) j
               WHERE r.started_at >= ? AND r.started_at <= ?
                 AND (? IS NULL OR r.project = ?)
                 AND r.top_codes_json IS NOT NULL
                 AND r.top_codes_json <> ''
                 AND r.top_codes_json <> '[]'
-                AND json_extract(j.value, '$.code') IS NOT NULL
-              GROUP BY r.project, r.id, json_extract(j.value, '$.code')
+            ),
+            run_codes AS (
+              SELECT project, run_id, code, SUM(cnt) AS run_total
+              FROM parsed_codes
+              WHERE code IS NOT NULL AND cnt IS NOT NULL AND cnt >= 0
+              GROUP BY project, run_id, code
             ),
             code_totals AS (
               SELECT
@@ -737,32 +816,64 @@ final class InsightLedgerReader {
     }
 
     /// Aggregates slow build phases directly in SQLite (`json_each`, disk-backed `temp_store=FILE`)
-    /// and returns only the top 3 per project so Swift working memory stays O(projects).
+    /// with strict lazy `CASE` object and field type guards so malformed JSON or primitive arrays never
+    /// abort the snapshot. Returns only the top 3 per project.
     func topSlowStepsThrowing(
         projectFilter: String?,
         since: Double,
         now: Double
     ) throws -> [String: [TopEntry]] {
         let sql = """
-            SELECT project, step_name, total_ms
-            FROM (
+            WITH parsed_steps AS (
               SELECT
                 r.project AS project,
-                json_extract(j.value, '$.name') AS step_name,
-                SUM(CAST(json_extract(j.value, '$.durationMs') AS INTEGER)) AS total_ms,
-                ROW_NUMBER() OVER (
-                  PARTITION BY r.project
-                  ORDER BY SUM(CAST(json_extract(j.value, '$.durationMs') AS INTEGER)) DESC,
-                           json_extract(j.value, '$.name') ASC
-                ) AS rn
-              FROM runs r, json_each(CASE WHEN json_valid(r.slow_steps_json) THEN r.slow_steps_json ELSE '[]' END) j
+                CASE WHEN j.type = 'object' THEN
+                  CASE WHEN json_type(j.value, '$.name') = 'text' THEN
+                    CASE WHEN json_type(j.value, '$.durationMs') = 'integer' THEN
+                      json_extract(j.value, '$.name')
+                    END
+                  END
+                END AS step_name,
+                CASE WHEN j.type = 'object' THEN
+                  CASE WHEN json_type(j.value, '$.name') = 'text' THEN
+                    CASE WHEN json_type(j.value, '$.durationMs') = 'integer' THEN
+                      json_extract(j.value, '$.durationMs')
+                    END
+                  END
+                END AS duration_ms
+              FROM runs r, json_each(
+                CASE
+                  WHEN json_valid(r.slow_steps_json) = 1 AND json_type(r.slow_steps_json) = 'array'
+                  THEN r.slow_steps_json
+                  ELSE '[]'
+                END
+              ) j
               WHERE r.started_at >= ? AND r.started_at <= ?
                 AND (? IS NULL OR r.project = ?)
                 AND r.slow_steps_json IS NOT NULL
                 AND r.slow_steps_json <> ''
                 AND r.slow_steps_json <> '[]'
-                AND json_extract(j.value, '$.name') IS NOT NULL
-              GROUP BY r.project, json_extract(j.value, '$.name')
+            ),
+            step_totals AS (
+              SELECT
+                project,
+                step_name,
+                SUM(duration_ms) AS total_ms
+              FROM parsed_steps
+              WHERE step_name IS NOT NULL AND duration_ms IS NOT NULL AND duration_ms >= 0
+              GROUP BY project, step_name
+            )
+            SELECT project, step_name, total_ms
+            FROM (
+              SELECT
+                project,
+                step_name,
+                total_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY project
+                  ORDER BY total_ms DESC, step_name ASC
+                ) AS rn
+              FROM step_totals
             )
             WHERE rn <= 3
             ORDER BY project, rn

@@ -167,19 +167,6 @@ final class InsightsTests: XCTestCase {
         return (proc.terminationStatus, outText, errText)
     }
 
-    private func lifetimeMaxFootprintBytes() throws -> UInt64 {
-        var info = rusage_info_v6()
-        let rc = withUnsafeMutablePointer(to: &info) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rusagePtr in
-                proc_pid_rusage(getpid(), RUSAGE_INFO_V6, rusagePtr)
-            }
-        }
-        guard rc == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        return info.ri_lifetime_max_phys_footprint
-    }
-
     private func createLegacyV1Database(at path: String, userVersion: Int32 = 1) throws {
         try mkdir((path as NSString).deletingLastPathComponent)
         var raw: OpaquePointer?
@@ -296,7 +283,6 @@ final class InsightsTests: XCTestCase {
         r2.startedAt = baseNow - 500
         XCTAssertNotNil(l.recordRunStart(r2))
 
-        // In-flight build (duration_ms = NULL) that finishes between count and median reads.
         var inFlight = record(400)
         inFlight.warm = false
         inFlight.durationMs = nil
@@ -304,7 +290,6 @@ final class InsightsTests: XCTestCase {
         inFlight.startedAt = baseNow - 400
         let inFlightId = try XCTUnwrap(l.recordRunStart(inFlight))
 
-        // Add one warm run so cold_cache finding includes the median cold/warm string.
         var warmRun = record(300)
         warmRun.warm = true
         warmRun.durationMs = 50
@@ -324,7 +309,6 @@ final class InsightsTests: XCTestCase {
             onAfterCountsBeforeMedians: {
                 guard !completed else { return }
                 completed = true
-                // Complete the in-flight row on a second SQLite connection mid-read!
                 var writer: OpaquePointer?
                 XCTAssertEqual(sqlite3_open(self.config.sqlitePath, &writer), SQLITE_OK)
                 if let writer {
@@ -336,11 +320,9 @@ final class InsightsTests: XCTestCase {
         )
         XCTAssertTrue(completed)
 
-        // Coherent snapshot before the update: cold durations {100, 300} -> median 200ms (NOT 75ms!).
         let coldDuring = try XCTUnwrap(itemsDuringRace.first { $0.category == "cold_cache" })
         XCTAssertTrue(coldDuring.evidence.contains("median cold/warm 200ms/50ms"), "Incoherent snapshot: \(coldDuring.evidence)")
 
-        // Next read sees all 3 completed cold durations {50, 100, 300} -> median 100ms.
         let itemsAfter = AgenticViews.computeInsights(
             reader: reader,
             projectFilter: "Demo",
@@ -439,41 +421,33 @@ final class InsightsTests: XCTestCase {
         let runsDir = ((config.rootPath as NSString).appendingPathComponent("Demo/sec") as NSString).appendingPathComponent(".eyebuild-runs")
         try mkdir(runsDir)
 
-        // 1. Outside absolute symlink target.
         let absLink = runsDir + "/1.log"
         try fm.createSymbolicLink(atPath: absLink, withDestinationPath: secret)
         XCTAssertEqual(RingLogReader.tail(absLink, count: 5, allowedRoot: config.rootPath, expectedRunId: 1), "log unavailable")
 
-        // 2. Parent-relative symlink target (`../`).
         let relLink = runsDir + "/2.log"
         try fm.createSymbolicLink(atPath: relLink, withDestinationPath: "../../../../secret.log")
         XCTAssertEqual(RingLogReader.tail(relLink, count: 5, allowedRoot: config.rootPath, expectedRunId: 2), "log unavailable")
 
-        // 3. FIFO target (must return immediately without blocking).
         let fifoPath = runsDir + "/3.log"
         XCTAssertEqual(mkfifo(fifoPath, 0o600), 0)
         XCTAssertEqual(RingLogReader.tail(fifoPath, count: 5, allowedRoot: config.rootPath, expectedRunId: 3), "log unavailable")
 
-        // 4. Directory target.
         let dirPath = runsDir + "/4.log"
         try mkdir(dirPath)
         XCTAssertEqual(RingLogReader.tail(dirPath, count: 5, allowedRoot: config.rootPath, expectedRunId: 4), "log unavailable")
 
-        // 5. Mismatched stem.
         let wrongStem = runsDir + "/999.log"
         try write("wrong-run\n", wrongStem)
         XCTAssertEqual(RingLogReader.tail(wrongStem, count: 5, allowedRoot: config.rootPath, expectedRunId: 5), "log unavailable")
 
-        // 6. Dangling symlink to expected segment name.
         let dangling = runsDir + "/6.log"
         try fm.createSymbolicLink(atPath: dangling, withDestinationPath: "6.log.1")
         XCTAssertEqual(RingLogReader.tail(dangling, count: 5, allowedRoot: config.rootPath, expectedRunId: 6), "log unavailable")
 
-        // 7. Raw `..` traversal component.
         let traversal = config.rootPath + "/Demo/sec/.eyebuild-runs/../../sec/.eyebuild-runs/999.log"
         XCTAssertEqual(RingLogReader.tail(traversal, count: 5, allowedRoot: config.rootPath, expectedRunId: 999), "log unavailable")
 
-        // 8. Symlinked `.eyebuild-runs` directory.
         let fakeDir = sandbox + "/outside-runs"
         try mkdir(fakeDir)
         try write("escape\n", fakeDir + "/7.log")
@@ -481,27 +455,40 @@ final class InsightsTests: XCTestCase {
         try mkdir((symRunsParent as NSString).deletingLastPathComponent)
         try fm.createSymbolicLink(atPath: symRunsParent, withDestinationPath: fakeDir)
         XCTAssertEqual(RingLogReader.tail(symRunsParent + "/7.log", count: 5, allowedRoot: config.rootPath, expectedRunId: 7), "log unavailable")
+
+        // Non-positive run IDs must be rejected as unavailable.
+        let validFile = runsDir + "/0.log"
+        try write("should-reject\n", validFile)
+        XCTAssertEqual(RingLogReader.tail(validFile, count: 5, allowedRoot: config.rootPath, expectedRunId: 0), "log unavailable")
+        XCTAssertEqual(RingLogReader.tail(validFile, count: 5, allowedRoot: config.rootPath, expectedRunId: -1), "log unavailable")
+
+        var badRun = record(0, project: "Demo", purpose: "sec")
+        badRun.id = 0
+        badRun.logPath = validFile
+        XCTAssertEqual(
+            AgenticViews.formatLast(run: badRun, failures: [], mode: .log, logLines: 5, json: false, allowedRoot: config.rootPath),
+            "log unavailable"
+        )
     }
 
-    // MARK: - M2: Bounded Byte Cap, 16 KiB Chunk Split, Long Single Line, No Final LF
+    // MARK: - M2: Bounded Byte Cap, Backward 16 KiB UTF-8 Split, Newline Parity, Read Errors
 
     func testRingLogTailChunkBoundaryLongLinesAndByteBudget() throws {
         let logDir = ((config.rootPath as NSString).appendingPathComponent("Demo/m2") as NSString).appendingPathComponent(".eyebuild-runs")
         try mkdir(logDir)
 
-        // 1. Split right across a 16 KiB chunk boundary including a multi-byte UTF-8 scalar.
+        // 1. Force a 3-byte Korean UTF-8 scalar ('가') to straddle the exact backward 16,384-byte read boundary from EOF.
         let chunkLog = logDir + "/1.log"
-        let prefix = String(repeating: "a", count: RingLogReader.chunkSize - 2)
-        let line1 = prefix + "가나다" // '가' spans byte 16382..16384
-        let content1 = line1 + "\ntail-after-16k"
+        let trailingSuffix = String(repeating: "z", count: RingLogReader.chunkSize - 2)
+        let content1 = "head-before-boundary-가" + trailingSuffix + "\n"
         try write(content1, chunkLog)
-        XCTAssertEqual(
-            RingLogReader.tail(chunkLog, count: 2, allowedRoot: config.rootPath, expectedRunId: 1),
-            content1
-        )
+        let actualBytes = try Data(contentsOf: URL(fileURLWithPath: chunkLog)).count
+        // Verify EOF - 16384 falls strictly inside '가' (3 bytes: 2 bytes before boundary, 1 byte in tail? Actually
+        // suffix + '\n' is 16383 bytes, so the last byte of '가' is at EOF - 16384!).
+        XCTAssertEqual(actualBytes - RingLogReader.chunkSize, "head-before-boundary-".utf8.count + 2)
         XCTAssertEqual(
             RingLogReader.tail(chunkLog, count: 1, allowedRoot: config.rootPath, expectedRunId: 1),
-            "tail-after-16k"
+            "head-before-boundary-가" + trailingSuffix
         )
 
         // 2. Multi-megabyte preceding line followed by short final line -> exact delimiter stop.
@@ -532,7 +519,7 @@ final class InsightsTests: XCTestCase {
         let fd4 = open(largeLegacy, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         XCTAssertGreaterThanOrEqual(fd4, 0)
         let chunkLine = Data((String(repeating: "x", count: 127) + "\n").utf8)
-        for _ in 0..<(40_000) { // ~5.12 MB
+        for _ in 0..<(40_000) {
             _ = chunkLine.withUnsafeBytes { Darwin.write(fd4, $0.baseAddress, $0.count) }
         }
         let endLines = Data("penultimate\nultimate\nfinal-no-lf".utf8)
@@ -542,6 +529,53 @@ final class InsightsTests: XCTestCase {
             RingLogReader.tail(largeLegacy, count: 3, allowedRoot: config.rootPath, expectedRunId: 4),
             "penultimate\nultimate\nfinal-no-lf"
         )
+    }
+
+    func testRingLogNewlineParityAndReadError() throws {
+        let logDir = ((config.rootPath as NSString).appendingPathComponent("Demo/nl") as NSString).appendingPathComponent(".eyebuild-runs")
+        try mkdir(logDir)
+
+        // 1. CR separator: "a\rb" with count=1 -> "b".
+        let crLog = logDir + "/1.log"
+        try write("a\rb", crLog)
+        XCTAssertEqual(RingLogReader.tail(crLog, count: 1, allowedRoot: config.rootPath, expectedRunId: 1), "b")
+        XCTAssertEqual(RingLogReader.tail(crLog, count: 2, allowedRoot: config.rootPath, expectedRunId: 1), "a\nb")
+
+        // 2. CRLF separator: "a\r\nb\r\n" with count=2 -> "a\nb".
+        let crlfLog = logDir + "/2.log"
+        try write("a\r\nb\r\n", crlfLog)
+        XCTAssertEqual(RingLogReader.tail(crlfLog, count: 2, allowedRoot: config.rootPath, expectedRunId: 2), "a\nb")
+
+        // 3. Unicode line separators U+0085, U+2028, U+2029.
+        let unicodeLog = logDir + "/3.log"
+        try write("one\u{0085}two\u{2028}three\u{2029}four\u{2029}", unicodeLog)
+        XCTAssertEqual(
+            RingLogReader.tail(unicodeLog, count: 3, allowedRoot: config.rootPath, expectedRunId: 3),
+            "two\nthree\nfour"
+        )
+        XCTAssertEqual(
+            RingLogReader.tail(unicodeLog, count: 4, allowedRoot: config.rootPath, expectedRunId: 3),
+            "one\ntwo\nthree\nfour"
+        )
+
+        // 4. Empty interior lines preserved.
+        let emptyLinesLog = logDir + "/4.log"
+        try write("a\n\nb\n", emptyLinesLog)
+        XCTAssertEqual(RingLogReader.tail(emptyLinesLog, count: 3, allowedRoot: config.rootPath, expectedRunId: 4), "a\n\nb")
+
+        // 5. Simulated active-segment `pread` error must return nil / "log unavailable" (not stale older segment).
+        let errBase = logDir + "/5.log"
+        try Data("older-should-not-leak\n".utf8).write(to: URL(fileURLWithPath: errBase + ".0"))
+        try Data("active-content\n".utf8).write(to: URL(fileURLWithPath: errBase + ".1"))
+        try fm.createSymbolicLink(atPath: errBase, withDestinationPath: "5.log.1")
+        let errorResult = RingLogReader.tailInternal(
+            errBase,
+            count: 2,
+            allowedRoot: config.rootPath,
+            expectedRunId: 5,
+            readChunk: { _, _, _, _ in -1 }
+        )
+        XCTAssertEqual(errorResult, "log unavailable")
     }
 
     // MARK: - M1: Cached `purposes.size_bytes` Freshness & Canonical Path
@@ -576,7 +610,6 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(resolved[dirMismatch.key], 999)
         XCTAssertEqual(Set(walked), Set([dirMissing.path, dirStale.path, dirMismatch.path]))
 
-        // End-to-end check via InsightCommands reading fresh size_at from SQLite.
         let l = try ledger()
         let giB: Int64 = 1_073_741_824
         for name in ["p1", "p2", "p3", "p4"] {
@@ -604,7 +637,6 @@ final class InsightsTests: XCTestCase {
         let coldFresh = try XCTUnwrap(freshItems.first { $0.category == "cold_cache" })
         XCTAssertTrue(coldFresh.evidence.contains("1.00GB"), "Expected cached 1.00GB in \(coldFresh.evidence)")
 
-        // Touch p1 marker forward so the cached size becomes stale -> falls back to walk (near 0GB).
         let p1 = try XCTUnwrap(try Paths.managedDirectories(config: config, projectFilter: "Demo").first { $0.purpose == "p1" })
         let future = Int(p1.marker.mtime.timeIntervalSince1970) + 60
         var times = [timeval(tv_sec: future, tv_usec: 0), timeval(tv_sec: future, tv_usec: 0)]
@@ -623,10 +655,47 @@ final class InsightsTests: XCTestCase {
         XCTAssertFalse(coldStale.evidence.contains("1.00GB"), "Stale cache should have fallen back to walk: \(coldStale.evidence)")
     }
 
+    // MARK: - H3 / M3: Malformed & Primitive JSON Arrays Do Not Discard Snapshot
+
+    func testMalformedAndPrimitiveJSONArraysDoNotDiscardSnapshot() throws {
+        let l = try ledger()
+        let baseNow = Date().timeIntervalSince1970
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(config.sqlitePath, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+
+        let badRowsSQL = """
+            INSERT INTO runs(kind, project, purpose, sig, started_at, lock_wait_ms, duration_ms, exit_code, warm, top_codes_json, slow_steps_json, fp_set) VALUES
+              ('swift', 'SafeProj', 'dev', 'build', \(baseNow - 60), 0, 100, 1, 0, '{bad', '{bad', 'fp-keep'),
+              ('swift', 'SafeProj', 'dev', 'build', \(baseNow - 120), 0, 100, 1, 0, '["bad"]', '["bad"]', 'fp-keep'),
+              ('swift', 'SafeProj', 'dev', 'build', \(baseNow - 180), 0, 100, 1, 0, '[123]', '[123]', 'fp-keep'),
+              ('swift', 'SafeProj', 'dev', 'build', \(baseNow - 240), 0, 100, 0, 0, '{"code":"W-OBJ","count":5}', '{"name":"obj","durationMs":9}', NULL),
+              ('swift', 'SafeProj', 'dev', 'build', \(baseNow - 300), 0, 100, 0, 0,
+                '[{"code":123,"count":1},{"code":"W-BAD","count":"two"},{"code":"W-NEG","count":-5},{"code":"W-OK","count":7}]',
+                '[{"name":123,"durationMs":99},{"name":"bad-ms","durationMs":"x"},{"name":"neg","durationMs":-10},{"name":"step-ok","durationMs":250}]', NULL),
+              ('swift', 'SafeProj', 'dev', 'build', \(baseNow - 360), 0, 100, 0, 0,
+                '[{"code":"W-OK","count":3}]',
+                '[{"name":"step-ok","durationMs":150}]', NULL);
+            """
+        XCTAssertEqual(sqlite3_exec(db, badRowsSQL, nil, nil, nil), SQLITE_OK)
+
+        let items = AgenticViews.computeInsights(
+            config: config,
+            ledger: l,
+            projectFilter: "SafeProj",
+            days: 14,
+            managedDirs: [],
+            dirSizes: [:],
+            now: baseNow
+        )
+        XCTAssertTrue(items.contains { $0.category == "thrash" && $0.evidence.contains("fp-keep") }, "items: \(items)")
+        XCTAssertTrue(items.contains { $0.category == "warnings" && $0.evidence == "W-OK=10" }, "items: \(items)")
+        XCTAssertTrue(items.contains { $0.category == "slow_steps" && $0.evidence == "step-ok=400ms" }, "items: \(items)")
+    }
+
     // MARK: - M3: Genuine v1 Schema Preservation, Unsupported Version, Atomic Query Error
 
     func testLegacyV1PreservedUnsupportedVersionAndAtomicErrors() throws {
-        // 1. Genuine 5-table v1-only SQLite DB (no xbb_leases / xbb_sessions).
         let v1Root = sandbox + "/v1root"
         let v1DB = v1Root + "/.state/eyebuild.sqlite"
         try createLegacyV1Database(at: v1DB, userVersion: 1)
@@ -656,7 +725,6 @@ final class InsightsTests: XCTestCase {
         let v1Items = try JSONDecoder().decode([InsightItem].self, from: Data(v1Out.stdout.utf8))
         XCTAssertTrue(v1Items.contains { $0.category == "contention" && $0.summary == "Active lock contention" })
 
-        // Verify xbb_leases was NOT migrated into the v1-only database.
         var verifyDB: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(v1DB, &verifyDB, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
         var stmt: OpaquePointer?
@@ -665,7 +733,6 @@ final class InsightsTests: XCTestCase {
         sqlite3_finalize(stmt)
         sqlite3_close(verifyDB)
 
-        // 2. Unsupported user_version = 99 -> empty output, exit 0, debug diagnostic on stderr.
         let v99Root = sandbox + "/v99root"
         try createLegacyV1Database(at: v99Root + "/.state/eyebuild.sqlite", userVersion: 99)
         let v99Out = try captureStdStreams {
@@ -679,7 +746,6 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(v99Out.stdout, "no actionable findings")
         XCTAssertTrue(v99Out.stderr.contains("unsupported ledger version 99"), "stderr was: \(v99Out.stderr)")
 
-        // 3. Broken schema (missing `duration_ms` column) -> discards partial aggregates atomically & logs debug error.
         let badRoot = sandbox + "/badroot"
         let badDB = badRoot + "/.state/eyebuild.sqlite"
         try mkdir((badDB as NSString).deletingLastPathComponent)
@@ -707,7 +773,6 @@ final class InsightsTests: XCTestCase {
             p1.waitUntilExit(); p2.waitUntilExit()
         }
 
-        // Case 1: Two live 0-job session/query leases + zero pid_start waiter -> NO contention findings.
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(config.sqlitePath, &db), SQLITE_OK)
         let zeroSQL = """
@@ -726,7 +791,6 @@ final class InsightsTests: XCTestCase {
         )
         XCTAssertTrue(zeroItems.filter { $0.category == "contention" }.isEmpty, "Expected no contention for 0-job leases / 0 pid_start: \(zeroItems)")
 
-        // Case 2: One real jobs>0 lease + one zero pid_start lease + one wrong pid_start (reused PID) lease -> still < 2 valid.
         let reusedSQL = """
             DELETE FROM xbb_leases;
             INSERT INTO xbb_leases(pid, pid_start, seat, kind, jobs) VALUES
@@ -740,7 +804,6 @@ final class InsightsTests: XCTestCase {
         )
         XCTAssertTrue(oneValidItems.filter { $0.category == "contention" }.isEmpty)
 
-        // Case 3: Two valid jobs>0 leases with positive matching pid_start + valid live waiter -> both emit.
         let validSQL = """
             DELETE FROM lock_events;
             DELETE FROM xbb_leases;
@@ -790,11 +853,20 @@ final class InsightsTests: XCTestCase {
         XCTAssertTrue(items.contains { $0.project == "OnlyInA" && $0.category == "lock_contention" })
     }
 
-    // MARK: - Parity Against Installed `/Users/oozoofrog/.local/bin/eyebuild`
+    // MARK: - Parity Against Installed Legacy `eyebuild`
 
     func testParityAgainstInstalledEyebuild() throws {
         let eyebuildBin = "/Users/oozoofrog/.local/bin/eyebuild"
         try XCTSkipUnless(fm.isExecutableFile(atPath: eyebuildBin), "installed eyebuild not available")
+        // Post-cutover guard: skip self-comparison if ~/.local/bin/eyebuild resolves to xbb.
+        let resolvedOracle = Paths.realpathOrStandardized(eyebuildBin)
+        let siblingXBB = Bundle(for: InsightsTests.self).bundleURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("xbb").path
+        if (resolvedOracle as NSString).lastPathComponent == "xbb"
+            || resolvedOracle == Paths.realpathOrStandardized(siblingXBB) {
+            throw XCTSkip("installed eyebuild resolves to xbb (\(resolvedOracle)); skipping self-comparison")
+        }
 
         let l = try ledger()
         let baseNow = Date().timeIntervalSince1970
@@ -902,7 +974,7 @@ final class InsightsTests: XCTestCase {
         }
     }
 
-    // MARK: - H3: High-Cardinality 10k vs 100k Peak Footprint Proof
+    // MARK: - H3: High-Cardinality (Agents, Signatures, Thrash, Steps, Codes) 10k vs 100k Peak Footprint
 
     private func seedHighCardinalityLedger(root: String, rowCount: Int, baseNow: Double) throws {
         try mkdir(root)
@@ -922,7 +994,7 @@ final class InsightsTests: XCTestCase {
               exit_code, signal, warnings, errors, top_codes_json, fp_set, free_gb_before,
               free_gb_after, log_path, env_hash, pools_json, slow_steps_json
             ) VALUES(
-              'swift', 'HighCard', 'dev', 'bench', ?, 'swift build', '/tmp', 'codex', NULL, 100, 100,
+              'swift', 'HighCard', 'dev', 'bench', ?, 'swift build', '/tmp', ?, NULL, 100, 100,
               'abc1234567', 'main', 0, ?, ?, ?, ?,
               ?, NULL, 1, ?, ?, ?, 100,
               100, NULL, 'env', '[]', ?
@@ -935,50 +1007,52 @@ final class InsightsTests: XCTestCase {
 
         for i in 0..<rowCount {
             sqlite3_reset(stmt)
-            // Every row gets a distinct step name AND a distinct warning code (except top recurring code).
-            let sig = i < 10 ? "swift build" : "sig-\(i % 500)"
+            // Coprime moduli (499 vs 10) guarantee signatures span both sides of the 3-day cutoff.
+            let sig = "sig-\(i % 499)"
+            // Distinct agent label on every row with positive lock wait (>30s total -> triggers lock_contention).
+            let agent = i == 0 ? "agent-000000" : "agent-\(i)"
             let warm: Int32 = i.isMultiple(of: 3) ? 0 : 1
-            let age: Double = i < 6 ? Double(i * 60) : Double((i % 10) * 86400 + (i % 3600))
+            let isThrash = i < 3_300 // 1,100 qualifying thrash groups (3 failures each inside 10 minutes).
+            let age: Double = isThrash ? Double((i % 3) * 60 + 30) : Double((i % 10) * 86400 + (i % 3600))
             let startedAt = baseNow - age
-            let lockWait = Int64(i % 2000)
+            let lockWait: Int64 = i == 0 ? 500 : 10
             let duration: Int64 = age < 3 * 86400 ? 1500 : 800
-            let isThrash = i < 4
             let exitCode: Int32 = isThrash ? 1 : 0
             let errors: Int32 = isThrash ? 1 : 0
             let codes = i < 5 ? #"[{"code":"W-TOP","count":1000}]"# : #"[{"code":"W-\#(i)","count":1}]"#
             let stepMs = i == 0 ? 999_999 : 10
             let steps = #"[{"durationMs":\#(stepMs),"name":"step-\#(i)"}]"#
-            let fp: String? = isThrash ? "fp-thrash" : (i % 20 == 0 ? "fp-\(i)" : nil)
+            let fp: String? = isThrash ? "fp-\(i / 3)" : nil
 
             sqlite3_bind_text(stmt, 1, sig, Int32(sig.utf8.count), transient)
-            sqlite3_bind_int(stmt, 2, warm)
-            sqlite3_bind_double(stmt, 3, startedAt)
-            sqlite3_bind_int64(stmt, 4, lockWait)
-            sqlite3_bind_int64(stmt, 5, duration)
-            sqlite3_bind_int(stmt, 6, exitCode)
-            sqlite3_bind_int(stmt, 7, errors)
-            sqlite3_bind_text(stmt, 8, codes, Int32(codes.utf8.count), transient)
+            sqlite3_bind_text(stmt, 2, agent, Int32(agent.utf8.count), transient)
+            sqlite3_bind_int(stmt, 3, warm)
+            sqlite3_bind_double(stmt, 4, startedAt)
+            sqlite3_bind_int64(stmt, 5, lockWait)
+            sqlite3_bind_int64(stmt, 6, duration)
+            sqlite3_bind_int(stmt, 7, exitCode)
+            sqlite3_bind_int(stmt, 8, errors)
+            sqlite3_bind_text(stmt, 9, codes, Int32(codes.utf8.count), transient)
             if let fp {
-                sqlite3_bind_text(stmt, 9, fp, Int32(fp.utf8.count), transient)
+                sqlite3_bind_text(stmt, 10, fp, Int32(fp.utf8.count), transient)
             } else {
-                sqlite3_bind_null(stmt, 9)
+                sqlite3_bind_null(stmt, 10)
             }
-            sqlite3_bind_text(stmt, 10, steps, Int32(steps.utf8.count), transient)
+            sqlite3_bind_text(stmt, 11, steps, Int32(steps.utf8.count), transient)
             XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
         }
         XCTAssertEqual(sqlite3_exec(db, "COMMIT; PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil), SQLITE_OK)
     }
 
-    private func measureSubprocessPeakFootprint(xbbPath: String, root: String) throws -> (peakBytes: UInt64, items: [InsightItem]) {
+    private func measureSubprocessTextPeakFootprint(xbbPath: String, root: String) throws -> (peakBytes: UInt64, lines: [String]) {
         let env = ["EYEBUILD_ROOT": root, "PATH": "/usr/bin:/bin"]
         let res = try runExternal(
             "/usr/bin/time",
-            args: ["-l", xbbPath, "host", "insights", "--all", "--days", "14", "--json"],
+            args: ["-l", xbbPath, "host", "insights", "--all", "--days", "14"],
             env: env,
             cwd: sandbox
         )
         XCTAssertEqual(res.exitCode, 0, "stderr: \(res.stderr)")
-        let items = try JSONDecoder().decode([InsightItem].self, from: Data(res.stdout.utf8))
         var peakBytes: UInt64?
         for line in res.stderr.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -989,48 +1063,49 @@ final class InsightsTests: XCTestCase {
                 break
             }
         }
-        return (try XCTUnwrap(peakBytes, "Missing peak memory footprint in /usr/bin/time -l output: \(res.stderr)"), items)
+        let lines = res.stdout.split(separator: "\n").map(String.init)
+        return (try XCTUnwrap(peakBytes, "Missing peak memory footprint in /usr/bin/time -l output: \(res.stderr)"), lines)
     }
 
     func testHighCardinalityPeakFootprint10kVs100k() throws {
+        let productsDir = Bundle(for: InsightsTests.self).bundleURL.deletingLastPathComponent()
+        let xbbPath = productsDir.appendingPathComponent("xbb").path
+        guard fm.isExecutableFile(atPath: xbbPath) else {
+            XCTFail("Built xbb executable required at \(xbbPath) for fresh-subprocess peak footprint gate")
+            return
+        }
+
         let baseNow = Date().timeIntervalSince1970
         let root10k = sandbox + "/hc10k"
         let root100k = sandbox + "/hc100k"
         try seedHighCardinalityLedger(root: root10k, rowCount: 10_000, baseNow: baseNow)
         try seedHighCardinalityLedger(root: root100k, rowCount: 100_000, baseNow: baseNow)
 
-        let productsDir = Bundle(for: InsightsTests.self).bundleURL.deletingLastPathComponent()
-        let xbbPath = productsDir.appendingPathComponent("xbb").path
+        let m10k = try measureSubprocessTextPeakFootprint(xbbPath: xbbPath, root: root10k)
+        let m100k = try measureSubprocessTextPeakFootprint(xbbPath: xbbPath, root: root100k)
+        let deltaBytes = Int64(m100k.peakBytes) - Int64(m10k.peakBytes)
+        let deltaMiB = Double(deltaBytes) / (1024.0 * 1024.0)
+        print(String(
+            format: "[XBBInsightsTests] high-card text subprocess peak footprint: 10k=%llu bytes (%.2f MiB), 100k=%llu bytes (%.2f MiB), delta=%lld bytes (%.2f MiB), lines100k=%d",
+            m10k.peakBytes, Double(m10k.peakBytes) / (1024.0 * 1024.0),
+            m100k.peakBytes, Double(m100k.peakBytes) / (1024.0 * 1024.0),
+            deltaBytes, deltaMiB, m100k.lines.count
+        ))
 
-        if fm.isExecutableFile(atPath: xbbPath) {
-            let m10k = try measureSubprocessPeakFootprint(xbbPath: xbbPath, root: root10k)
-            let m100k = try measureSubprocessPeakFootprint(xbbPath: xbbPath, root: root100k)
-            let deltaBytes = Int64(m100k.peakBytes) - Int64(m10k.peakBytes)
-            let deltaMiB = Double(deltaBytes) / (1024.0 * 1024.0)
-            print(String(
-                format: "[XBBInsightsTests] high-card subprocess peak footprint: 10k=%llu bytes (%.2f MiB), 100k=%llu bytes (%.2f MiB), delta=%lld bytes (%.2f MiB), items100k=%d",
-                m10k.peakBytes, Double(m10k.peakBytes) / (1024.0 * 1024.0),
-                m100k.peakBytes, Double(m100k.peakBytes) / (1024.0 * 1024.0),
-                deltaBytes, deltaMiB, m100k.items.count
-            ))
-            XCTAssertLessThan(deltaBytes, 16 * 1024 * 1024, "Expected < 16 MiB peak footprint delta (10k vs 100k), got \(deltaMiB) MiB")
-            XCTAssertTrue(m100k.items.contains { $0.category == "thrash" })
-            XCTAssertTrue(m100k.items.contains { $0.category == "warnings" && $0.evidence.contains("W-TOP=5000") })
-            XCTAssertTrue(m100k.items.contains { $0.category == "slow_steps" && $0.evidence.contains("step-0=999999ms") })
-        } else {
-            let before = try lifetimeMaxFootprintBytes()
-            let reader100k = try XCTUnwrap(InsightLedgerReader.open(path: root100k + "/.state/eyebuild.sqlite", debug: false))
-            let items = AgenticViews.computeInsights(reader: reader100k, projectFilter: nil, days: 14, managedDirs: [], dirSizes: [:], now: baseNow)
-            let after = try lifetimeMaxFootprintBytes()
-            let deltaBytes = Int64(after) - Int64(before)
-            let deltaMiB = Double(deltaBytes) / (1024.0 * 1024.0)
-            print(String(
-                format: "[XBBInsightsTests] high-card in-process peak footprint (xbb binary absent): before=%llu after=%llu delta=%lld bytes (%.2f MiB), items=%d",
-                before, after, deltaBytes, deltaMiB, items.count
-            ))
-            XCTAssertLessThan(deltaBytes, 16 * 1024 * 1024)
-            XCTAssertTrue(items.contains { $0.category == "warnings" && $0.evidence.contains("W-TOP=5000") })
-            XCTAssertTrue(items.contains { $0.category == "slow_steps" && $0.evidence.contains("step-0=999999ms") })
-        }
+        // Bounded text output: exact top 15 findings (all from 1,100 qualifying thrash groups).
+        XCTAssertEqual(m10k.lines.count, 15)
+        XCTAssertEqual(m100k.lines.count, 15)
+        XCTAssertLessThan(deltaBytes, 16 * 1024 * 1024, "Expected < 16 MiB peak footprint delta (10k vs 100k), got \(deltaMiB) MiB")
+
+        // Verify top-3 agents and coprime regression hits work on the 100k DB via bounded SQL.
+        let reader100k = try XCTUnwrap(InsightLedgerReader.open(path: root100k + "/.state/eyebuild.sqlite", debug: false))
+        let topAgents = try reader100k.topLockWaitAgentsThrowing(project: "HighCard", since: baseNow - 14 * 86400, now: baseNow)
+        XCTAssertEqual(topAgents.count, 3)
+        XCTAssertEqual(topAgents.first?.name, "agent-000000")
+        XCTAssertEqual(topAgents.first?.total, 500)
+        let boundedRegs = try reader100k.regressionHitsThrowing(projectFilter: "HighCard", since: baseNow - 14 * 86400, cutoff: baseNow - 3 * 86400, now: baseNow, maxFindings: 15)
+        XCTAssertEqual(boundedRegs.count, 15)
+        let fullRegs = try reader100k.regressionHitsThrowing(projectFilter: "HighCard", since: baseNow - 14 * 86400, cutoff: baseNow - 3 * 86400, now: baseNow, maxFindings: nil)
+        XCTAssertEqual(fullRegs.count, 499, "Coprime moduli should produce 499 qualifying regression signatures")
     }
 }

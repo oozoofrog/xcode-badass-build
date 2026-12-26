@@ -6,22 +6,42 @@ public enum RingLogReader {
     public static let maxTailScanBytes = 4 * 1024 * 1024
     private static let maxRotationRetries = 2
 
-    /// Reads the last `count` lines from a run log path.
+    typealias ChunkReader = (_ fd: Int32, _ buffer: inout [UInt8], _ count: Int, _ offset: off_t) -> Int
+
+    /// Reads the last `count` lines from a run log path inside `allowedRoot`.
     ///
-    /// - When `allowedRoot` is provided, strictly validates that `path` is either
-    ///   `<root>/<project>/<purpose>/.eyebuild-runs/<stem>.log` or `<root>/.state/logs/<stem>.log`
-    ///   (with no `..` segments or symlinked parent directories, and exact stem matching
-    ///   `expectedRunId` when supplied).
+    /// - Strictly validates that `expectedRunId > 0` and that `path` is either
+    ///   `<root>/<project>/<purpose>/.eyebuild-runs/<expectedRunId>.log` or
+    ///   `<root>/.state/logs/<expectedRunId>.log` with no `..` segments or symlinked parents.
     /// - Opens verified targets directly via `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`
     ///   and confirms `S_IFREG` via `fstat` on the same descriptor (zero probe-then-reopen TOCTOU).
     /// - Supports M1's two-segment ring log (symlink or hard-linked alias to `.log.0`/`.log.1`),
-    ///   reading newer-then-older segment backwards within `maxTailScanBytes`, stopping precisely at
-    ///   the needed newline delimiter, and re-checking the active symlink if rotation occurs mid-read.
+    ///   reading newer-then-older segment backwards within `maxTailScanBytes`, distinguishing
+    ///   non-`EINTR` `pread` errors from EOF, normalizing newlines to match `eyebuild`, and
+    ///   re-checking the active symlink if rotation occurs mid-read.
     public static func tail(
         _ path: String?,
         count: Int,
-        allowedRoot: String? = nil,
-        expectedRunId: Int64? = nil
+        allowedRoot: String,
+        expectedRunId: Int64
+    ) -> String {
+        guard expectedRunId > 0, !allowedRoot.isEmpty else { return "log unavailable" }
+        return tailInternal(
+            path,
+            count: count,
+            allowedRoot: allowedRoot,
+            expectedRunId: expectedRunId,
+            readChunk: readExact
+        )
+    }
+
+    /// Internal helper for unit tests that exercise tail mechanics directly or inject `pread` errors.
+    static func tailInternal(
+        _ path: String?,
+        count: Int,
+        allowedRoot: String?,
+        expectedRunId: Int64?,
+        readChunk: ChunkReader = readExact
     ) -> String {
         guard let path, !path.isEmpty else { return "log unavailable" }
         guard let (dirFD, fileName) = openApprovedParentDirectory(
@@ -41,7 +61,7 @@ public enum RingLogReader {
             case .single(let fd):
                 defer { Darwin.close(fd) }
                 guard count > 0 else { return "" }
-                return readTail(from: [fd], count: count)
+                return readTail(from: [fd], count: count, readChunk: readChunk) ?? "log unavailable"
 
             case .hardLinkedRing(let newerFD, let olderFD):
                 defer {
@@ -49,7 +69,7 @@ public enum RingLogReader {
                     Darwin.close(olderFD)
                 }
                 guard count > 0 else { return "" }
-                return readTail(from: [newerFD, olderFD], count: count)
+                return readTail(from: [newerFD, olderFD], count: count, readChunk: readChunk) ?? "log unavailable"
 
             case .symlinkRing(let activeTarget, let newerFD, let olderFD):
                 defer {
@@ -58,11 +78,11 @@ public enum RingLogReader {
                 }
                 guard count > 0 else { return "" }
                 let fds = olderFD >= 0 ? [newerFD, olderFD] : [newerFD]
-                let result = readTail(from: fds, count: count)
+                let result = readTail(from: fds, count: count, readChunk: readChunk)
                 // Re-check active symlink in case rotation flipped it mid-read.
                 if let currentTarget = readSameDirectoryRingTarget(dirFD: dirFD, fileName: fileName),
                    currentTarget == activeTarget {
-                    return result
+                    return result ?? "log unavailable"
                 }
                 // Rotation occurred mid-read: retry cleanly against the new active segment.
                 continue
@@ -92,7 +112,6 @@ public enum RingLogReader {
         expectedRunId: Int64?
     ) -> (dirFD: Int32, fileName: String)? {
         guard !rawPath.contains("\0") else { return nil }
-        // Reject raw lexical traversal components before any standardization.
         if rawPath.split(separator: "/").contains("..") {
             return nil
         }
@@ -101,7 +120,6 @@ public enum RingLogReader {
             return openContainedDirectory(rawPath: rawPath, allowedRoot: allowedRoot, expectedRunId: expectedRunId)
         }
 
-        // Direct caller without root override: still require exact `.log` filename and exact stem match.
         let nsPath = rawPath as NSString
         let fileName = nsPath.lastPathComponent
         guard hasValidLogFilename(fileName, expectedRunId: expectedRunId) else { return nil }
@@ -138,7 +156,6 @@ public enum RingLogReader {
         let dirParts: [String]
         let fileName: String
         if parts.count == 4, parts[2] == ".eyebuild-runs" {
-            // Managed run: <root>/<project>/<purpose>/.eyebuild-runs/<runId>.log
             guard (try? Paths.validateName(parts[0])) != nil,
                   (try? Paths.validateName(parts[1])) != nil else {
                 return nil
@@ -146,7 +163,6 @@ public enum RingLogReader {
             dirParts = Array(parts[0..<3])
             fileName = parts[3]
         } else if parts.count == 3, parts[0] == ".state", parts[1] == "logs" {
-            // Explicit lock run: <root>/.state/logs/<runId>.log
             dirParts = Array(parts[0..<2])
             fileName = parts[2]
         } else {
@@ -155,7 +171,6 @@ public enum RingLogReader {
 
         guard hasValidLogFilename(fileName, expectedRunId: expectedRunId) else { return nil }
 
-        // Traverse every component from realRoot with O_DIRECTORY | O_NOFOLLOW to defeat parent symlinks.
         var currentFD = open(realRoot, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard currentFD >= 0 else { return nil }
         for part in dirParts {
@@ -179,7 +194,8 @@ public enum RingLogReader {
         }
         let stem = String(fileName.dropLast(4))
         guard !stem.isEmpty, stem != ".", stem != ".." else { return false }
-        if let expectedRunId, expectedRunId > 0 {
+        if let expectedRunId {
+            guard expectedRunId > 0 else { return false }
             return stem == String(expectedRunId)
         }
         return true
@@ -208,7 +224,6 @@ public enum RingLogReader {
             guard let primary = openRegularFile(dirFD: dirFD, name: fileName) else {
                 return .unavailable
             }
-            // Check whether a regular `.log` file is a hard-linked alias to `.log.0` or `.log.1`.
             let seg0Name = fileName + ".0"
             let seg1Name = fileName + ".1"
             if let seg0 = openRegularFile(dirFD: dirFD, name: seg0Name) {
@@ -258,46 +273,127 @@ public enum RingLogReader {
         return VerifiedFile(fd: fd, dev: st.st_dev, ino: st.st_ino)
     }
 
-    // MARK: - Bounded Backward Tail Reader
+    // MARK: - Bounded Backward Tail Reader with Newline Parity
 
-    private static func readTail(from fds: [Int32], count: Int) -> String {
+    /// Reads up to `maxTailScanBytes` backwards from `fds` (newest-first).
+    /// Returns `nil` when `lseek` or a non-`EINTR` `pread` fails on any segment.
+    static func readTail(
+        from fds: [Int32],
+        count: Int,
+        readChunk: ChunkReader = readExact
+    ) -> String? {
         var remainingBudget = maxTailScanBytes
         var reversedChunks = [Data]()
         var scratch = [UInt8](repeating: 0, count: chunkSize)
-        var checkedTrailingLF = false
-        var delimitersSeen = 0
+        var checkedTerminal = false
+        var targetBreaks = count
+        var breaksSeen = 0
         var stopScanning = false
+
+        // Backward newline state (tracks CRLF, U+0085, U+2028, U+2029 across chunk/segment edges).
+        var pendingLF = false
+        var pendingNEL = false
+        var pendingSepTail = false
+        var pendingSepMid = false
 
         for fd in fds {
             guard !stopScanning, remainingBudget > 0 else { break }
             var offset = lseek(fd, 0, SEEK_END)
-            guard offset >= 0 else { return "log unavailable" }
+            guard offset >= 0 else { return nil }
 
             while offset > 0 && remainingBudget > 0 && !stopScanning {
                 let toRead = Int(min(offset, off_t(chunkSize), off_t(remainingBudget)))
                 offset -= off_t(toRead)
-                let bytesRead = readExact(fd: fd, buffer: &scratch, count: toRead, offset: offset)
+                let bytesRead = readChunk(fd, &scratch, toRead, offset)
+                if bytesRead < 0 {
+                    return nil
+                }
                 guard bytesRead > 0 else { break }
                 remainingBudget -= bytesRead
 
-                var scanIndex = bytesRead - 1
-                if !checkedTrailingLF {
-                    checkedTrailingLF = true
-                    if scratch[scanIndex] == 0x0A {
-                        scanIndex -= 1
+                if !checkedTerminal {
+                    checkedTerminal = true
+                    let last = scratch[bytesRead - 1]
+                    if last == 0x0A || last == 0x0D || last == 0x85 || last == 0xA8 || last == 0xA9 {
+                        targetBreaks = count + 1
                     }
                 }
 
+                var scanIndex = bytesRead - 1
                 var sliceStart = 0
                 while scanIndex >= 0 {
-                    if scratch[scanIndex] == 0x0A {
-                        delimitersSeen += 1
-                        if delimitersSeen == count {
+                    let b = scratch[scanIndex]
+
+                    if pendingSepMid {
+                        pendingSepMid = false
+                        if b == 0xE2 {
+                            breaksSeen += 1
+                            pendingLF = false
+                            pendingNEL = false
+                            pendingSepTail = false
+                            if breaksSeen >= targetBreaks {
+                                sliceStart = scanIndex
+                                stopScanning = true
+                                break
+                            }
+                            scanIndex -= 1
+                            continue
+                        }
+                    }
+
+                    if pendingSepTail {
+                        pendingSepTail = false
+                        if b == 0x80 {
+                            pendingSepMid = true
+                            pendingLF = false
+                            pendingNEL = false
+                            scanIndex -= 1
+                            continue
+                        }
+                    }
+
+                    if pendingNEL {
+                        pendingNEL = false
+                        if b == 0xC2 {
+                            breaksSeen += 1
+                            pendingLF = false
+                            if breaksSeen >= targetBreaks {
+                                sliceStart = scanIndex
+                                stopScanning = true
+                                break
+                            }
+                            scanIndex -= 1
+                            continue
+                        }
+                    }
+
+                    if b == 0x0A {
+                        breaksSeen += 1
+                        pendingLF = true
+                        if breaksSeen >= targetBreaks {
                             sliceStart = scanIndex + 1
                             stopScanning = true
                             break
                         }
+                    } else if b == 0x0D {
+                        if !pendingLF {
+                            breaksSeen += 1
+                            if breaksSeen >= targetBreaks {
+                                sliceStart = scanIndex + 1
+                                stopScanning = true
+                                break
+                            }
+                        }
+                        pendingLF = false
+                    } else {
+                        pendingLF = false
+                        if b == 0x85 {
+                            pendingNEL = true
+                        } else if b == 0xA8 || b == 0xA9 {
+                            pendingSepTail = true
+                        }
                     }
+
                     scanIndex -= 1
                 }
 
@@ -320,9 +416,14 @@ public enum RingLogReader {
             text.removeLast()
         }
         return text
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .suffix(count)
+            .joined(separator: "\n")
     }
 
-    private static func readExact(fd: Int32, buffer: inout [UInt8], count: Int, offset: off_t) -> Int {
+    /// Reads up to `count` bytes from `offset` via `pread`.
+    /// Returns `-1` on non-`EINTR` I/O errors; returns `>= 0` (`0` = EOF) otherwise.
+    static func readExact(fd: Int32, buffer: inout [UInt8], count: Int, offset: off_t) -> Int {
         var total = 0
         while total < count {
             let n = buffer.withUnsafeMutableBytes { raw -> Int in
@@ -336,7 +437,7 @@ public enum RingLogReader {
             } else if errno == EINTR {
                 continue
             } else {
-                break
+                return -1
             }
         }
         return total
