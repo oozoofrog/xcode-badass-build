@@ -439,6 +439,23 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(ledger.recentRuns(project: nil, purpose: "old", limit: 10).count, 3)
     }
 
+    func testQueriesAndSessionsSkipGovernorAdmission() throws {
+        for tool in ["swift", "xcodebuild"] {
+            try script(tool, #"echo "$XBB_JOBS""#)
+        }
+        let env = ["XBB_GOVERNOR": "1"]
+        for args in [
+            ["swift", "version", "--", "--version"],
+            ["xcodebuild", "list", "--", "-list"],
+            ["xcodebuild", "session", "--", "test-without-building", "-destination", "id=Y"],
+        ] {
+            let child = try start(args, env: env)
+            XCTAssertEqual(child.finish(), 0, child.stderr)
+            XCTAssertEqual(child.stdout, Data("0\n".utf8), args.description)
+            XCTAssertFalse(child.stderr.contains("memory pressure is critical"))
+        }
+    }
+
     func testEnvironmentExportsAndQueryBypass() throws {
         try script("swift", #"printf '%s\n' "$@""#)
         let held = try LockManager.acquire(config: config, takeGlobal: true, label: "test", purposeContext: nil)

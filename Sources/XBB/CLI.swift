@@ -61,7 +61,8 @@ struct Options {
 
         Select a workspace target explicitly. A project defaults to its only app.
         For project.pbxproj builds, pass build settings such as BUILD_FLAVOR=ON after the command.
-        Defaults to Debug, iphonesimulator for workspaces or macosx for projects, and .xbb/<configuration>-<sdk>.
+        Defaults to Debug, iphonesimulator for workspaces or macosx for projects,
+        and <root>/<project>/xbb-<sha8>-<configuration>-<sdk>.
         Tune measures fresh builds and reversible edits on isolated copies. A short trial
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
         --check-load excludes whole rounds with other detected builds or unavailable samples.

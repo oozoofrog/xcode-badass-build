@@ -8,6 +8,11 @@ struct EmbedReceipt: Codable, Sendable {
 }
 
 extension Compiler {
+    static func embedBatchWidth(itemCount: Int, options: Options) -> Int {
+        let live = max(1, options.liveJobs)
+        return max(1, min(32, (itemCount + live - 1) / live))
+    }
+
     func embedInputs() throws -> [String: String] {
         var keys = [String: String]()
         var names = Set<String>()
@@ -38,7 +43,7 @@ extension Compiler {
         // codesign accepts independent siblings in one command. Keep batches
         // small enough for long paths, and never re-sign a verified product.
         let items = target.embeddedFrameworks
-        let width = min(32, (items.count + options.liveJobs - 1) / options.liveJobs)
+        let width = Self.embedBatchWidth(itemCount: items.count, options: options)
         let batches = stride(from: 0, to: items.count, by: width).map {
             items[$0..<min($0 + width, items.count)]
         }

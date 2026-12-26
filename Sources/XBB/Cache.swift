@@ -173,15 +173,19 @@ func withWorkspace<T>(_ output: URL, body: (URL) async throws -> T) async throws
         }
         defer { if purposeFD < 0 { close(lock) } }
         try Paths.assertStrictContainment(rootPath: config.rootPath, projectPath: parent.path, purposePath: output.path)
-        // M1 uses .eyebuild as the size watermark. Keep both names on one inode.
+        // .eyebuild is the authoritative watermark. Copies can split its hard link.
         let marker = output.appending(path: EyebuildConfig.markerFilename).path
         let alias = output.appending(path: ".eyebuild-purpose").path
-        guard Paths.readMarker(at: marker) != nil,
-            link(marker, alias) == 0 || errno == EEXIST,
-            lstat(marker, &opened) == 0, lstat(alias, &current) == 0,
-            opened.st_dev == current.st_dev, opened.st_ino == current.st_ino
-        else {
+        guard lstat(marker, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG else {
             throw BuildError("Invalid purpose marker in " + output.path)
+        }
+        let exists = lstat(alias, &current) == 0
+        guard exists || errno == ENOENT else { throw BuildError("Cannot inspect " + alias) }
+        if !exists || opened.st_dev != current.st_dev || opened.st_ino != current.st_ino {
+            if exists && unlink(alias) != 0 { throw BuildError("Cannot replace " + alias) }
+            if link(marker, alias) != 0 && errno != EXDEV && errno != ENOTSUP {
+                throw BuildError("Cannot link " + alias)
+            }
         }
         purposeFD = lock
         Paths.touchMarker(in: output.path)

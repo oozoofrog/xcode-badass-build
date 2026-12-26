@@ -113,6 +113,38 @@ final class JobPlanTests: XCTestCase {
 
     // MARK: - Driver jobs
 
+    func testOverlappingSwiftDriversRespectOutstandingJobs() async throws {
+        LiveJobLimit.shared.pin(6)
+        defer { LiveJobLimit.shared.unpin() }
+        let options = try Options(["build", "--project", "/tmp/App.xcodeproj", "--jobs", "8"])
+        let active = ActiveSwiftCompilations()
+        let first = await active.begin(options: options, maxJobs: 2)
+        let second = await active.begin(options: options, maxJobs: 8)
+        let third = await active.begin(options: options, maxJobs: 8)
+        XCTAssertEqual([first, second, third], [2, 3, 1])
+        XCTAssertEqual(first + second + third, options.liveJobs)
+        async let next = active.begin(options: options, maxJobs: 8)
+        active.finish(jobs: first)
+        let fourth = await next
+        XCTAssertEqual(second + third + fourth, options.liveJobs)
+        active.finish(jobs: second)
+        active.finish(jobs: third)
+        active.finish(jobs: fourth)
+        let solo = await active.begin(options: options, maxJobs: 8)
+        XCTAssertEqual(solo, options.liveJobs)
+        active.finish(jobs: solo)
+    }
+
+    func testEmbedBatchWidthTracksLiveLimitAndStaysPositive() throws {
+        let options = try Options(["build", "--project", "/tmp/App.xcodeproj", "--jobs", "8"])
+        defer { LiveJobLimit.shared.unpin() }
+        LiveJobLimit.shared.pin(1)
+        XCTAssertEqual(Compiler.embedBatchWidth(itemCount: 100, options: options), 32)
+        LiveJobLimit.shared.pin(8)
+        XCTAssertEqual(Compiler.embedBatchWidth(itemCount: 1, options: options), 1)
+        XCTAssertEqual(Compiler.embedBatchWidth(itemCount: 9, options: options), 2)
+    }
+
     func testDriverJobSharesNeverExceedLiveJobs() {
         for liveJobs in 1...64 {
             for targets in 1...liveJobs {

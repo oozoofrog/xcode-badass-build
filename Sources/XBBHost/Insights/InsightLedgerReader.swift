@@ -65,17 +65,6 @@ final class InsightLedgerReader {
         }
     }
 
-    static func databasePath(of ledger: Ledger) -> String? {
-        for child in Mirror(reflecting: ledger).children where child.label == "db" {
-            if let db = child.value as? OpaquePointer,
-               let cPath = sqlite3_db_filename(db, "main") {
-                let path = String(cString: cPath)
-                return path.isEmpty ? nil : path
-            }
-        }
-        return nil
-    }
-
     // MARK: - Error Handling & Transactions
 
     private static func log(_ message: String) {

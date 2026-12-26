@@ -19,6 +19,7 @@ final class CacheKeyTests: XCTestCase {
     override func tearDownWithError() throws { try fm.removeItem(at: root) }
 
     func testDefaultAndExplicitOutput() throws {
+        XCTAssertTrue(Options.usage.contains("<root>/<project>/xbb-<sha8>-<configuration>-<sdk>"))
         let project = root.appending(path: "App.xcodeproj")
         try mkdir(project)
         let env = ProcessInfo.processInfo.environment
@@ -149,6 +150,27 @@ final class CacheKeyTests: XCTestCase {
         let after = try XCTUnwrap(Paths.readMarker(at: marker))
         XCTAssertGreaterThan(after.mtime.timeIntervalSince1970, 1)
         XCTAssertEqual(Paths.readMarker(at: output.appending(path: ".eyebuild").path)?.mtime, after.mtime)
+    }
+
+    func testWorkspaceRepairsCopiedPurposeMarker() async throws {
+        let previous = ProcessInfo.processInfo.environment["EYEBUILD_ROOT"]
+        setenv("EYEBUILD_ROOT", root.path, 1)
+        defer { if let previous { setenv("EYEBUILD_ROOT", previous, 1) } else { unsetenv("EYEBUILD_ROOT") } }
+        let output = root.appending(path: "Demo/xbb-12345678-Debug-macosx")
+        let marker = output.appending(path: ".eyebuild")
+        let alias = output.appending(path: ".eyebuild-purpose")
+        try mkdir(output)
+        try Data("source=original\n".utf8).write(to: marker)
+        try fm.copyItem(at: marker, to: alias)
+        func inode(_ url: URL) throws -> UInt64 {
+            try XCTUnwrap(fm.attributesOfItem(atPath: url.path)[.systemFileNumber] as? UInt64)
+        }
+        let original = try inode(marker)
+        XCTAssertNotEqual(try inode(alias), original)
+        try await withWorkspace(output) { _ in
+            XCTAssertEqual(try inode(alias), original)
+            XCTAssertEqual(try inode(marker), original)
+        }
     }
 
     func testClipsStayLocalAndIntentTrainingKeySurvivesRestore() throws {

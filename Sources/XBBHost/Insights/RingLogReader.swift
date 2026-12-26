@@ -315,7 +315,7 @@ public enum RingLogReader {
                     checkedTerminal = true
                     let last = scratch[bytesRead - 1]
                     if last == 0x0A || last == 0x0D || last == 0x85 || last == 0xA8 || last == 0xA9 {
-                        targetBreaks = count + 1
+                        targetBreaks = count == Int.max ? count : count + 1
                     }
                 }
 

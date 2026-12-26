@@ -314,10 +314,15 @@ public enum CommandRunner {
                 }
             }
         )
-        let budget = Governor.budget(BudgetRequest(
-            environment: environment, otherLeaseJobs: ledger?.liveLeases().map(\.jobs) ?? []))
+        let budget: JobBudget
+        if isQuery || isSession {
+            budget = JobBudget(cap: max(1, ProcessInfo.processInfo.activeProcessorCount), jobs: 0, inject: false)
+        } else {
+            budget = Governor.budget(BudgetRequest(
+                environment: environment, otherLeaseJobs: ledger?.liveLeases().map(\.jobs) ?? []))
+        }
         ledger?.register(ManagedLease(pid: selfPid, pidStart: selfStart, seat: seat ?? "global",
-                                      kind: runKind, jobs: isSession || isQuery ? 0 : budget.jobs,
+                                      kind: runKind, jobs: budget.jobs,
                                       destination: destinations.joined(separator: ",")))
         defer {
             ledger?.unregister(pid: selfPid, start: selfStart)

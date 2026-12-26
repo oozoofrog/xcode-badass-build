@@ -531,6 +531,12 @@ final class InsightsTests: XCTestCase {
         )
     }
 
+    func testRingLogMaxCountWithTrailingLF() throws {
+        let log = try managedLogPath(runId: 1)
+        try write("one\ntwo\n", log)
+        XCTAssertEqual(RingLogReader.tail(log, count: Int.max, allowedRoot: config.rootPath, expectedRunId: 1), "one\ntwo")
+    }
+
     func testRingLogNewlineParityAndReadError() throws {
         let logDir = ((config.rootPath as NSString).appendingPathComponent("Demo/nl") as NSString).appendingPathComponent(".eyebuild-runs")
         try mkdir(logDir)
@@ -834,6 +840,8 @@ final class InsightsTests: XCTestCase {
         try mkdir(rootB)
 
         let ledgerA = try ledger(root: rootA)
+        let configA = EyebuildConfig(environment: ["EYEBUILD_ROOT": rootA])
+        XCTAssertEqual(ledgerA.databasePath, Paths.realpathOrStandardized(configA.sqlitePath))
         var r = record(60, project: "OnlyInA", purpose: "dev")
         r.lockWaitMs = 40_000
         r.durationMs = 100

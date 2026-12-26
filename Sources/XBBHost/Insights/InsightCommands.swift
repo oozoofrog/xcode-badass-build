@@ -207,7 +207,7 @@ public enum AgenticViews {
     ) -> [InsightItem] {
         let reader: InsightLedgerReader?
         if let ledger {
-            let path = InsightLedgerReader.databasePath(of: ledger) ?? config.sqlitePath
+            let path = ledger.databasePath ?? config.sqlitePath
             reader = InsightLedgerReader.open(path: path, debug: config.debug)
         } else {
             reader = nil

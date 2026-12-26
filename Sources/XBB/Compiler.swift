@@ -1,5 +1,46 @@
 import Foundation
 
+/// A running driver cannot lower its -j when another target arrives. Account for
+/// those jobs until it exits, and suspend new drivers when the budget is full.
+final class ActiveSwiftCompilations: @unchecked Sendable {
+    static let shared = ActiveSwiftCompilations()
+    private let lock = NSLock()
+    private var activeCount = 0
+    private var reserved = 0
+    private var pending: [(options: Options, maxJobs: Int, start: CheckedContinuation<Int, Never>)] = []
+
+    func begin(options: Options, maxJobs: Int) async -> Int {
+        await withCheckedContinuation { start in
+            lock.withLock {
+                activeCount += 1
+                pending.append((options, maxJobs, start))
+                admitPending()
+            }
+        }
+    }
+
+    func finish(jobs: Int) {
+        lock.withLock {
+            activeCount -= 1
+            reserved -= jobs
+            admitPending()
+        }
+    }
+
+    // Called with the lock held. Include queued targets in the next split.
+    private func admitPending() {
+        while let (options, maxJobs, start) = pending.first {
+            let available = options.liveJobs - reserved
+            guard available > 0 else { return }
+            let share = options.driverJobs(activeSwiftTargets: activeCount)
+            let jobs = min(available, share, maxJobs)
+            reserved += jobs
+            pending.removeFirst()
+            start.resume(returning: jobs)
+        }
+    }
+}
+
 struct Artifact {
     let binary: URL
     let module: URL?
@@ -470,7 +511,7 @@ struct Compiler {
                 args += ["-whole-module-optimization", "-no-emit-module-separately-wmo"]
                 outputs[""] = ["object": dir.appendingPathComponent("module.o").path]
             } else {
-                args += ["-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing", "-j\(options.driverJobs(activeSwiftTargets: 1))"]
+                args += ["-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing"]
                 if let batchCount {
                     args += ["-driver-batch-count", String(batchCount)]
                     // Keep the seed for the lifetime of this incremental graph.
@@ -509,6 +550,12 @@ struct Compiler {
             let sourceArgs = try driverInputs(swift, list: dir.appendingPathComponent("sources.rsp"))
             args += sourceArgs
             args += objects + link
+            let active = ActiveSwiftCompilations.shared
+            let maxJobs = whole ? 1 : max(1, min(swift.count, batchCount ?? swift.count))
+            let jobs = await active.begin(options: options, maxJobs: maxJobs)
+            defer { active.finish(jobs: jobs) }
+            try Task.checkCancellation()
+            if !whole { args.insert("-j\(jobs)", at: 0) }
             if let job {
                 try await job.run(
                     driver: tools.bin.appending(path: "swiftc").path, runner: runner, compile: args,

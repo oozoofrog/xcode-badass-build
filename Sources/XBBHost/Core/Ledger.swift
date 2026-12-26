@@ -16,6 +16,13 @@ public final class Ledger: @unchecked Sendable {
 
     deinit { sqlite3_close(db) }
 
+    public var databasePath: String? {
+        mutex.withLock {
+            guard let path = sqlite3_db_filename(db, "main"), path.pointee != 0 else { return nil }
+            return String(cString: path)
+        }
+    }
+
     public static func openBestEffort(config: EyebuildConfig) -> Ledger? {
         do {
             _ = try Paths.requireRoot(config)

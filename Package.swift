@@ -12,7 +12,7 @@ let package = Package(
             name: "XBBHost", dependencies: ["XBBGovernor", "XBBCacheKit"],
             linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "XBB", dependencies: ["XBBHost", "XBBGovernor", "XBBCacheKit"], resources: [.embedInCode("CompilerPlugin.swift.txt")]),
-        .testTarget(name: "XBBTests", dependencies: ["XBB"]),
+        .testTarget(name: "XBBTests", dependencies: ["XBB", "XBBGovernor"]),
         .testTarget(name: "XBBHostTests", dependencies: ["XBBHost"]),
         .testTarget(name: "XBBGovernorTests", dependencies: ["XBBGovernor"]),
         .testTarget(name: "XBBCacheKitTests", dependencies: ["XBBCacheKit"]),
