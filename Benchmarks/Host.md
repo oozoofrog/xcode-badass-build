@@ -36,7 +36,8 @@ ATTEMPT_ID="$(date +%Y%m%d-%H%M%S)"
 BENCH_OUT="Benchmarks/Host/host-bench-${ATTEMPT_ID}.json"
 BENCH_PRIV="/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private-${ATTEMPT_ID}.json"
 
-test -n "${STAGE_QUAL:-}" && test -x "$STAGE_QUAL/xbb" \
+mkdir -p Benchmarks/Host /Volumes/InternalFast/build/xbb-eyebuild \
+  && test -n "${STAGE_QUAL:-}" && test -x "$STAGE_QUAL/xbb" \
   && python3 -B Scripts/bench-host.py --check-idle \
   && python3 -B Scripts/bench-host.py \
        --subject-a "$HOME/.local/bin/eyebuild" \

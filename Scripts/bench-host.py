@@ -85,20 +85,48 @@ class BenchmarkIncompleteError(RuntimeError):
 
 # MARK: - Containment, Atomic Write & Environment Hygiene (M1, M5, M7)
 
-def _canonical_via_nearest_ancestor(raw_path):
-    """Resolve canonical parent via nearest existing ancestor without following a leaf symlink."""
-    expanded = Path(raw_path).expanduser()
-    abs_p = Path(os.path.abspath(str(expanded)))
-    parent = abs_p.parent
-    tail = []
-    cur = parent
-    while not cur.exists() and cur != cur.parent:
-        tail.append(cur.name)
-        cur = cur.parent
-    real_parent = Path(os.path.realpath(str(cur)))
-    for part in reversed(tail):
-        real_parent = real_parent / part
-    return expanded, abs_p, real_parent, real_parent / abs_p.name
+def _resolve_output_parent_canon(raw_path, label, require_existing_parent=True):
+    """H5/H7/M1: Split BEFORE any lexical abspath/normpath so symlink/.. traverses via the kernel."""
+    expanded = os.path.expanduser(str(raw_path))
+    if not expanded or expanded.endswith("/"):
+        raise RuntimeError(f"{label} ({raw_path!r}) must be a non-empty file path without trailing slash")
+    raw_parent, leaf = os.path.split(expanded)
+    if leaf in ("", ".", ".."):
+        raise RuntimeError(f"{label} ({raw_path!r}) has invalid filename leaf {leaf!r}")
+    if not raw_parent:
+        raw_parent = "."
+
+    if os.path.isdir(raw_parent):
+        # Kernel resolves every component including symlinks and '..' in exact filesystem order.
+        canon_parent = Path(os.path.realpath(raw_parent))
+    elif os.path.exists(raw_parent) or os.path.islink(raw_parent):
+        raise RuntimeError(f"{label} parent ({raw_parent}) exists but is not a directory")
+    elif require_existing_parent:
+        raise RuntimeError(f"{label} parent directory does not exist: {raw_parent}")
+    else:
+        # Read-only mode (--dry-run / --check-idle) with a not-yet-created output directory:
+        # walk component-by-component left-to-right and reject '..' after any missing component.
+        cur = Path("/") if raw_parent.startswith("/") else Path(os.path.realpath("."))
+        missing_started = False
+        for part in raw_parent.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if missing_started:
+                    raise RuntimeError(f"{label} parent ({raw_parent}) contains '..' after non-existent directory")
+                cur = Path(os.path.realpath(str(cur / "..")))
+                continue
+            nxt = cur / part
+            if not missing_started and (nxt.exists() or nxt.is_symlink()):
+                if not nxt.is_dir():
+                    raise RuntimeError(f"{label} parent component ({nxt}) is not a directory")
+                cur = Path(os.path.realpath(str(nxt)))
+            else:
+                missing_started = True
+                cur = nxt
+        canon_parent = cur
+
+    return canon_parent, leaf, canon_parent / leaf
 
 
 def _assert_not_protected_resolved(resolved, label):
@@ -115,25 +143,41 @@ def assert_not_live_eyebuild_path(path, label):
     return _assert_not_protected_resolved(resolved, label)
 
 
-def validate_output_destination(raw_path, label):
-    """H5/H7/M1: Refuse leaf symlinks (incl. dangling), dirs/special files, and protected canonical parents."""
-    expanded, abs_p, real_parent, canonical_dest = _canonical_via_nearest_ancestor(raw_path)
-    if expanded.is_symlink():
-        raise RuntimeError(f"{label} ({expanded}) must not be a symlink")
-    if expanded.exists() and not expanded.is_file():
-        raise RuntimeError(f"{label} ({expanded}) must not be a directory or special file")
-    _assert_not_protected_resolved(real_parent, f"{label} parent")
-    _assert_not_protected_resolved(canonical_dest, label)
-    return expanded, abs_p, canonical_dest
+def _stat_identities(path_obj):
+    """Return set of (st_dev, st_ino) for lstat and (if symlink) stat target."""
+    ids = set()
+    p = str(path_obj)
+    for fn in (os.lstat, os.stat):
+        try:
+            st = fn(p)
+            ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+    return ids
+
+
+def validate_output_destination(raw_path, label, require_existing_parent=True):
+    """H5/H7/M1: Resolve canonical parent via kernel realpath, refuse leaf symlinks/special files, return effective_path."""
+    canon_parent, leaf, effective_path = _resolve_output_parent_canon(
+        raw_path, label, require_existing_parent=require_existing_parent
+    )
+    _assert_not_protected_resolved(canon_parent, f"{label} parent")
+    _assert_not_protected_resolved(effective_path, label)
+    if effective_path.is_symlink():
+        raise RuntimeError(f"{label} ({effective_path}) must not be a symlink")
+    if effective_path.exists() and not effective_path.is_file():
+        raise RuntimeError(f"{label} ({effective_path}) must not be a directory or special file")
+    return effective_path, canon_parent
 
 
 def write_json_atomic(dest_path, payload, mode=None):
-    dest = Path(dest_path).expanduser()
+    dest = Path(dest_path)
     if dest.is_symlink():
         raise RuntimeError(f"Refusing to write JSON over symlink {dest}")
     if dest.exists() and not dest.is_file():
         raise RuntimeError(f"Refusing to write JSON over non-regular file {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.parent.is_dir():
+        raise RuntimeError(f"Refusing to write JSON into missing parent directory {dest.parent}")
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile("w", dir=dest.parent, prefix=f".{dest.name}.", delete=False) as tf:
@@ -154,9 +198,10 @@ def write_json_atomic(dest_path, payload, mode=None):
 
 
 def reserve_fresh_output_atomic(dest_path, label, payload, mode=0o644):
-    """H5/H7: Atomically reserve a fresh destination with O_CREAT|O_EXCL so concurrent runs cannot race."""
-    dest = Path(dest_path).expanduser()
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    """H5/H7: Atomically reserve a fresh validated effective_path with O_CREAT|O_EXCL|O_NOFOLLOW."""
+    dest = Path(dest_path)
+    if not dest.parent.is_dir():
+        raise RuntimeError(f"{label} parent directory does not exist: {dest.parent}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -183,38 +228,52 @@ def sanitized_child_env(extra_overrides, isolated_tmpdir=None):
     return clean
 
 
-def validate_all_cli_paths(args):
-    """H5/H7/M1: Enforce protected-path containment, leaf-symlink refusal, and no binary/output aliasing in ALL modes."""
+def _paths_alias(eff_a, eff_b, extra_b_raw=None):
+    """Check canonical path, case-folded APFS path, and (st_dev, st_ino) filesystem inode identity."""
+    sa, sb = str(eff_a), str(eff_b)
+    if sa == sb or os.path.normcase(sa) == os.path.normcase(sb) or sa.casefold() == sb.casefold():
+        return True
+    ids_a = _stat_identities(eff_a)
+    ids_b = _stat_identities(eff_b)
+    if extra_b_raw is not None:
+        ids_b |= _stat_identities(Path(os.path.expanduser(str(extra_b_raw))))
+    if ids_a and ids_b and (ids_a & ids_b):
+        return True
+    return False
+
+
+def validate_all_cli_paths(args, require_existing_parent=True):
+    """H5/H7/M1: Enforce canonical parent realpath, leaf-symlink refusal, and inode/case alias checks in ALL modes."""
     scratch = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
-    assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
-    assert_not_live_eyebuild_path(args.xbb, "--xbb")
+    sub_a_real = assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
+    xbb_real = assert_not_live_eyebuild_path(args.xbb, "--xbb")
     assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart")
 
-    out_exp, out_abs, out_canon = validate_output_destination(args.output, "--output")
-    priv_info = None
+    out_eff, _ = validate_output_destination(
+        args.output, "--output", require_existing_parent=require_existing_parent
+    )
+    priv_eff = None
     if getattr(args, "private_out", None):
-        priv_exp, priv_abs, priv_canon = validate_output_destination(args.private_out, "--private-out")
-        if out_abs == priv_abs or out_canon == priv_canon:
-            raise RuntimeError("--private-out must be distinct from --output")
-        priv_info = (priv_exp, priv_abs, priv_canon)
+        priv_eff, _ = validate_output_destination(
+            args.private_out, "--private-out", require_existing_parent=require_existing_parent
+        )
+        if _paths_alias(out_eff, priv_eff):
+            raise RuntimeError(f"--private-out ({priv_eff}) aliases --output ({out_eff}); must be distinct")
 
-    # Refuse any output destination aliasing --subject-a or --xbb (comparing both abspath and realpath).
-    binary_identities = []
-    for blabel, braw in (("--subject-a", args.subject_a), ("--xbb", args.xbb)):
-        b_abs = Path(os.path.abspath(str(Path(braw).expanduser())))
-        b_real = Path(os.path.realpath(str(b_abs)))
-        binary_identities.append((blabel, braw, {b_abs, b_real}))
+    outputs_to_check = [("--output", out_eff)]
+    if priv_eff is not None:
+        outputs_to_check.append(("--private-out", priv_eff))
 
-    outputs_to_check = [("--output", out_exp, {out_abs, out_canon})]
-    if priv_info is not None:
-        outputs_to_check.append(("--private-out", priv_info[0], {priv_info[1], priv_info[2]}))
+    binaries_to_check = [
+        ("--subject-a", sub_a_real, args.subject_a),
+        ("--xbb", xbb_real, args.xbb),
+    ]
+    for olabel, oeff in outputs_to_check:
+        for blabel, breal, braw in binaries_to_check:
+            if _paths_alias(oeff, breal, extra_b_raw=braw):
+                raise RuntimeError(f"{olabel} ({oeff}) aliases {blabel} ({braw}); refusing to overwrite input binary")
 
-    for olabel, oexp, oids in outputs_to_check:
-        for blabel, braw, bids in binary_identities:
-            if oids & bids:
-                raise RuntimeError(f"{olabel} ({oexp}) aliases {blabel} ({braw}); refusing to overwrite input binary")
-
-    return scratch, out_exp, (priv_info[0] if priv_info is not None else None)
+    return scratch, out_eff, priv_eff
 
 
 def effective_cache_limit_gb(cli_override=None):
@@ -1051,26 +1110,40 @@ def alternating_orders(subjects, count):
 # MARK: - Micro-benchmarks (P1, P2, P3)
 
 def _run_blocking_waitpid_with_watchdog(cmd, env, timeout_s=30.0):
-    """M1/M4: Blocking waitpid with external Timer watchdog (avoids Python 3.9 WNOHANG polling sleep distortion)."""
+    """M1/M4: Blocking waitpid with external Timer watchdog started/cancelled OUTSIDE the timed window."""
     timed_out = [False]
-    t0 = time.perf_counter_ns()
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc_ref = [None]
+    lock = threading.Lock()
 
     def _kill():
-        timed_out[0] = True
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        with lock:
+            timed_out[0] = True
+            p = proc_ref[0]
+        if p is not None:
+            try:
+                p.kill()
+            except OSError:
+                pass
 
     timer = threading.Timer(timeout_s, _kill)
     timer.daemon = True
     timer.start()
     try:
+        t0 = time.monotonic_ns()
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with lock:
+            proc_ref[0] = proc
+            already_timed_out = timed_out[0]
+        if already_timed_out:
+            try:
+                proc.kill()
+            except OSError:
+                pass
         rc = proc.wait()
+        t1 = time.monotonic_ns()
     finally:
         timer.cancel()
-    elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
+    elapsed_ms = (t1 - t0) / 1e6
     if timed_out[0]:
         raise BenchmarkIncompleteError(
             f"P1 command timed out (>{timeout_s}s): {cmd}", error_code="sampler_incomplete"
@@ -1652,8 +1725,8 @@ def redact_for_publication(payload):
 # MARK: - CLI Modes (--check-idle, --dry-run, Full Run)
 
 def cmd_check_idle(args):
-    # M1/M7: Run full protected-path containment check across all CLI paths in --check-idle too.
-    fs_target, _, _ = validate_all_cli_paths(args)
+    # M1/M7: Run full protected-path & alias containment checks in --check-idle too.
+    fs_target, _, _ = validate_all_cli_paths(args, require_existing_parent=False)
     gate = check_idle_start(fs_target)
     if args.json:
         print(json.dumps(gate, indent=2))
@@ -1667,7 +1740,7 @@ def cmd_check_idle(args):
 
 
 def cmd_dry_run(args):
-    scratch_base, output_path, private_out = validate_all_cli_paths(args)
+    scratch_base, output_path, private_out = validate_all_cli_paths(args, require_existing_parent=False)
     cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
     f2_info = validate_f2_weatherdesk()
     f3_info = validate_f3_runners_heart(args.runners_heart)
@@ -1765,10 +1838,51 @@ def _write_incomplete_stub(output_path, private_out, started_at, error_code, pri
         write_json_atomic(private_out, private_stub, mode=0o600)
 
 
+def _terminate_process_group(proc, term_wait_s=2.0):
+    """H5/M6: Terminate and reap an entire process group, escalating SIGKILL if ANY group member survives."""
+    if proc is None:
+        return
+    pgid = proc.pid
+
+    def _pgid_alive():
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    if proc.poll() is None or _pgid_alive():
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.monotonic() + term_wait_s
+        while time.monotonic() < deadline and (proc.poll() is None or _pgid_alive()):
+            time.sleep(0.025)
+        if proc.poll() is None or _pgid_alive():
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
+            kill_end = time.monotonic() + 1.0
+            while time.monotonic() < kill_end and (proc.poll() is None or _pgid_alive()):
+                time.sleep(0.025)
+    try:
+        proc.communicate(timeout=2)
+    except Exception:
+        try:
+            proc.wait(timeout=1)
+        except Exception:
+            pass
+
+
 def cmd_run(args):
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    # H5/H7/M1: Validate output destinations, leaf symlinks, protected parents, and binary aliases FIRST!
-    scratch_base, output_path, private_out = validate_all_cli_paths(args)
+    # H5/H7/M1: Validate output destinations (requiring existing parent dir), leaf symlinks, protected parents,
+    # and inode/case aliases FIRST, returning canonical effective_path used everywhere below!
+    scratch_base, output_path, private_out = validate_all_cli_paths(args, require_existing_parent=True)
 
     # H5/H7: Immediately reserve fresh paths with O_CREAT|O_EXCL (or invalidate pre-existing outputs under
     # --overwrite) BEFORE checking --cache-limit-gb, --pairs, executables, or idle gates so any later
@@ -1840,7 +1954,8 @@ def cmd_run(args):
         sampler_bin = compile_sampler(session_dir)
         subjects = stage_subjects(session_dir, args.subject_a, args.xbb, cache_limit_gb)
 
-        # H5/H7/M6: Strict cutover golden parity run in its own session with 300 s process-group cleanup.
+        # H5/H7/M6: Strict cutover golden parity run in its own session with guaranteed finally PGID cleanup
+        # covering timeouts, SIGINT/SIGTERM (KeyboardInterrupt), and unexpected exceptions.
         receipt_path = session_dir / "golden-receipt.json"
         golden_proc = subprocess.Popen(
             ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
@@ -1852,24 +1967,12 @@ def cmd_run(args):
         try:
             golden_proc.communicate(timeout=300)
         except subprocess.TimeoutExpired as exc:
-            try:
-                os.killpg(golden_proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
-            try:
-                golden_proc.communicate(timeout=2)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(golden_proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                try:
-                    golden_proc.communicate(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
+            _terminate_process_group(golden_proc, term_wait_s=2.0)
             raise BenchmarkIncompleteError(
                 f"host-golden.sh timed out (>300s): {exc}", error_code="golden_incomplete"
             ) from exc
+        finally:
+            _terminate_process_group(golden_proc, term_wait_s=2.0)
 
         if not receipt_path.is_file():
             raise BenchmarkIncompleteError(
@@ -2066,7 +2169,6 @@ def cmd_run(args):
                 scenarios_out[fix]["S2"] = {
                     "pairs": s2_pairs,
                     "s2_rebalance": s2_rebalance,
-                    "s2_rebalance_b1_cache_bytes": s2_rebalance_b1_cache,
                 }
 
             # S3: true no-op on verified reverted+built baseline

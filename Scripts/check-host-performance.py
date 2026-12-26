@@ -76,7 +76,7 @@ def is_nonempty_str(val):
     return isinstance(val, str) and len(val.strip()) > 0
 
 
-def validate_idle_gate(gate, context, duration_s=None):
+def validate_idle_gate(gate, context, duration_s=None, min_effective_duration_s=None):
     """Strict §6.3 idle-gate validation for ALL scenarios including S5 (no end-pressure waiver)."""
     require_complete(isinstance(gate, dict), f"{context}: missing idle_gate record")
     required_keys = (
@@ -135,17 +135,19 @@ def validate_idle_gate(gate, context, duration_s=None):
             elapsed_s >= 0.95 * dur_f - 0.1,
             f"{context}: monitor elapsed_s={elapsed_s:.3f}s < 0.95 * duration_s={dur_f:.3f}s",
         )
-        eff_duration = max(elapsed_s, dur_f)
+        eff_duration = max(eff_duration, dur_f)
+    if min_effective_duration_s is not None and finite_num(min_effective_duration_s, allow_zero=True):
+        eff_duration = max(eff_duration, float(min_effective_duration_s))
 
-    # M1/M4: Reject impossible monitor coverage & enforce 1 Hz probe presence for >= 2.0s intervals.
-    max_possible_span = (gate["probe_count"] + 1) * max(max_gap_s, 1.0) + 1.5
+    # M1/M4: Exact mathematical partition bound — (probe_count + 1) gaps partition elapsed_s.
+    max_possible_span = (gate["probe_count"] + 1) * max_gap_s + 0.05
     require_complete(
         elapsed_s <= max_possible_span,
-        f"{context}: impossible monitor coverage (elapsed_s={elapsed_s:.2f}s > (probe_count+1)*max(gap,1)+1.5={max_possible_span:.2f}s)",
+        f"{context}: impossible monitor coverage (elapsed_s={elapsed_s:.3f}s > (probe_count+1)*max_probe_gap_s+0.05={max_possible_span:.3f}s)",
     )
     if eff_duration >= 2.0:
         require_complete(gate["probe_count"] >= 1,
-                         f"{context}: run duration {eff_duration:.2f}s >= 2.0s requires probe_count >= 1")
+                         f"{context}: effective duration {eff_duration:.2f}s >= 2.0s requires probe_count >= 1")
         require_complete(max_gap_s <= 3.0,
                          f"{context}: max_probe_gap_s={max_gap_s} > 3.0s")
 
@@ -505,13 +507,17 @@ def evaluate(data):
                          f"micro.p1_startup.pairs[{i}] invalid")
         p1_a_vals.append(float(pr["A_ms"]))
         p1_b_vals.append(float(pr["B_ms"]))
-    # M1/M4: Batch duration must respect the serial lower bound of the 100 retained A+B timings.
+    # M1/M4: Batch duration must respect the serial lower bound of the 100 retained A+B timings,
+    # and probe requirements use max(batch_duration_s, elapsed_s, serial_sum_s).
     serial_sum_s = sum((a + b) / 1000.0 for a, b in zip(p1_a_vals, p1_b_vals))
     require_complete(
         float(p1_m["batch_duration_s"]) >= 0.95 * serial_sum_s,
         f"micro.p1_startup.batch_duration_s={p1_m['batch_duration_s']:.3f}s < 0.95 * serial_sum={serial_sum_s:.3f}s",
     )
-    validate_idle_gate(p1_m.get("idle_gate"), "micro.p1_startup", duration_s=p1_m["batch_duration_s"])
+    validate_idle_gate(
+        p1_m.get("idle_gate"), "micro.p1_startup",
+        duration_s=p1_m["batch_duration_s"], min_effective_duration_s=serial_sum_s,
+    )
     p1_a_med = statistics.median(p1_a_vals)
     p1_b_med = statistics.median(p1_b_vals)
     require_complete(finite_num(p1_m.get("A_p50_ms")) and abs(float(p1_m["A_p50_ms"]) - p1_a_med) <= 0.05,
@@ -576,11 +582,6 @@ def evaluate(data):
             s_obj = fdata[scen]
             pairs = s_obj["pairs"]
             validate_order(pairs, REQUIRED_SUBJECTS_S1_S4, f"{fixture}.{scen}")
-            if scen == "S2" and s_obj.get("s2_rebalance_b1_cache_bytes") is not None:
-                rebal_c = s_obj["s2_rebalance_b1_cache_bytes"]
-                require_complete(is_exact_int(rebal_c) and rebal_c >= 0,
-                                 f"{fixture}.S2.s2_rebalance_b1_cache_bytes must be non-negative int")
-                observed_b1_cache_bytes.append(rebal_c)
             s2_seen_per_subj = {s: set() for s in REQUIRED_SUBJECTS_S1_S4}
             prev_s2_marker = None
             last_s2_marker = None
@@ -639,6 +640,11 @@ def evaluate(data):
                                              f"{ctx}: inconsistent marker_expected within pair ({mk} != {pair_marker_expected})")
                         s2_seen_per_subj[subj].add(mk)
                 if scen == "S2":
+                    if idx == 0:
+                        require_complete(
+                            pair_marker_expected is True,
+                            f"{fixture}.S2[0]: S2 sequence must start edited (marker_expected=True), got {pair_marker_expected!r}",
+                        )
                     if prev_s2_marker is not None:
                         require_complete(
                             pair_marker_expected != prev_s2_marker,
@@ -651,6 +657,7 @@ def evaluate(data):
                     require_complete(states == {True, False},
                                      f"{fixture}.S2.{subj}: must include both edit (True) and revert (False) samples")
                 # M5: Whenever the final S2 pair ends edited (marker_expected=True), require full s2_rebalance evidence!
+                rebal_scalar = s_obj.get("s2_rebalance_b1_cache_bytes")
                 if last_s2_marker is True:
                     rebal = s_obj.get("s2_rebalance")
                     require_complete(
@@ -679,6 +686,9 @@ def evaluate(data):
                             rcb = rr.get("cache_bytes")
                             require_complete(is_exact_int(rcb) and rcb >= 0,
                                              f"{rctx}: missing non-negative integer cache_bytes")
+                            if rebal_scalar is not None:
+                                require_complete(is_exact_int(rebal_scalar) and rebal_scalar == rcb,
+                                                 f"{fixture}.S2: legacy s2_rebalance_b1_cache_bytes ({rebal_scalar}) != s2_rebalance.B1.cache_bytes ({rcb})")
                             observed_b1_cache_bytes.append(rcb)
                             if fixture in ("F2", "F3"):
                                 rpools = rr.get("pools_used")
@@ -686,6 +696,11 @@ def evaluate(data):
                                                  f"{rctx}: B1 rebalance on {fixture} missing 'xcode-cas' in pools_used")
                                 require_complete(rcb > 0,
                                                  f"{rctx}: B1 rebalance on {fixture} must have cache_bytes > 0")
+                else:
+                    require_complete(
+                        rebal_scalar is None,
+                        f"{fixture}.S2: unexpected legacy s2_rebalance_b1_cache_bytes when final pair is not edited",
+                    )
             if scen == "S1":
                 a_walls = [float(p["samples"]["A"]["wall_s"]) for p in pairs]
                 med = statistics.median(a_walls)
@@ -1163,6 +1178,7 @@ def format_report(res):
 
 def _passing_gate(elapsed_s=25.0):
     probes = max(1, int(elapsed_s)) if elapsed_s >= 1.0 else 0
+    gap = 1.05 if elapsed_s >= 1.0 else elapsed_s
     return {
         "passed": True,
         "external_build_activity": "noMatch",
@@ -1176,7 +1192,7 @@ def _passing_gate(elapsed_s=25.0):
         "swap_growth_mb": 0.0,
         "free_space_gib": 145.0,
         "probe_count": probes,
-        "max_probe_gap_s": 1.05,
+        "max_probe_gap_s": gap,
         "elapsed_s": elapsed_s,
         "monitor_clean_shutdown": True,
     }
@@ -1683,6 +1699,32 @@ def run_self_test():
     d_p1_span = copy.deepcopy(d_pass)
     d_p1_span["micro"]["p1_startup"]["idle_gate"]["elapsed_s"] = 1.0
     _expect_incomplete(d_p1_span, "M1_M4_p1_monitor_elapsed_too_short", cases)
+
+    # Pass-5 exact boundary cases: 2.05s serial sum w/ 1.98s batch & 0 probes; 3.5s P2 w/ 1 probe & 1.0s gap; S2[0] False
+    d_p1_205 = copy.deepcopy(d_pass)
+    d_p1_205["micro"]["p1_startup"]["pairs"] = [{"A_ms": 13.0, "B_ms": 7.5} for _ in range(100)]
+    d_p1_205["micro"]["p1_startup"]["A_p50_ms"] = 13.0
+    d_p1_205["micro"]["p1_startup"]["B_p50_ms"] = 7.5
+    d_p1_205["micro"]["p1_startup"]["batch_duration_s"] = 1.98
+    d_p1_205["micro"]["p1_startup"]["idle_gate"]["elapsed_s"] = 1.98
+    d_p1_205["micro"]["p1_startup"]["idle_gate"]["probe_count"] = 0
+    d_p1_205["micro"]["p1_startup"]["idle_gate"]["max_probe_gap_s"] = 1.98
+    _expect_incomplete(d_p1_205, "M1_M4_p1_2_05s_serial_zero_probes", cases)
+
+    d_p2_tight = copy.deepcopy(d_pass)
+    d_p2_tight["micro"]["p2_1gib_output"]["duration_s"] = 3.5
+    d_p2_tight["micro"]["p2_1gib_output"]["idle_gate"]["elapsed_s"] = 3.5
+    d_p2_tight["micro"]["p2_1gib_output"]["idle_gate"]["probe_count"] = 1
+    d_p2_tight["micro"]["p2_1gib_output"]["idle_gate"]["max_probe_gap_s"] = 1.0
+    _expect_incomplete(d_p2_tight, "M1_M4_p2_3_5s_1probe_1s_gap", cases)
+
+    d_s2_start_false = copy.deepcopy(d_pass)
+    for idx, p in enumerate(d_s2_start_false["scenarios"]["F2"]["S2"]["pairs"]):
+        mk = (idx % 2 == 1)
+        for sk in ("A", "B0", "B1"):
+            p["samples"][sk]["correctness"]["marker_expected"] = mk
+            p["samples"][sk]["correctness"]["marker_present"] = mk
+    _expect_incomplete(d_s2_start_false, "M5_s2_starts_false_rejected", cases)
 
     # Pass-4 M5: non-alternating S2 markers & odd 7-pair S2 missing/invalid/valid rebalance
     d_s2_nonalt = copy.deepcopy(d_pass)

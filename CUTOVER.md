@@ -31,7 +31,8 @@ The cutover benchmark qualification matrix is scenario-specific (matching `archi
    ```bash
    BENCH_OUT="Benchmarks/Host/host-bench-${ATTEMPT_ID}.json"
    BENCH_PRIV="/Volumes/InternalFast/build/xbb-eyebuild/host-bench-private-${ATTEMPT_ID}.json"
-   test -n "${STAGE_QUAL:-}" && test -x "$STAGE_QUAL/xbb" && test -n "${QUALIFIED_SHA:-}" \
+   mkdir -p Benchmarks/Host /Volumes/InternalFast/build/xbb-eyebuild \
+     && test -n "${STAGE_QUAL:-}" && test -x "$STAGE_QUAL/xbb" && test -n "${QUALIFIED_SHA:-}" \
      && python3 -B Scripts/bench-host.py --check-idle \
      && python3 -B Scripts/bench-host.py \
           --subject-a "$HOME/.local/bin/eyebuild" \
