@@ -1050,19 +1050,19 @@ def validate_f2_weatherdesk():
         raise RuntimeError(f"Missing F2 project: {pbx}")
     if not rev_file.is_file() or F2_PROBE_ORIG not in rev_file.read_text():
         raise RuntimeError(f"Missing F2 S2 probe marker in {rev_file}")
-    out = _run_out("xcodebuild", "-list", "-project", str(proj))
-    if "WeatherDesk" not in out or "Debug" not in out:
+    scheme = proj / "xcshareddata" / "xcschemes" / "WeatherDesk.xcscheme"
+    if not scheme.is_file():
+        raise RuntimeError(f"Missing F2 shared scheme: {scheme}")
+    out = _run_out("xcodebuild", "-list", "-json", "-project", str(proj))
+    project = json.loads(out)["project"]
+    if "WeatherDesk" not in project["schemes"] or "Debug" not in project["configurations"]:
         raise RuntimeError(f"Unexpected WeatherDesk xcodebuild -list output:\n{out}")
     return {
         "project": str(proj),
-        "target": "WeatherDesk",
+        "scheme": "WeatherDesk",
         "configuration": "Debug",
         "sdk": "macosx",
-        "invocation": [
-            "-project", "<checkout>/WeatherDesk.xcodeproj",
-            "-target", "WeatherDesk", "-configuration", "Debug", "-sdk", "macosx",
-            "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "build",
-        ],
+        "invocation": weatherdesk_build_args(Path("<checkout>")),
         "s2_probe_file": str(F2_PROBE_REL),
         "validated": True,
     }
@@ -1540,15 +1540,22 @@ def setup_fixture_checkout(fixture, session_dir, runners_heart_path):
     raise ValueError(f"Unknown fixture: {fixture}")
 
 
+def weatherdesk_build_args(checkout_dir):
+    # Both wrappers supply -derivedDataPath, which requires a scheme.
+    return [
+        "-project", str(checkout_dir / "WeatherDesk.xcodeproj"),
+        "-scheme", "WeatherDesk", "-configuration", "Debug", "-sdk", "macosx",
+        "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "build",
+    ]
+
+
 def fixture_build_command(fixture, subj_bin, purpose, checkout_dir):
     if fixture == "F1":
         return [subj_bin, "-p", "BenchF1", "swift", purpose, "--", "build", "-c", "debug", "--product", "xbb"]
     if fixture == "F2":
         return [
             subj_bin, "-p", "BenchF2", "xcodebuild", purpose, "--",
-            "-project", str(checkout_dir / "WeatherDesk.xcodeproj"),
-            "-target", "WeatherDesk", "-configuration", "Debug", "-sdk", "macosx",
-            "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "build",
+            *weatherdesk_build_args(checkout_dir),
         ]
     if fixture == "F3":
         return [
@@ -2006,7 +2013,7 @@ def cmd_dry_run(args):
         print(f"  subject A:   {sub_a_invoked} (executable={sub_a_exec})")
         print(f"  subject B:   {xbb_invoked} (executable={xbb_exec})")
         print(f"  F1:          SwiftPM debug --product xbb (selected={'F1' in args.fixtures})")
-        print(f"  F2:          WeatherDesk target=WeatherDesk config=Debug sdk=macosx validated={f2_info['validated']} (selected={'F2' in args.fixtures})")
+        print(f"  F2:          WeatherDesk scheme=WeatherDesk config=Debug sdk=macosx validated={f2_info['validated']} (selected={'F2' in args.fixtures})")
         print(f"  F3:          RunnersHeart available={f3_info['available']} (selected={'F3' in args.fixtures})")
         print(f"  scenarios:   {', '.join(args.scenarios)} (pairs={args.pairs}, include_cold_zero={args.include_cold_zero})")
         print(f"  orders:      {orders}")
