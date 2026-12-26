@@ -598,7 +598,7 @@ public enum CommandRunner {
             runId: runId,
             pooledGoCache: nil
         )
-        childEnv["XBB_JOBS"] = String(budget.jobs)
+        childEnv["XBB_JOBS"] = environment["XBB_JOBS"] ?? String(budget.jobs)
 
         let isTTY = (isatty(STDOUT_FILENO) == 1) || (isatty(STDERR_FILENO) == 1)
         let shouldCapture = !isTTY && !config.rawPassthrough
@@ -698,12 +698,13 @@ public enum CommandRunner {
                 let startSec = Double(startUs) / 1_000_000.0
                 lockAge = max(0, Int(now - startSec))
             }
-            // Check mtime of latest log in recent active runs for hang detection
+            // The .log link stays in place between rotations. Follow it to the active segment.
+            var st = stat()
             if let activeRun = ledger?.recentRuns(project: nil, purpose: nil, limit: 5).first(where: { $0.pid == owner.pid }),
                let logPath = activeRun.logPath,
-               let attrs = try? FileManager.default.attributesOfItem(atPath: logPath),
-               let mtime = attrs[.modificationDate] as? Date {
-                lastOutputAge = max(0, Int(now - mtime.timeIntervalSince1970))
+               stat(logPath, &st) == 0 {
+                let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+                lastOutputAge = max(0, Int(now - mtime))
             }
         }
 

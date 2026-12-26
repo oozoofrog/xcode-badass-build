@@ -278,7 +278,7 @@ enum CLI {
         }
         if args.contains("--help") || args.contains("-h") {
             print(Options.usage)
-            print("xbb host <status|list|usage|last|history|insights|doctor|lock status|seat list>")
+            print("xbb host <help|status|list|usage|last|history|insights|doctor|lock status|seat list>")
             print(XBBHost.CLI.usageText())
             return
         }

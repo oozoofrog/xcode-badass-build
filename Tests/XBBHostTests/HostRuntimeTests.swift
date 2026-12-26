@@ -117,6 +117,49 @@ final class HostRuntimeTests: RuntimeTestCase {
         }
     }
 
+    func testHostHelpAliases() throws {
+        for suffix in [[], ["help"], ["--help"], ["-h"]] {
+            let child = try start(["host"] + suffix, tool: xbb)
+            XCTAssertEqual(child.finish(), 0, child.stderr)
+            XCTAssertEqual(child.stdout, Data((CLI.usageText() + "\n").utf8))
+            XCTAssertTrue(child.stderr.isEmpty)
+        }
+    }
+
+    func testExplicitLockPreservesJobsOverride() throws {
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let child = try start(["lock", "jobs", "--", "/usr/bin/printenv", "XBB_JOBS"], env: ["XBB_JOBS": "37"])
+        XCTAssertEqual(child.finish(), 0, child.stderr)
+        XCTAssertEqual(child.stdout, Data("37\n".utf8))
+    }
+
+    func testStatusTracksActiveSegmentWithoutRollover() throws {
+        let held = try LockManager.acquire(config: config, takeGlobal: true, label: "active", purposeContext: nil)
+        defer { held.release() }
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        let run = RunRecord(kind: .run, project: "p", purpose: "logs", signature: "test", argvSummary: "test",
+                            cwd: tmp, pid: getpid(), pidStart: 0, startedAt: Date().timeIntervalSince1970)
+        let id = try XCTUnwrap(ledger.recordRunStart(run))
+        let log = try XCTUnwrap(RollingLogWriter(directory: path("logs"), runId: id))
+        defer { log.close() }
+        ledger.updateRunLogPath(id: id, logPath: log.path)
+        func outputAge() throws -> Int {
+            let child = try start(["status", "--json"])
+            XCTAssertEqual(child.finish(), 0, child.stderr)
+            let status = try JSONDecoder().decode(BuildStatusReport.self, from: child.stdout)
+            return try XCTUnwrap(status.lastOutputAgeSeconds)
+        }
+        log.write(Data("first\n".utf8))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)],
+                                              ofItemAtPath: log.path + ".0")
+        XCTAssertGreaterThanOrEqual(try outputAge(), 59)
+        log.write(Data("second\n".utf8))
+        XCTAssertLessThan(try outputAge(), 5)
+        XCTAssertEqual(readFile(log.path + ".0"), Data("first\nsecond\n".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path + ".1"))
+    }
+
     func testInstalledParityAndReadOnlyPersonality() throws {
         try script("xcodebuild", #"printf '%s\0' "$@""#)
         try parity(["swift", "p", "--", "--version"])
@@ -409,6 +452,37 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(child.finish(), 0)
         let project = (tmp as NSString).lastPathComponent
         XCTAssertEqual(child.stdout, Data("\(config.rootPath)/\(project)/exports/swiftpm 0 0 \(ProcessInfo.processInfo.activeProcessorCount) 3\n".utf8))
+    }
+
+    func testOversizedPackedRefsFallBackAndOversizedStatusIsDiscarded() throws {
+        let repo = path("packed")
+        let git = repo + "/.git"
+        try FileManager.default.createDirectory(atPath: git, withIntermediateDirectories: true)
+        try Data("ref: refs/heads/main\n".utf8).write(to: URL(fileURLWithPath: git + "/HEAD"))
+        let refs = URL(fileURLWithPath: git + "/packed-refs")
+        try Data((String(repeating: "a", count: 40) + " refs/heads/main\n").utf8).write(to: refs)
+        let handle = try FileHandle(forWritingTo: refs)
+        try handle.truncate(atOffset: 8 * 1024 * 1024 + 1)
+        try handle.close()
+        try script("git", """
+        case "$3" in
+          rev-parse) echo 1234567890 ;;
+          symbolic-ref) echo main ;;
+          status) echo "$$" > '\(path("probe.pid"))'; exec /usr/bin/yes ;;
+          *) exit 1 ;;
+        esac
+        """)
+        let child = try start(["run", "probe", "--", "/usr/bin/true"], cwd: repo)
+        XCTAssertEqual(child.finish(), 0, child.stderr)
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        let record = try XCTUnwrap(ledger.recentRuns(project: "packed", purpose: "probe", limit: 1).first)
+        XCTAssertEqual(record.gitHead, "1234567890")
+        XCTAssertNil(record.gitDirty)
+        let pid = try XCTUnwrap(Int32(String(decoding: readFile(path("probe.pid")), as: UTF8.self).trimmingCharacters(in: .newlines)))
+        let result = kill(pid, 0)
+        let error = errno
+        XCTAssertEqual(result, -1)
+        XCTAssertEqual(error, ESRCH)
     }
 
     func testGitFastPathForNormalAndLinkedCheckouts() throws {

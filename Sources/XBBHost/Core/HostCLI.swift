@@ -90,8 +90,8 @@ public enum CLI {
             }
         }
 
-        func parsed(_ command: Command) -> ParsedCLI {
-            ParsedCLI(projectOverride: projectOverride, seatOverride: seatOverride, command: command)
+        func parsed(_ command: Command, noCache: Bool = false) -> ParsedCLI {
+            ParsedCLI(projectOverride: projectOverride, seatOverride: seatOverride, command: command, noCache: noCache)
         }
 
         guard let cmd = args.first else {
@@ -264,11 +264,14 @@ public enum CLI {
             }
 
         case "xcode-check":
+            var noCache = false
             var json = false
             var positional: [String] = []
             for tok in rest {
                 if tok == "--json" {
                     json = true
+                } else if tok == "--no-cache" {
+                    noCache = true
                 } else if tok.hasPrefix("-") {
                     throw EyebuildError.usage("unknown option '\(tok)' for xcode-check")
                 } else {
@@ -283,7 +286,8 @@ public enum CLI {
                     container: positional[0],
                     scheme: positional.count == 2 ? positional[1] : nil,
                     json: json
-                )
+                ),
+                noCache: noCache
             )
 
         case "xcode-pin":
@@ -429,7 +433,7 @@ public enum CLI {
 extension Command {
     var isHostReadOnly: Bool {
         switch self {
-        case .status, .list, .usage, .last, .history, .insights, .doctor(fix: false, json: _), .lockStatus, .seatList:
+        case .help, .status, .list, .usage, .last, .history, .insights, .doctor(fix: false, json: _), .lockStatus, .seatList:
             return true
         default: return false
         }

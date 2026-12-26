@@ -252,6 +252,15 @@ final class LockTests: RuntimeTestCase {
         )
     }
 
+    func testInternalPipeEndsAreCloseOnExec() throws {
+        let pipe = try Pipe.closeOnExec()
+        for handle in [pipe.fileHandleForReading, pipe.fileHandleForWriting] {
+            let flags = fcntl(handle.fileDescriptor, F_GETFD)
+            XCTAssertGreaterThanOrEqual(flags, 0)
+            XCTAssertNotEqual(flags & FD_CLOEXEC, 0)
+        }
+    }
+
     func testAllDescriptorsAreCloexecAndNeverReachChildren() throws {
         let config = makeConfig()
         let purposePath = path("root/proj/unit")
@@ -345,6 +354,39 @@ final class LockTests: RuntimeTestCase {
         XCTAssertEqual(finished, true, "deadlock")
         XCTAssertEqual(state.maxInside, 1)
         XCTAssertEqual(state.completed, 6)
+    }
+
+    func testWaiterRetriesAfterLockInodeReplacement() throws {
+        let config = makeConfig()
+        let path = config.locksDir + "/resource.lock"
+        let old = try acquire(config, global: false, extra: [path])
+        defer { old.release() }
+        let waiting = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        let acquired = Box<HeldLocks?>(nil)
+        DispatchQueue.global().async {
+            defer { done.signal() }
+            acquired.value = try? LockManager.acquire(
+                config: config, takeGlobal: false, label: "waiter", purposeContext: nil, extraLockPaths: [path],
+                onWaitStart: { _, _ in waiting.signal() })
+        }
+        XCTAssertEqual(waiting.wait(timeout: .now() + 3), .success)
+        XCTAssertEqual(unlink(path), 0)
+        let replacement = try acquire(config, global: false, extra: [path])
+        defer { replacement.release() }
+        old.release()
+        // The waiter must now contend on the replacement, never enter via the deleted inode.
+        XCTAssertEqual(waiting.wait(timeout: .now() + 3), .success)
+        XCTAssertNil(acquired.value)
+        replacement.release()
+        XCTAssertEqual(done.wait(timeout: .now() + 3), .success)
+        let current = try XCTUnwrap(acquired.value)
+        defer { current.release() }
+        var opened = stat(), named = stat()
+        XCTAssertEqual(fstat(try XCTUnwrap(current.fileDescriptors.first), &opened), 0)
+        XCTAssertEqual(lstat(path, &named), 0)
+        XCTAssertEqual(opened.st_dev, named.st_dev)
+        XCTAssertEqual(opened.st_ino, named.st_ino)
     }
 
     func testBlocksOnForeignProcessAndReportsLegacyWaitMessage() throws {
@@ -711,6 +753,53 @@ final class SupervisorTests: RuntimeTestCase {
         )
     }
 
+    func testPostExitBurstResetsSilenceTimer() throws {
+        let script = """
+        exit 0 if fork;
+        $| = 1;
+        for (1..10) { select(undef, undef, undef, 0.03); print "part $_\\n"; }
+        """
+        let (result, out, _) = try runCapturing("/usr/bin/perl", ["-e", script], capture: true,
+                                               logDirectory: path("logs"), runId: 1)
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertGreaterThan(result.durationMs, 100)
+        XCTAssertEqual(out, Data((1...10).map { "part \($0)\n" }.joined().utf8))
+        XCTAssertEqual(readFile(try XCTUnwrap(result.logPath)), out)
+    }
+
+    func testPostExitTimeoutCapturesPendingChunkOnce() throws {
+        let sink = try Pipe.closeOnExec()
+        let fd = sink.fileHandleForWriting.fileDescriptor
+        XCTAssertEqual(fcntl(fd, F_SETFL, O_NONBLOCK), 0)
+        let block = [UInt8](repeating: 0, count: 4096)
+        while write(fd, block, block.count) > 0 {}
+        XCTAssertEqual(errno, EAGAIN)
+        let saved = dup(STDOUT_FILENO)
+        defer { dup2(saved, STDOUT_FILENO); close(saved) }
+        guard dup2(fd, STDOUT_FILENO) == STDOUT_FILENO else { return XCTFail("redirect failed") }
+        let result = try run("/bin/echo", ["warning: pending"], capture: true, logDirectory: path("logs"), runId: 1)
+        XCTAssertEqual(result.timerWakeups, 1)
+        XCTAssertEqual(result.scanSummary.warnings, 1)
+        XCTAssertEqual(readFile(try XCTUnwrap(result.logPath)), Data("warning: pending\n".utf8))
+    }
+
+    func testPruneUsesSegmentTimeAndToleratesStaleLinkName() throws {
+        let dir = path("logs")
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        XCTAssertEqual(symlink("stale", dir + "/1.log.link-\(getpid())"), 0)
+        let first = try XCTUnwrap(RollingLogWriter(directory: dir, runId: 1))
+        first.write(Data("first".utf8))
+        first.close()
+        let second = try XCTUnwrap(RollingLogWriter(directory: dir, runId: 2))
+        second.close()
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)],
+                                              ofItemAtPath: second.path + ".0")
+        let third = try XCTUnwrap(RollingLogWriter(directory: dir, runId: 3, keepCount: 2))
+        third.close()
+        XCTAssertEqual(readFile(first.path), Data("first".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.path))
+    }
+
     func testExactExitCodesInBothModes() throws {
         for capture in [true, false] {
             for code in [0, 1, 2, 3, 42, 126, 127, 130, 255] {
@@ -957,6 +1046,20 @@ final class ScannerTests: RuntimeTestCase {
             scanner.feed(data)
         }
         return scanner.finalize()
+    }
+
+    func testSaturatedScannerOverwritesHomeSlotAndDeduplicatesReplacement() {
+        let scanner = BuildLogScanner()
+        let capacity = BuildLogScanner.maxSeenLines
+        XCTAssertEqual(capacity, 16_384)
+        func feed(_ n: Int) { scanner.feed(Data("warning: probe \(n)\n".utf8)) }
+        for n in 0..<capacity { feed(n) }
+        // The low 14 FNV-1a bits of probe 23854 and probe 0 both equal 10881.
+        feed(23854)
+        feed(23854)
+        feed(0)
+        feed(0)
+        XCTAssertEqual(scanner.finalize().warnings, capacity + 2)
     }
 
     func testSwiftAndClangDiagnostics() {

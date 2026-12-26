@@ -1,6 +1,18 @@
 import Darwin
 import Foundation
 
+extension Pipe {
+    static func closeOnExec() throws -> Pipe {
+        let pipe = Pipe()
+        for fd in [pipe.fileHandleForReading.fileDescriptor, pipe.fileHandleForWriting.fileDescriptor] {
+            guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        return pipe
+    }
+}
+
 // MARK: - Result
 
 public struct SupervisionResult: Sendable {
@@ -184,13 +196,6 @@ public enum Supervisor {
                 }
                 break
             }
-            if count > 0 {
-                buffer.withUnsafeBytes { raw in
-                    let chunk = UnsafeRawBufferPointer(rebasing: raw[..<count])
-                    scanner?.feed(chunk)
-                    log?.write(chunk)
-                }
-            }
             if count <= 0 || cursor < count {
                 // Release the read end immediately on EPIPE so the producer receives SIGPIPE.
                 close(source)
@@ -202,9 +207,15 @@ public enum Supervisor {
             }
         }
 
+        func armDrainTimer() throws {
+            if status != nil && !streams.isEmpty {
+                try events.add(1, EVFILT_TIMER, oneShot: true, ms: 100)
+            }
+        }
+
         func exited() throws {
             status = waitForExit(pid: pid)
-            if !streams.isEmpty { try events.add(1, EVFILT_TIMER, oneShot: true, ms: 100) }
+            try armDrainTimer()
         }
 
         do {
@@ -227,8 +238,19 @@ public enum Supervisor {
                     let count = buffer.withUnsafeMutableBytes { read(id, $0.baseAddress, $0.count) }
                     if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
                     try relay(source: id, count: count)
+                    if count > 0 {
+                        // Capture once per read, even if the sink stalls and the drain timer expires.
+                        buffer.withUnsafeBytes { raw in
+                            let chunk = UnsafeRawBufferPointer(rebasing: raw[..<count])
+                            scanner?.feed(chunk)
+                            log?.write(chunk)
+                        }
+                        try armDrainTimer()
+                    }
                 case EVFILT_WRITE:
-                    if let pending { try relay(source: pending.source, count: pending.count, from: pending.offset) }
+                    guard let chunk = pending else { continue }
+                    try relay(source: chunk.source, count: chunk.count, from: chunk.offset)
+                    if pending?.offset != chunk.offset { try armDrainTimer() }
                 default: continue
                 }
             }
