@@ -18,6 +18,8 @@ set -euo pipefail
 
 ALLOW_BUSY_HOST=0
 JSON_RECEIPT=""
+JSON_RECEIPT_RAW=""
+JSON_RECEIPT_REQUESTED=0
 POS_1=""
 POS_2=""
 POS_COUNT=0
@@ -26,8 +28,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --allow-busy-host) ALLOW_BUSY_HOST=1; shift ;;
         --json-receipt)
+            JSON_RECEIPT_REQUESTED=1
             [ $# -ge 2 ] || { echo "FAIL: --json-receipt requires a path" >&2; exit 2; }
-            JSON_RECEIPT="$2"; shift 2 ;;
+            [ -n "$2" ] || { echo "FAIL: --json-receipt path must not be empty" >&2; exit 2; }
+            JSON_RECEIPT="$2"
+            JSON_RECEIPT_RAW="$2"
+            shift 2 ;;
         -h|--help)
             sed -n '2,16p' "$0"
             exit 0
@@ -57,23 +63,83 @@ CAND_BIN="$POS_1"
 REF_BIN="$POS_2"
 
 # H5/M1: Validate ALL paths BEFORE installing the EXIT trap or writing any receipt!
-# Never call lexical abspath before resolving parent: split raw (parent, leaf), require parent dir to exist,
-# resolve canon_parent = realpath(raw_parent) via kernel, and check case + inode aliasing against inputs.
+# Pass raw paths via env (lossless transport), reject ASCII control chars (incl. \n/\r),
+# split raw (parent, leaf) without abspath, resolve canon_parent via kernel realpath, and check
+# case-insensitive + inode-ancestry protected roots and binary aliasing.
 BASE_TMP="${TMPDIR:-/tmp}"
-RESOLVED_RECEIPT="$(/usr/bin/python3 -B - "$BASE_TMP" "$CAND_BIN" "$REF_BIN" "$JSON_RECEIPT" <<'PY'
+RESOLVED_RECEIPT="$(XBB_RAW_TMP="$BASE_TMP" XBB_RAW_CAND="$CAND_BIN" XBB_RAW_REF="$REF_BIN" \
+    XBB_RAW_RECEIPT="$JSON_RECEIPT_RAW" XBB_RECEIPT_REQ="$JSON_RECEIPT_REQUESTED" \
+    /usr/bin/python3 -B - <<'PY'
 import os, sys
 
-base_tmp, cand_raw, ref_raw, receipt_raw = sys.argv[1:5]
-prot_roots = [
-    os.path.realpath(os.path.join("/Volumes/InternalFast/build", sub))
+base_tmp = os.environ.get("XBB_RAW_TMP", "")
+cand_raw = os.environ.get("XBB_RAW_CAND", "")
+ref_raw = os.environ.get("XBB_RAW_REF", "")
+receipt_raw = os.environ.get("XBB_RAW_RECEIPT", "")
+receipt_req = os.environ.get("XBB_RECEIPT_REQ", "0") == "1"
+
+def has_ctrl(s):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in s)
+
+for label, raw in (("TMPDIR", base_tmp), ("candidate", cand_raw), ("reference", ref_raw)):
+    if not raw or has_ctrl(raw):
+        print(f"FAIL: {label} ({raw!r}) is empty or contains illegal control characters", file=sys.stderr)
+        sys.exit(2)
+
+if receipt_req:
+    if not receipt_raw or has_ctrl(receipt_raw):
+        print(f"FAIL: --json-receipt ({receipt_raw!r}) is empty or contains illegal control characters", file=sys.stderr)
+        sys.exit(2)
+
+live_protected = [
+    os.path.join("/Volumes/InternalFast/build", sub)
     for sub in (".locks", ".state", ".pools")
 ]
+env_root = os.environ.get("EYEBUILD_ROOT", "").strip()
+if env_root and not has_ctrl(env_root):
+    for sub in (".locks", ".state", ".pools"):
+        live_protected.append(os.path.join(os.path.expanduser(env_root), sub))
 
-def check_not_protected(resolved_path, label):
-    for prot in prot_roots:
-        if resolved_path == prot or resolved_path.startswith(prot + os.sep):
-            print(f"FAIL: {label} ({resolved_path}) must not reside inside live protected path {prot}", file=sys.stderr)
+host_protected = [
+    os.path.expanduser("~/.local/bin"),
+    os.path.expanduser("~/.agents"),
+    os.path.expanduser("~/Library/LaunchAgents"),
+    "/Users/oozoofrog/develop/tools/eyebuild",
+]
+
+def ancestor_inodes(p):
+    ids = set()
+    cur = os.path.realpath(p)
+    while cur:
+        try:
+            st = os.stat(cur)
+            ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+        par = os.path.dirname(cur)
+        if par == cur:
+            break
+        cur = par
+    return ids
+
+def check_not_protected(target_path, label, include_host=False):
+    t_real = os.path.realpath(target_path)
+    t_cf = t_real.casefold()
+    anc_ids = ancestor_inodes(t_real)
+    prot_list = live_protected + (host_protected if include_host else [])
+    for p_raw in prot_list:
+        p_real = os.path.realpath(p_raw)
+        p_cf = p_real.casefold()
+        if t_cf == p_cf or t_cf.startswith(p_cf + os.sep):
+            print(f"FAIL: {label} ({t_real}) must not reside inside protected path {p_real}", file=sys.stderr)
             sys.exit(2)
+        try:
+            pst = os.stat(p_real)
+            if (pst.st_dev, pst.st_ino) in anc_ids:
+                print(f"FAIL: {label} ({t_real}) resolves inside protected path {p_real} (inode match)", file=sys.stderr)
+                sys.exit(2)
+        except OSError:
+            pass
 
 def stat_ids(path_str):
     ids = set()
@@ -85,15 +151,15 @@ def stat_ids(path_str):
             pass
     return ids
 
-for label, raw in (("TMPDIR", base_tmp), ("candidate", cand_raw), ("reference", ref_raw)):
-    expanded = os.path.expanduser(raw)
-    resolved = os.path.realpath(expanded)
-    check_not_protected(resolved, label)
+check_not_protected(os.path.expanduser(base_tmp), "TMPDIR", include_host=True)
+check_not_protected(os.path.expanduser(cand_raw), "candidate", include_host=False)
+check_not_protected(os.path.expanduser(ref_raw), "reference", include_host=False)
 
-if receipt_raw:
+if receipt_req:
     exp_rec = os.path.expanduser(receipt_raw)
-    if not exp_rec or exp_rec.endswith("/"):
-        print(f"FAIL: --json-receipt ({receipt_raw!r}) must be a file path without trailing slash", file=sys.stderr)
+    if (not exp_rec or exp_rec.endswith("/") or exp_rec in (".", "..")
+            or exp_rec.endswith("/.") or exp_rec.endswith("/..")):
+        print(f"FAIL: --json-receipt ({receipt_raw!r}) must be a file path without trailing '/' or '.'/'..' leaf", file=sys.stderr)
         sys.exit(2)
     raw_parent, leaf = os.path.split(exp_rec)
     if leaf in ("", ".", ".."):
@@ -106,8 +172,8 @@ if receipt_raw:
         sys.exit(2)
     canon_parent = os.path.realpath(raw_parent)
     effective_receipt = os.path.join(canon_parent, leaf)
-    check_not_protected(canon_parent, "--json-receipt parent")
-    check_not_protected(effective_receipt, "--json-receipt")
+    check_not_protected(canon_parent, "--json-receipt parent", include_host=True)
+    check_not_protected(effective_receipt, "--json-receipt", include_host=True)
 
     if os.path.islink(effective_receipt):
         print(f"FAIL: --json-receipt ({effective_receipt}) must not be a symlink", file=sys.stderr)
@@ -127,10 +193,11 @@ if receipt_raw:
                 or (rec_ids and in_ids and (rec_ids & in_ids))):
             print(f"FAIL: --json-receipt ({effective_receipt}) aliases {label} binary ({raw}); refusing", file=sys.stderr)
             sys.exit(2)
-    print(effective_receipt)
+    sys.stdout.write(effective_receipt)
 PY
 )" || exit $?
-if [ -n "$JSON_RECEIPT" ]; then
+if [ "$JSON_RECEIPT_REQUESTED" -eq 1 ]; then
+    [ -n "$RESOLVED_RECEIPT" ] || { echo "FAIL: resolved --json-receipt is empty" >&2; exit 2; }
     JSON_RECEIPT="$RESOLVED_RECEIPT"
 fi
 
@@ -150,7 +217,7 @@ QUALIFIES_CUTOVER="true"
 BUSY_HOST="false"
 FAILURE_KIND="infra_error"
 TMP_ROOT=""
-HELPER_PGIDS_FILE=""
+ACTIVE_PGIDS_DIR=""
 ACTIVE_SUPERVISOR_PID=""
 RECEIPT_WRITTEN=0
 
@@ -162,21 +229,72 @@ fi
 
 write_receipt() {
     local passed_bool="$1" exit_code="$2" fkind="$3" fstep="$4"
-    if [ -n "$JSON_RECEIPT" ]; then
-        if ! /usr/bin/python3 -B - "$JSON_RECEIPT" "$STRICT_MODE" "$ALLOW_BUSY_BOOL" "$BUSY_HOST" "$passed_bool" "$exit_code" "$QUALIFIES_CUTOVER" "$fkind" "$fstep" "$CAND_SHA" "$REF_SHA" <<'PY'
-import json, os, sys, tempfile
-effective_path, sm, ab, bh, passed, rc, qc, fk, fstep, csha, rsha = sys.argv[1:12]
+    if [ "$JSON_RECEIPT_REQUESTED" -eq 1 ]; then
+        if ! XBB_RAW_RECEIPT="$JSON_RECEIPT_RAW" XBB_RESOLVED_RECEIPT="$JSON_RECEIPT" \
+             XBB_RAW_CAND="$CAND_BIN" XBB_RAW_REF="$REF_BIN" \
+             /usr/bin/python3 -B - "$STRICT_MODE" "$ALLOW_BUSY_BOOL" "$BUSY_HOST" "$passed_bool" "$exit_code" "$QUALIFIES_CUTOVER" "$fkind" "$fstep" "$CAND_SHA" "$REF_SHA" <<'PY'
+import json, os, stat, sys, tempfile
+
+sm, ab, bh, passed, rc, qc, fk, fstep, csha, rsha = sys.argv[1:11]
+raw_receipt = os.environ.get("XBB_RAW_RECEIPT", "")
+effective_path = os.environ.get("XBB_RESOLVED_RECEIPT", "")
+cand_raw = os.environ.get("XBB_RAW_CAND", "")
+ref_raw = os.environ.get("XBB_RAW_REF", "")
+
 def b(v): return v == "true"
-if os.path.islink(effective_path):
-    print(f"FAIL: refusing to write receipt over symlink {effective_path}", file=sys.stderr)
+def has_ctrl(s): return any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in s)
+def stat_ids(p):
+    ids = set()
+    for fn in (os.lstat, os.stat):
+        try:
+            st = fn(p)
+            ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+    return ids
+
+# Re-verify lossless byte equality between raw receipt and resolved effective_path!
+if not raw_receipt or not effective_path or has_ctrl(raw_receipt) or has_ctrl(effective_path):
+    print("FAIL: invalid or control-character receipt path at publication time", file=sys.stderr)
     sys.exit(1)
-if os.path.exists(effective_path) and not os.path.isfile(effective_path):
-    print(f"FAIL: refusing to write receipt over non-file {effective_path}", file=sys.stderr)
+exp_raw = os.path.expanduser(raw_receipt)
+raw_parent, leaf = os.path.split(exp_raw)
+if not raw_parent:
+    raw_parent = "."
+recomputed = os.path.join(os.path.realpath(raw_parent), leaf)
+if recomputed != effective_path:
+    print(f"FAIL: receipt path changed between validation and write ({recomputed!r} != {effective_path!r})", file=sys.stderr)
     sys.exit(1)
+
+# Repeat leaf lstat & binary-alias checks right before staging and os.replace!
+try:
+    lst = os.lstat(effective_path)
+    if stat.S_ISLNK(lst.st_mode):
+        print(f"FAIL: refusing to write receipt over symlink {effective_path}", file=sys.stderr)
+        sys.exit(1)
+    if not stat.S_ISREG(lst.st_mode):
+        print(f"FAIL: refusing to write receipt over non-regular file {effective_path}", file=sys.stderr)
+        sys.exit(1)
+except FileNotFoundError:
+    pass
+
+rec_ids = stat_ids(effective_path)
+for label, raw in (("candidate", cand_raw), ("reference", ref_raw)):
+    in_exp = os.path.expanduser(raw)
+    in_real = os.path.realpath(in_exp)
+    in_ids = stat_ids(in_exp) | stat_ids(in_real)
+    if (effective_path == in_real
+            or os.path.normcase(effective_path) == os.path.normcase(in_real)
+            or effective_path.casefold() == in_real.casefold()
+            or (rec_ids and in_ids and (rec_ids & in_ids))):
+        print(f"FAIL: publication-time check rejected receipt ({effective_path}) aliasing {label} ({raw})", file=sys.stderr)
+        sys.exit(1)
+
 parent = os.path.dirname(effective_path)
 if not os.path.isdir(parent):
     print(f"FAIL: receipt parent directory missing: {parent}", file=sys.stderr)
     sys.exit(1)
+
 payload = {
     "ran": True,
     "strict_mode": b(sm),
@@ -219,20 +337,17 @@ cleanup_bg_helpers() {
     if [ -n "$ACTIVE_SUPERVISOR_PID" ]; then
         kill -TERM "$ACTIVE_SUPERVISOR_PID" 2>/dev/null || true
     fi
-    if [ -n "$HELPER_PGIDS_FILE" ] && [ -f "$HELPER_PGIDS_FILE" ]; then
-        /usr/bin/python3 -B - "$HELPER_PGIDS_FILE" <<'PY' || true
+    if [ -n "$ACTIVE_PGIDS_DIR" ] && [ -d "$ACTIVE_PGIDS_DIR" ]; then
+        /usr/bin/python3 -B - "$ACTIVE_PGIDS_DIR" <<'PY' || true
 import os, signal, sys, time
-p = sys.argv[1]
-pgids = []
-seen = set()
+reg_dir = sys.argv[1]
+entries = []
 try:
-    for ln in open(p):
-        ln = ln.strip()
-        if ln.isdigit():
-            val = int(ln)
-            if val > 1 and val not in seen:
-                seen.add(val)
-                pgids.append(val)
+    for name in os.listdir(reg_dir):
+        if name.isdigit():
+            pg = int(name)
+            if pg > 1:
+                entries.append((pg, os.path.join(reg_dir, name)))
 except OSError:
     sys.exit(0)
 
@@ -245,24 +360,46 @@ def alive(pg):
     except PermissionError:
         return True
 
-still = [pg for pg in pgids if alive(pg)]
+def retire(marker):
+    try: os.unlink(marker)
+    except OSError: pass
+
+still = []
+for pg, marker in entries:
+    if alive(pg):
+        still.append((pg, marker))
+    else:
+        retire(marker)
+
 if not still:
     sys.exit(0)
-for pg in still:
+for pg, _ in still:
     try: os.killpg(pg, signal.SIGTERM)
     except OSError: pass
 deadline = time.monotonic() + 1.0
 while time.monotonic() < deadline:
-    still = [pg for pg in still if alive(pg)]
+    nxt = []
+    for pg, marker in still:
+        if alive(pg):
+            nxt.append((pg, marker))
+        else:
+            retire(marker)
+    still = nxt
     if not still:
         sys.exit(0)
     time.sleep(0.025)
-for pg in still:
+for pg, _ in still:
     try: os.killpg(pg, signal.SIGKILL)
     except OSError: pass
 kill_end = time.monotonic() + 0.3
 while time.monotonic() < kill_end:
-    still = [pg for pg in still if alive(pg)]
+    nxt = []
+    for pg, marker in still:
+        if alive(pg):
+            nxt.append((pg, marker))
+        else:
+            retire(marker)
+    still = nxt
     if not still:
         break
     time.sleep(0.02)
@@ -293,8 +430,8 @@ finalize_on_exit() {
             write_receipt "false" "$rc" "$FAILURE_KIND" "$FAILED_STEP" || true
         fi
     fi
-    # H5/M6: Unconditionally exit 2 whenever a requested --json-receipt could not be published!
-    if [ -n "$JSON_RECEIPT" ] && [ "$RECEIPT_WRITTEN" -ne 1 ]; then
+    # H5/M6: Unconditionally exit 2 whenever --json-receipt was requested and not published!
+    if [ "$JSON_RECEIPT_REQUESTED" -eq 1 ] && [ "$RECEIPT_WRITTEN" -ne 1 ]; then
         rc=2
     fi
     if [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ]; then
@@ -307,8 +444,8 @@ trap 'exit 143' TERM
 trap finalize_on_exit EXIT
 
 TMP_ROOT="$(mktemp -d "${BASE_TMP%/}/xbb-host-golden.XXXXXX")" || { echo "FAIL: mktemp failed" >&2; exit 2; }
-HELPER_PGIDS_FILE="$TMP_ROOT/helper_pgids.txt"
-: > "$HELPER_PGIDS_FILE"
+ACTIVE_PGIDS_DIR="$TMP_ROOT/active_pgids"
+mkdir -p "$ACTIVE_PGIDS_DIR" || { echo "FAIL: mkdir active_pgids failed" >&2; exit 2; }
 
 ROOT_CAND="$TMP_ROOT/root-cand"
 ROOT_REF="$TMP_ROOT/root-ref"
@@ -319,15 +456,15 @@ CAP_DIR="$TMP_ROOT/captures"
 mkdir -p "$ROOT_CAND" "$ROOT_REF" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" "$CAP_DIR" \
     || { echo "FAIL: mkdir temp subdirs failed" >&2; exit 2; }
 
-# Scrub ALL EYEBUILD_* and XBB_* variables, pin isolated TMPDIR, register PGID in file,
-# and bound each invocation with a 30s timeout plus survivor-aware process-group SIGKILL cleanup (M1, M6).
-# Uses async `wait` + Python SIGTERM handler so BOTH single-PID kill and killpg interrupt immediately!
+# Scrub ALL EYEBUILD_* and XBB_* variables, pin isolated TMPDIR, atomically register/retire PGID
+# in ACTIVE_PGIDS_DIR with deferred signal flag (cannot split spawn from registration!), and
+# bound each invocation with a 30s timeout plus survivor-aware process-group SIGKILL cleanup (M1, M6).
 run_clean() {
     local target_root="$1" target_bin="$2" extra_env="$3"
     shift 3
-    /usr/bin/python3 -B - "$target_root" "$target_bin" "$CHILD_TMP" "$HELPER_PGIDS_FILE" "$extra_env" "$@" <<'PY' &
+    /usr/bin/python3 -B - "$target_root" "$target_bin" "$CHILD_TMP" "$ACTIVE_PGIDS_DIR" "$extra_env" "$@" <<'PY' &
 import os, signal, subprocess, sys, time
-root, binary, child_tmp, pgids_file, extra_kv = sys.argv[1:6]
+root, binary, child_tmp, active_dir, extra_kv = sys.argv[1:6]
 args = sys.argv[6:]
 env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
 env["EYEBUILD_ROOT"] = root
@@ -339,9 +476,11 @@ if extra_kv:
             k, v = pair.split("=", 1)
             env[k] = v
 
+# Signal-safe deferred flag: never raises asynchronously between Popen() and atomic PGID registration!
+stop_sig = [0]
 def _on_sig(signum, _frame):
-    raise SystemExit(128 + signum)
-
+    if stop_sig[0] == 0:
+        stop_sig[0] = signum
 signal.signal(signal.SIGTERM, _on_sig)
 signal.signal(signal.SIGINT, _on_sig)
 
@@ -371,27 +510,53 @@ def kill_group_thoroughly(proc, term_wait=1.0):
     try: proc.wait(timeout=1)
     except Exception: pass
 
-proc = subprocess.Popen([binary, *args], env=env, start_new_session=True)
-try:
-    with open(pgids_file, "a") as pf:
-        pf.write(f"{proc.pid}\n")
-        pf.flush()
-except OSError:
-    pass
+def register_pgid(pg):
+    marker = os.path.join(active_dir, str(pg))
+    tmp_m = os.path.join(active_dir, f".tmp.{pg}.{os.getpid()}")
+    fd = os.open(tmp_m, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as mf:
+            mf.write(f"{pg}\n")
+        os.replace(tmp_m, marker)
+    except Exception:
+        try: os.unlink(tmp_m)
+        except OSError: pass
+        raise
+    return marker
 
+proc = None
+marker_path = None
 try:
-    rc = proc.wait(timeout=30)
-    # Escalate if any orphan descendant survived inside the session group after leader exited.
-    if pgid_alive(proc.pid):
+    proc = subprocess.Popen([binary, *args], env=env, start_new_session=True)
+    marker_path = register_pgid(proc.pid)
+    if stop_sig[0] != 0:
         kill_group_thoroughly(proc, term_wait=0.5)
-    sys.exit(rc)
-except subprocess.TimeoutExpired:
-    kill_group_thoroughly(proc, term_wait=1.0)
-    print(f"FAIL: golden invocation timed out (>30s): {binary} {args}", file=sys.stderr)
-    sys.exit(124)
-except BaseException:
-    kill_group_thoroughly(proc, term_wait=0.5)
-    raise
+        sys.exit(128 + stop_sig[0])
+    deadline = time.monotonic() + 30.0
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            if pgid_alive(proc.pid):
+                kill_group_thoroughly(proc, term_wait=0.5)
+            sys.exit(rc)
+        if stop_sig[0] != 0:
+            kill_group_thoroughly(proc, term_wait=0.5)
+            sys.exit(128 + stop_sig[0])
+        if time.monotonic() >= deadline:
+            kill_group_thoroughly(proc, term_wait=1.0)
+            print(f"FAIL: golden invocation timed out (>30s): {binary} {args}", file=sys.stderr)
+            sys.exit(124)
+        time.sleep(0.02)
+except OSError as exc:
+    print(f"INCOMPLETE: PGID registration or spawn failed: {exc}", file=sys.stderr)
+    sys.exit(4)
+finally:
+    if proc is not None:
+        if proc.poll() is None or pgid_alive(proc.pid) or stop_sig[0] != 0:
+            kill_group_thoroughly(proc, term_wait=0.5)
+        if marker_path and not pgid_alive(proc.pid):
+            try: os.unlink(marker_path)
+            except OSError: pass
 PY
     ACTIVE_SUPERVISOR_PID=$!
     local rc=0
@@ -592,30 +757,54 @@ xt_c="$(run_cand_env "PATH=$FAKE_BIN:$PATH"$'\x1f'"EYEBUILD_POOLS=0"$'\x1f'"EYEB
 assert_eq "xcodebuild test resultBundlePath" "$xt_c" "$xt_r"
 printf '%s\n' "$xt_c" | grep -q -- '-resultBundlePath' || fail_parity "missing -resultBundlePath for test"
 
-# Bounded read-only query bypass check with scrubbed env + file-registered PGID holder cleanup
-/usr/bin/python3 -B - "$CAND_BIN" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" "$HELPER_PGIDS_FILE" <<'PY' || fail_parity "xcodebuild -list query bypass failed"
+# Bounded read-only query bypass check with scrubbed env + atomic active_pgids registration/retirement
+set +e
+/usr/bin/python3 -B - "$CAND_BIN" "$ROOT_INTEROP" "$FAKE_BIN" "$CHILD_TMP" "$ACTIVE_PGIDS_DIR" <<'PY'
 import os, signal, subprocess, sys, time
-cbin, root, fbin, ctmp, pgids_file = sys.argv[1:6]
-signal.signal(signal.SIGTERM, lambda s, f: (_ for _ in ()).throw(SystemExit(128 + s)))
-signal.signal(signal.SIGINT, lambda s, f: (_ for _ in ()).throw(SystemExit(128 + s)))
+cbin, root, fbin, ctmp, active_dir = sys.argv[1:6]
+stop_sig = [0]
+def _on_sig(signum, _frame):
+    if stop_sig[0] == 0:
+        stop_sig[0] = signum
+signal.signal(signal.SIGTERM, _on_sig)
+signal.signal(signal.SIGINT, _on_sig)
+
 base_env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBUILD_") and not k.startswith("XBB_")}
 base_env.update(EYEBUILD_ROOT=root, EYEBUILD_QUIET="1", TMPDIR=ctmp, XBB_GOVERNOR="0", XBB_CAS="0")
 owner = os.path.join(root, ".locks", "global-build.lock.owner")
 if os.path.exists(owner): os.unlink(owner)
-holder = subprocess.Popen([cbin, "-p", "HoldProj", "run", "hold", "--", "/bin/sleep", "3"],
-                          env=base_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-try:
-    with open(pgids_file, "a") as pf:
-        pf.write(f"{holder.pid}\n"); pf.flush()
-except OSError:
-    pass
+
 def pg_alive(pg):
     try: os.killpg(pg, 0); return True
     except ProcessLookupError: return False
     except PermissionError: return True
+
+def register_pgid(pg):
+    marker = os.path.join(active_dir, str(pg))
+    tmp_m = os.path.join(active_dir, f".tmp.{pg}.{os.getpid()}")
+    fd = os.open(tmp_m, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as mf:
+            mf.write(f"{pg}\n")
+        os.replace(tmp_m, marker)
+    except Exception:
+        try: os.unlink(tmp_m)
+        except OSError: pass
+        raise
+    return marker
+
+holder = None
+marker_path = None
 try:
+    holder = subprocess.Popen([cbin, "-p", "HoldProj", "run", "hold", "--", "/bin/sleep", "3"],
+                              env=base_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    marker_path = register_pgid(holder.pid)
+    if stop_sig[0] != 0:
+        sys.exit(128 + stop_sig[0])
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and not os.path.isfile(owner):
+        if stop_sig[0] != 0:
+            sys.exit(128 + stop_sig[0])
         if holder.poll() is not None:
             print("FAIL: query-bypass holder exited prematurely", file=sys.stderr)
             sys.exit(1)
@@ -631,18 +820,29 @@ try:
     if p.returncode != 0 or dt_ms >= 1000:
         print(f"FAIL: xcodebuild -list rc={p.returncode} elapsed={dt_ms}ms", file=sys.stderr)
         sys.exit(1)
+except OSError as exc:
+    print(f"INCOMPLETE: query-bypass registration failed: {exc}", file=sys.stderr)
+    sys.exit(4)
 finally:
-    try: os.killpg(holder.pid, signal.SIGTERM)
-    except OSError: pass
-    end = time.monotonic() + 1.0
-    while time.monotonic() < end and (holder.poll() is None or pg_alive(holder.pid)):
-        time.sleep(0.025)
-    if holder.poll() is None or pg_alive(holder.pid):
-        try: os.killpg(holder.pid, signal.SIGKILL)
+    if holder is not None:
+        try: os.killpg(holder.pid, signal.SIGTERM)
         except OSError: pass
-    try: holder.wait(timeout=2)
-    except Exception: pass
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and (holder.poll() is None or pg_alive(holder.pid)):
+            time.sleep(0.025)
+        if holder.poll() is None or pg_alive(holder.pid):
+            try: os.killpg(holder.pid, signal.SIGKILL)
+            except OSError: pass
+        try: holder.wait(timeout=2)
+        except Exception: pass
+        if marker_path and not pg_alive(holder.pid):
+            try: os.unlink(marker_path)
+            except OSError: pass
 PY
+qb_rc=$?
+set -e
+[ "$qb_rc" -eq 4 ] && fail_infra "query-bypass PGID registration failed"
+[ "$qb_rc" -eq 0 ] || fail_parity "xcodebuild -list query bypass failed (rc=$qb_rc)"
 echo "  PASS (xcodebuild argv parity, overrides, resultBundle, query bypass)"
 
 CURRENT_STEP="step4_swift"
@@ -854,22 +1054,30 @@ ls_c="$(run_cand lock status --json)" || fail_parity "candidate lock status --js
 set +e
 host_external_count="$(/usr/bin/python3 -B - "$ls_c" "$ls_r" <<'PY'
 import json, sys
-try:
-    r = json.loads(sys.argv[2])
-except Exception as exc:
-    print(f"INCOMPLETE: reference lock status --json malformed: {exc}", file=sys.stderr)
-    sys.exit(4)
-if not isinstance(r, dict) or not all(k in r for k in ("state", "processes", "seats")) or r["state"] != "free":
-    print(f"INCOMPLETE: reference lock status --json invalid: {r!r}", file=sys.stderr)
-    sys.exit(4)
-try:
-    c = json.loads(sys.argv[1])
-except Exception as exc:
-    print(f"FAIL: candidate lock status --json malformed: {exc}", file=sys.stderr)
-    sys.exit(1)
-if not isinstance(c, dict) or not all(k in c for k in ("state", "processes", "seats")) or c["state"] != "free":
-    print(f"FAIL: candidate lock status --json invalid: {c!r}", file=sys.stderr)
-    sys.exit(1)
+
+def validate_lock_json(raw_str, role, err_rc):
+    try:
+        obj = json.loads(raw_str)
+    except Exception as exc:
+        print(f"FAIL [{role}]: lock status --json malformed: {exc}", file=sys.stderr)
+        sys.exit(err_rc)
+    if not isinstance(obj, dict) or not all(k in obj for k in ("state", "processes", "seats")):
+        print(f"FAIL [{role}]: lock status --json missing required keys: {obj!r}", file=sys.stderr)
+        sys.exit(err_rc)
+    if obj["state"] != "free":
+        print(f"FAIL [{role}]: lock status not free: {obj['state']!r}", file=sys.stderr)
+        sys.exit(err_rc)
+    if not (isinstance(obj["processes"], list) and all(isinstance(x, dict) for x in obj["processes"])):
+        print(f"FAIL [{role}]: lock status 'processes' must be array of objects: {obj['processes']!r}", file=sys.stderr)
+        sys.exit(err_rc)
+    if not (isinstance(obj["seats"], list) and all(isinstance(x, dict) for x in obj["seats"])):
+        print(f"FAIL [{role}]: lock status 'seats' must be array of objects: {obj['seats']!r}", file=sys.stderr)
+        sys.exit(err_rc)
+    return obj
+
+# H5/M6: Validate complete REF schema FIRST (exit 4 -> infra_error) before CAND (exit 1 -> parity_fail).
+r = validate_lock_json(sys.argv[2], "REF", 4)
+c = validate_lock_json(sys.argv[1], "CAND", 1)
 print(max(len(c["processes"]), len(r["processes"])))
 PY
 )"
@@ -1077,11 +1285,15 @@ echo "  PASS (status, last, history, insights, thrash hint, doctor --fix parity)
 CURRENT_STEP="step13_bidirectional_interlock"
 echo "==> 13. Bidirectional flock interop (strict wait-line, readiness, bounded outer deadlines) + nested reuse"
 set +e
-/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_INTEROP" "$CHILD_TMP" "$HELPER_PGIDS_FILE" <<'PY'
+/usr/bin/python3 -B - "$CAND_BIN" "$REF_BIN" "$ROOT_INTEROP" "$CHILD_TMP" "$ACTIVE_PGIDS_DIR" <<'PY'
 import os, re, signal, subprocess, sys, time
-cand_bin, ref_bin, root, ctmp, pgids_file = sys.argv[1:6]
-signal.signal(signal.SIGTERM, lambda s, f: (_ for _ in ()).throw(SystemExit(128 + s)))
-signal.signal(signal.SIGINT, lambda s, f: (_ for _ in ()).throw(SystemExit(128 + s)))
+cand_bin, ref_bin, root, ctmp, active_dir = sys.argv[1:6]
+stop_sig = [0]
+def _on_sig(signum, _frame):
+    if stop_sig[0] == 0:
+        stop_sig[0] = signum
+signal.signal(signal.SIGTERM, _on_sig)
+signal.signal(signal.SIGINT, _on_sig)
 wait_re = re.compile(r"^eyebuild: waiting for lock .+ held by [0-9]+ \| .+ \| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
 
 def clean_env(is_cand):
@@ -1101,7 +1313,23 @@ def pg_alive(pg):
     except ProcessLookupError: return False
     except PermissionError: return True
 
-def cleanup_pg(proc):
+def register_pgid(pg):
+    marker = os.path.join(active_dir, str(pg))
+    tmp_m = os.path.join(active_dir, f".tmp.{pg}.{os.getpid()}")
+    fd = os.open(tmp_m, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as mf:
+            mf.write(f"{pg}\n")
+        os.replace(tmp_m, marker)
+    except Exception:
+        try: os.unlink(tmp_m)
+        except OSError: pass
+        raise
+    return marker
+
+def cleanup_pg(proc, marker_path=None):
+    if proc is None:
+        return
     pg = proc.pid
     if proc.poll() is None or pg_alive(pg):
         try: os.killpg(pg, signal.SIGTERM)
@@ -1112,8 +1340,14 @@ def cleanup_pg(proc):
         if proc.poll() is None or pg_alive(pg):
             try: os.killpg(pg, signal.SIGKILL)
             except OSError: pass
+            kend = time.monotonic() + 0.3
+            while time.monotonic() < kend and (proc.poll() is None or pg_alive(pg)):
+                time.sleep(0.02)
     try: proc.wait(timeout=2)
     except Exception: pass
+    if marker_path and not pg_alive(pg):
+        try: os.unlink(marker_path)
+        except OSError: pass
 
 def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name):
     # Exit 4 for reference-only baseline failures (infra_error), exit 1 for candidate/interop failures (parity_fail).
@@ -1122,19 +1356,23 @@ def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name
     owner_path = os.path.join(root, ".locks", owner_name)
     if os.path.exists(owner_path):
         os.unlink(owner_path)
-    holder = subprocess.Popen(
-        [hbin, *seat_args, "-p", "InteropA", "run", "hold", "--", "/bin/sleep", "1.2"],
-        env=clean_env(h_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    holder = None
+    h_marker = None
+    waiter_proc = None
+    w_marker = None
     try:
-        with open(pgids_file, "a") as pf:
-            pf.write(f"{holder.pid}\n"); pf.flush()
-    except OSError:
-        pass
-    try:
+        holder = subprocess.Popen(
+            [hbin, *seat_args, "-p", "InteropA", "run", "hold", "--", "/bin/sleep", "1.2"],
+            env=clean_env(h_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        h_marker = register_pgid(holder.pid)
+        if stop_sig[0] != 0:
+            sys.exit(128 + stop_sig[0])
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and not os.path.isfile(owner_path):
+            if stop_sig[0] != 0:
+                sys.exit(128 + stop_sig[0])
             if holder.poll() is not None:
                 print(f"FAIL [{label}]: holder exited prematurely ({holder.returncode})", file=sys.stderr)
                 sys.exit(h_err)
@@ -1143,22 +1381,35 @@ def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name
             print(f"FAIL [{label}]: holder never wrote {owner_path}", file=sys.stderr)
             sys.exit(h_err)
         t0 = time.monotonic()
+        waiter_proc = subprocess.Popen(
+            [wbin, *seat_args, "-p", "InteropB", "run", "wait", "--", "/usr/bin/true"],
+            env=clean_env(w_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        w_marker = register_pgid(waiter_proc.pid)
         try:
-            waiter = subprocess.run(
-                [wbin, *seat_args, "-p", "InteropB", "run", "wait", "--", "/usr/bin/true"],
-                env=clean_env(w_is_cand), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=15,
-            )
+            _, w_stderr = waiter_proc.communicate(timeout=15)
         except subprocess.TimeoutExpired:
-            # If holder already exited 0 and REF waiter still hung, attribute to REF (infra_error 4);
-            # if cand holder is still stuck holding lock, attribute to cand (1).
-            rc_code = 4 if (not w_is_cand and holder.poll() == 0) else 1
-            print(f"FAIL [{label}]: waiter timed out (>15s)", file=sys.stderr)
-            sys.exit(rc_code)
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
-        if waiter.returncode != 0:
-            print(f"FAIL [{label}]: waiter exited {waiter.returncode}: {waiter.stderr}", file=sys.stderr)
+            # H5/M6: Do NOT blame CAND waiter when REF holder is stuck after readiness!
+            # Check holder with a bounded 5 s grace wait before assigning blame.
+            try:
+                h_rc_chk = holder.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                h_rc_chk = None
+            if h_rc_chk is None or h_rc_chk != 0:
+                print(f"FAIL [{label}]: waiter timed out because holder remained stuck/failed (holder_rc={h_rc_chk})", file=sys.stderr)
+                sys.exit(h_err)
+            print(f"FAIL [{label}]: waiter timed out (>15s) after holder released lock cleanly (holder_rc=0)", file=sys.stderr)
             sys.exit(w_err)
-        h_rc = holder.wait(timeout=15)
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        if waiter_proc.returncode != 0:
+            print(f"FAIL [{label}]: waiter exited {waiter_proc.returncode}: {w_stderr}", file=sys.stderr)
+            sys.exit(w_err)
+        try:
+            h_rc = holder.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            print(f"FAIL [{label}]: holder timed out (>15s) at holder.wait", file=sys.stderr)
+            sys.exit(h_err)
         if h_rc != 0:
             print(f"FAIL [{label}]: holder exited {h_rc}", file=sys.stderr)
             sys.exit(h_err)
@@ -1166,13 +1417,17 @@ def run_interlock(label, hbin, h_is_cand, wbin, w_is_cand, seat_args, owner_name
         if elapsed_ms < 650:
             print(f"FAIL [{label}]: waiter did not block ({elapsed_ms}ms)", file=sys.stderr)
             sys.exit(1)
-        wlines = [ln.strip() for ln in waiter.stderr.splitlines() if "waiting for lock" in ln]
+        wlines = [ln.strip() for ln in w_stderr.splitlines() if "waiting for lock" in ln]
         if not wlines or not wait_re.match(wlines[0]):
-            print(f"FAIL [{label}]: invalid wait line stderr={waiter.stderr!r}", file=sys.stderr)
+            print(f"FAIL [{label}]: invalid wait line stderr={w_stderr!r}", file=sys.stderr)
             sys.exit(w_err)
         return norm_wait(wlines[0])
+    except OSError as exc:
+        print(f"INCOMPLETE [{label}]: PGID registration/spawn failed: {exc}", file=sys.stderr)
+        sys.exit(4)
     finally:
-        cleanup_pg(holder)
+        cleanup_pg(waiter_proc, w_marker)
+        cleanup_pg(holder, h_marker)
 
 w_rc = run_interlock("ref -> cand (global)", ref_bin, False, cand_bin, True, [], "global-build.lock.owner")
 w_cr = run_interlock("cand -> ref (global)", cand_bin, True, ref_bin, False, [], "global-build.lock.owner")

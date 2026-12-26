@@ -698,6 +698,10 @@ def evaluate(data):
                                                  f"{rctx}: B1 rebalance on {fixture} must have cache_bytes > 0")
                 else:
                     require_complete(
+                        s_obj.get("s2_rebalance") is None,
+                        f"{fixture}.S2: unexpected non-null s2_rebalance when final pair is already reverted",
+                    )
+                    require_complete(
                         rebal_scalar is None,
                         f"{fixture}.S2: unexpected legacy s2_rebalance_b1_cache_bytes when final pair is not edited",
                     )
@@ -1768,6 +1772,11 @@ def run_self_test():
     d_s2_odd_spike = copy.deepcopy(d_s2_odd_ok)
     d_s2_odd_spike["scenarios"]["F2"]["S2"]["s2_rebalance"]["B1"]["cache_bytes"] = int(25 * gib_val)
     _expect_incomplete(d_s2_odd_spike, "M5_odd_s2_rebalance_exceeds_max_obs", cases)
+
+    # Pass-6 Low 2: Reject stray non-null s2_rebalance when final S2 pair already ended reverted (False).
+    d_s2_stray = copy.deepcopy(d_pass)
+    d_s2_stray["scenarios"]["F2"]["S2"]["s2_rebalance"] = copy.deepcopy(d_s2_odd_ok["scenarios"]["F2"]["S2"]["s2_rebalance"])
+    _expect_incomplete(d_s2_stray, "M5_stray_s2_rebalance_when_reverted", cases)
 
     # M2 timed_out sample rejected, derived CPU mismatch rejected if tampered, surfaced when accurate
     d_m2_to = copy.deepcopy(d_pass)

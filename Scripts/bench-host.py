@@ -38,6 +38,12 @@ LIVE_PROTECTED_SUBDIRS = (
     DEFAULT_SCRATCH_BASE / ".state",
     DEFAULT_SCRATCH_BASE / ".pools",
 )
+HOST_PROTECTED_OUTPUT_DIRS = (
+    Path.home() / ".local" / "bin",
+    Path.home() / ".agents",
+    Path.home() / "Library" / "LaunchAgents",
+    Path("/Users/oozoofrog/develop/tools/eyebuild"),
+)
 DEFAULT_SUBJECT_A = Path.home() / ".local" / "bin" / "eyebuild"
 DEFAULT_XBB = REPO_ROOT / ".build" / "release" / "xbb"
 DEFAULT_RUNNERS_HEART = Path.home() / "develop" / "apps" / "RunnersHeart"
@@ -85,11 +91,20 @@ class BenchmarkIncompleteError(RuntimeError):
 
 # MARK: - Containment, Atomic Write & Environment Hygiene (M1, M5, M7)
 
+def _has_control_chars(raw_str):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in raw_str)
+
+
 def _resolve_output_parent_canon(raw_path, label, require_existing_parent=True):
-    """H5/H7/M1: Split BEFORE any lexical abspath/normpath so symlink/.. traverses via the kernel."""
-    expanded = os.path.expanduser(str(raw_path))
-    if not expanded or expanded.endswith("/"):
-        raise RuntimeError(f"{label} ({raw_path!r}) must be a non-empty file path without trailing slash")
+    """H5/H7/M1: Validate raw string (no control chars, trailing /, or ./. leaves), split BEFORE lexical collapse."""
+    if not isinstance(raw_path, str):
+        raw_path = str(raw_path)
+    if not raw_path or _has_control_chars(raw_path):
+        raise RuntimeError(f"{label} ({raw_path!r}) must be a non-empty path without control characters")
+    expanded = os.path.expanduser(raw_path)
+    if (not expanded or expanded.endswith("/") or expanded in (".", "..")
+            or expanded.endswith("/.") or expanded.endswith("/..")):
+        raise RuntimeError(f"{label} ({raw_path!r}) must be a file path without trailing '/' or '.'/'..' leaf")
     raw_parent, leaf = os.path.split(expanded)
     if leaf in ("", ".", ".."):
         raise RuntimeError(f"{label} ({raw_path!r}) has invalid filename leaf {leaf!r}")
@@ -129,18 +144,60 @@ def _resolve_output_parent_canon(raw_path, label, require_existing_parent=True):
     return canon_parent, leaf, canon_parent / leaf
 
 
-def _assert_not_protected_resolved(resolved, label):
-    for protected in LIVE_PROTECTED_SUBDIRS:
-        prot_res = protected.resolve()
-        if resolved == prot_res or prot_res in resolved.parents:
-            raise RuntimeError(f"{label} ({resolved}) must not reside inside live protected path {prot_res}")
+def _effective_protected_roots(include_host_dirs=False):
+    roots = list(LIVE_PROTECTED_SUBDIRS)
+    env_root = os.environ.get("EYEBUILD_ROOT", "").strip()
+    if env_root and not _has_control_chars(env_root):
+        base = Path(os.path.expanduser(env_root))
+        for sub in (".locks", ".state", ".pools"):
+            roots.append(base / sub)
+    if include_host_dirs:
+        roots.extend(HOST_PROTECTED_OUTPUT_DIRS)
+    return roots
+
+
+def _ancestor_inodes(path_obj):
+    ids = set()
+    cur = os.path.realpath(str(path_obj))
+    while cur:
+        try:
+            st = os.stat(cur)
+            ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return ids
+
+
+def _assert_not_protected_resolved(resolved, label, include_host_dirs=False):
+    """H5/H7/M1: Case-insensitive (APFS) AND inode-ancestry protected-root containment check."""
+    res_str = str(resolved)
+    res_cf = res_str.casefold()
+    anc_ids = _ancestor_inodes(resolved)
+    for protected in _effective_protected_roots(include_host_dirs=include_host_dirs):
+        prot_real = os.path.realpath(os.path.expanduser(str(protected)))
+        prot_cf = prot_real.casefold()
+        if res_cf == prot_cf or res_cf.startswith(prot_cf + os.sep):
+            raise RuntimeError(f"{label} ({resolved}) must not reside inside protected path {prot_real}")
+        try:
+            pst = os.stat(prot_real)
+            if (pst.st_dev, pst.st_ino) in anc_ids:
+                raise RuntimeError(f"{label} ({resolved}) resolves inside protected path {prot_real} (inode match)")
+        except OSError:
+            pass
     return resolved
 
 
-def assert_not_live_eyebuild_path(path, label):
-    """Reject any input/scratch path (including via symlinks) inside live .locks/.state/.pools."""
-    resolved = Path(path).expanduser().resolve()
-    return _assert_not_protected_resolved(resolved, label)
+def assert_not_live_eyebuild_path(path, label, include_host_dirs=False):
+    """Reject any path (including via symlinks/case/inodes) inside protected roots."""
+    raw_str = str(path)
+    if _has_control_chars(raw_str):
+        raise RuntimeError(f"{label} ({raw_str!r}) contains illegal control characters")
+    resolved = Path(raw_str).expanduser().resolve()
+    return _assert_not_protected_resolved(resolved, label, include_host_dirs=include_host_dirs)
 
 
 def _stat_identities(path_obj):
@@ -161,8 +218,8 @@ def validate_output_destination(raw_path, label, require_existing_parent=True):
     canon_parent, leaf, effective_path = _resolve_output_parent_canon(
         raw_path, label, require_existing_parent=require_existing_parent
     )
-    _assert_not_protected_resolved(canon_parent, f"{label} parent")
-    _assert_not_protected_resolved(effective_path, label)
+    _assert_not_protected_resolved(canon_parent, f"{label} parent", include_host_dirs=True)
+    _assert_not_protected_resolved(effective_path, label, include_host_dirs=True)
     if effective_path.is_symlink():
         raise RuntimeError(f"{label} ({effective_path}) must not be a symlink")
     if effective_path.exists() and not effective_path.is_file():
@@ -244,16 +301,16 @@ def _paths_alias(eff_a, eff_b, extra_b_raw=None):
 
 def validate_all_cli_paths(args, require_existing_parent=True):
     """H5/H7/M1: Enforce canonical parent realpath, leaf-symlink refusal, and inode/case alias checks in ALL modes."""
-    scratch = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
-    sub_a_real = assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
-    xbb_real = assert_not_live_eyebuild_path(args.xbb, "--xbb")
-    assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart")
+    scratch = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base", include_host_dirs=True)
+    sub_a_real = assert_not_live_eyebuild_path(args.subject_a, "--subject-a", include_host_dirs=False)
+    xbb_real = assert_not_live_eyebuild_path(args.xbb, "--xbb", include_host_dirs=False)
+    assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart", include_host_dirs=False)
 
     out_eff, _ = validate_output_destination(
         args.output, "--output", require_existing_parent=require_existing_parent
     )
     priv_eff = None
-    if getattr(args, "private_out", None):
+    if getattr(args, "private_out", None) is not None:
         priv_eff, _ = validate_output_destination(
             args.private_out, "--private-out", require_existing_parent=require_existing_parent
         )
@@ -2112,7 +2169,6 @@ def cmd_run(args):
             if "S2" in args.scenarios:
                 s2_pairs = []
                 last_edited = False
-                s2_rebalance_b1_cache = None
                 for idx, order in enumerate(orders):
                     edited = (idx % 2 == 0)
                     active_commit = apply_s2_state(fix, co, edited)
@@ -2148,7 +2204,6 @@ def cmd_run(args):
                             marker_expected=False,
                         )
                         if sk == "B1":
-                            s2_rebalance_b1_cache = r_rec["cache_bytes"]
                             b1_max_cache_bytes = max(b1_max_cache_bytes, r_rec["cache_bytes"])
                         c = r_rec["correctness"]
                         if c["exit_code"] != 0 or not c["product_ok"] or c.get("marker_present") is not False:
@@ -2343,10 +2398,10 @@ def parse_args():
     parser.add_argument("--volume", type=Path, default=DEFAULT_BUILD_VOLUME, help="Legacy alias; free space checks --scratch-base")
     parser.add_argument("--scratch-base", type=Path, default=DEFAULT_SCRATCH_BASE, help="Base dir for temporary private roots")
     parser.add_argument("--idle-wait-max", type=int, default=0, help="Max seconds to wait for idle gate before refusing")
-    parser.add_argument("--output", "--out", dest="output", type=Path,
-                        default=DEFAULT_OUTPUT_DIR / f"host-bench-{ts}.json",
+    parser.add_argument("--output", "--out", dest="output", type=str,
+                        default=str(DEFAULT_OUTPUT_DIR / f"host-bench-{ts}.json"),
                         help="Output redacted publication JSON path under Benchmarks/Host/")
-    parser.add_argument("--private-out", "--private-output", dest="private_out", type=Path, default=None,
+    parser.add_argument("--private-out", "--private-output", dest="private_out", type=str, default=None,
                         help="Optional distinct path for 0600 unredacted reproducible JSON record")
     parser.add_argument("--overwrite", action="store_true",
                         help="Allow overwriting pre-existing --output/--private-out (writes an INCOMPLETE stub before running)")
