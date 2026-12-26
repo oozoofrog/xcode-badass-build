@@ -235,8 +235,7 @@ public enum RingLogReader {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
         let length = readlinkat(dirFD, fileName, &buffer, buffer.count - 1)
         guard length > 0, length < buffer.count - 1 else { return nil }
-        buffer[length] = 0
-        let target = String(cString: buffer)
+        let target = String(decoding: buffer[..<length].map(UInt8.init(bitPattern:)), as: UTF8.self)
         guard !target.contains("/") else { return nil }
         guard target == "\(fileName).0" || target == "\(fileName).1" else { return nil }
         return target

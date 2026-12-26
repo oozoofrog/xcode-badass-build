@@ -83,6 +83,10 @@ final class InsightsTests: XCTestCase {
         _ = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
     }
 
+    private final class DataBox: @unchecked Sendable {
+        var data = Data()
+    }
+
     private func captureStdStreams(_ body: () -> Int32) throws -> (exitCode: Int32, stdout: String, stderr: String) {
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -98,14 +102,14 @@ final class InsightsTests: XCTestCase {
         dup2(outPipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
         dup2(errPipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
 
-        var outData = Data()
-        var errData = Data()
+        let outBox = DataBox()
+        let errBox = DataBox()
         let group = DispatchGroup()
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
         }
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
         }
 
         let code = body()
@@ -119,9 +123,9 @@ final class InsightsTests: XCTestCase {
         try errPipe.fileHandleForWriting.close()
         group.wait()
 
-        var outText = String(decoding: outData, as: UTF8.self)
+        var outText = String(decoding: outBox.data, as: UTF8.self)
         if outText.hasSuffix("\n") { outText.removeLast() }
-        var errText = String(decoding: errData, as: UTF8.self)
+        var errText = String(decoding: errBox.data, as: UTF8.self)
         if errText.hasSuffix("\n") { errText.removeLast() }
         return (code, outText, errText)
     }
@@ -144,21 +148,21 @@ final class InsightsTests: XCTestCase {
         try proc.run()
 
         // Drain stdout and stderr concurrently to avoid pipe-buffer deadlocks.
-        var outData = Data()
-        var errData = Data()
+        let outBox = DataBox()
+        let errBox = DataBox()
         let group = DispatchGroup()
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
         }
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
         }
         group.wait()
         proc.waitUntilExit()
 
-        var outText = String(decoding: outData, as: UTF8.self)
+        var outText = String(decoding: outBox.data, as: UTF8.self)
         if outText.hasSuffix("\n") { outText.removeLast() }
-        var errText = String(decoding: errData, as: UTF8.self)
+        var errText = String(decoding: errBox.data, as: UTF8.self)
         if errText.hasSuffix("\n") { errText.removeLast() }
         return (proc.terminationStatus, outText, errText)
     }
