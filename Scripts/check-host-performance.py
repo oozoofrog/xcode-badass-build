@@ -93,6 +93,7 @@ def validate_idle_gate(gate, context, duration_s=None):
         "free_space_gib",
         "probe_count",
         "max_probe_gap_s",
+        "elapsed_s",
         "monitor_clean_shutdown",
     )
     for k in required_keys:
@@ -122,11 +123,31 @@ def validate_idle_gate(gate, context, duration_s=None):
                      f"{context}: invalid probe_count={gate['probe_count']!r}")
     require_complete(finite_num(gate["max_probe_gap_s"], allow_zero=True),
                      f"{context}: invalid max_probe_gap_s={gate['max_probe_gap_s']!r}")
-    if duration_s is not None and finite_num(duration_s, allow_zero=True) and float(duration_s) >= 2.0:
+    require_complete(finite_num(gate["elapsed_s"], allow_zero=True),
+                     f"{context}: invalid elapsed_s={gate['elapsed_s']!r}")
+
+    elapsed_s = float(gate["elapsed_s"])
+    max_gap_s = float(gate["max_probe_gap_s"])
+    eff_duration = elapsed_s
+    if duration_s is not None and finite_num(duration_s, allow_zero=True):
+        dur_f = float(duration_s)
+        require_complete(
+            elapsed_s >= 0.95 * dur_f - 0.1,
+            f"{context}: monitor elapsed_s={elapsed_s:.3f}s < 0.95 * duration_s={dur_f:.3f}s",
+        )
+        eff_duration = max(elapsed_s, dur_f)
+
+    # M1/M4: Reject impossible monitor coverage & enforce 1 Hz probe presence for >= 2.0s intervals.
+    max_possible_span = (gate["probe_count"] + 1) * max(max_gap_s, 1.0) + 1.5
+    require_complete(
+        elapsed_s <= max_possible_span,
+        f"{context}: impossible monitor coverage (elapsed_s={elapsed_s:.2f}s > (probe_count+1)*max(gap,1)+1.5={max_possible_span:.2f}s)",
+    )
+    if eff_duration >= 2.0:
         require_complete(gate["probe_count"] >= 1,
-                         f"{context}: run duration {duration_s:.2f}s >= 2.0s requires probe_count >= 1")
-        require_complete(float(gate["max_probe_gap_s"]) <= 3.0,
-                         f"{context}: max_probe_gap_s={gate['max_probe_gap_s']} > 3.0s")
+                         f"{context}: run duration {eff_duration:.2f}s >= 2.0s requires probe_count >= 1")
+        require_complete(max_gap_s <= 3.0,
+                         f"{context}: max_probe_gap_s={max_gap_s} > 3.0s")
 
 
 def validate_macho_slices(slices, context, is_f3=False):
@@ -455,7 +476,10 @@ def evaluate(data):
     p1_m = micro["p1_startup"]
     require_complete(finite_num(p1_m.get("batch_duration_s")),
                      "micro.p1_startup requires positive batch_duration_s")
-    validate_idle_gate(p1_m.get("idle_gate"), "micro.p1_startup", duration_s=p1_m["batch_duration_s"])
+    require_complete(is_nonempty_str(p1_m.get("wait_method")),
+                     "micro.p1_startup requires non-empty wait_method")
+    require_complete(is_nonempty_str(p1_m.get("python_version")),
+                     "micro.p1_startup requires non-empty python_version")
     p1_pairs = p1_m.get("pairs")
     require_complete(isinstance(p1_pairs, list) and len(p1_pairs) >= 100,
                      "micro.p1_startup requires >= 100 retained interleaved pairs")
@@ -481,6 +505,13 @@ def evaluate(data):
                          f"micro.p1_startup.pairs[{i}] invalid")
         p1_a_vals.append(float(pr["A_ms"]))
         p1_b_vals.append(float(pr["B_ms"]))
+    # M1/M4: Batch duration must respect the serial lower bound of the 100 retained A+B timings.
+    serial_sum_s = sum((a + b) / 1000.0 for a, b in zip(p1_a_vals, p1_b_vals))
+    require_complete(
+        float(p1_m["batch_duration_s"]) >= 0.95 * serial_sum_s,
+        f"micro.p1_startup.batch_duration_s={p1_m['batch_duration_s']:.3f}s < 0.95 * serial_sum={serial_sum_s:.3f}s",
+    )
+    validate_idle_gate(p1_m.get("idle_gate"), "micro.p1_startup", duration_s=p1_m["batch_duration_s"])
     p1_a_med = statistics.median(p1_a_vals)
     p1_b_med = statistics.median(p1_b_vals)
     require_complete(finite_num(p1_m.get("A_p50_ms")) and abs(float(p1_m["A_p50_ms"]) - p1_a_med) <= 0.05,
@@ -551,6 +582,8 @@ def evaluate(data):
                                  f"{fixture}.S2.s2_rebalance_b1_cache_bytes must be non-negative int")
                 observed_b1_cache_bytes.append(rebal_c)
             s2_seen_per_subj = {s: set() for s in REQUIRED_SUBJECTS_S1_S4}
+            prev_s2_marker = None
+            last_s2_marker = None
             for idx, pair in enumerate(pairs):
                 samples = pair["samples"]
                 require_complete(set(samples.keys()) == set(REQUIRED_SUBJECTS_S1_S4),
@@ -588,6 +621,9 @@ def evaluate(data):
                         cb = s.get("cache_bytes")
                         require_complete(is_exact_int(cb) and cb >= 0,
                                          f"{ctx}: B1 sample missing non-negative integer cache_bytes")
+                        if "cache_total_bytes" in s:
+                            require_complete(is_exact_int(s["cache_total_bytes"]) and s["cache_total_bytes"] == cb,
+                                             f"{ctx}: redundant cache_total_bytes disagrees with cache_bytes")
                         observed_b1_cache_bytes.append(cb)
                         if fixture in ("F2", "F3"):
                             require_complete("xcode-cas" in pools_used,
@@ -602,10 +638,54 @@ def evaluate(data):
                             require_complete(mk == pair_marker_expected,
                                              f"{ctx}: inconsistent marker_expected within pair ({mk} != {pair_marker_expected})")
                         s2_seen_per_subj[subj].add(mk)
+                if scen == "S2":
+                    if prev_s2_marker is not None:
+                        require_complete(
+                            pair_marker_expected != prev_s2_marker,
+                            f"{fixture}.S2[{idx}]: non-alternating marker_expected sequence ({prev_s2_marker} -> {pair_marker_expected})",
+                        )
+                    prev_s2_marker = pair_marker_expected
+                    last_s2_marker = pair_marker_expected
             if scen == "S2":
                 for subj, states in s2_seen_per_subj.items():
                     require_complete(states == {True, False},
                                      f"{fixture}.S2.{subj}: must include both edit (True) and revert (False) samples")
+                # M5: Whenever the final S2 pair ends edited (marker_expected=True), require full s2_rebalance evidence!
+                if last_s2_marker is True:
+                    rebal = s_obj.get("s2_rebalance")
+                    require_complete(
+                        isinstance(rebal, dict) and set(rebal.keys()) == set(REQUIRED_SUBJECTS_S1_S4),
+                        f"{fixture}.S2: final pair ended edited (marker_expected=True) without s2_rebalance for {REQUIRED_SUBJECTS_S1_S4}",
+                    )
+                    for rsubj in REQUIRED_SUBJECTS_S1_S4:
+                        rr = rebal[rsubj]
+                        rctx = f"{fixture}.S2.s2_rebalance.{rsubj}"
+                        require_complete(isinstance(rr, dict), f"{rctx}: must be object")
+                        require_complete(is_exact_int(rr.get("ledger_run_id")) and rr["ledger_run_id"] > 0,
+                                         f"{rctx}: missing valid ledger_run_id")
+                        require_complete(finite_num(rr.get("wall_s")), f"{rctx}: missing positive wall_s")
+                        validate_idle_gate(rr.get("idle_gate"), rctx, duration_s=rr["wall_s"])
+                        validate_correctness_record(rr.get("correctness"), rctx, is_s2=True, is_f3=(fixture == "F3"))
+                        rcorr = rr["correctness"]
+                        require_complete(
+                            rcorr["exit_code"] == 0
+                            and rcorr["product_ok"] is True
+                            and rcorr["codesign_ok"] is True
+                            and rcorr["marker_expected"] is False
+                            and rcorr["marker_present"] is False,
+                            f"{rctx}: odd-S2 rebalance must verify clean reverted product (marker_present=False)",
+                        )
+                        if rsubj == "B1":
+                            rcb = rr.get("cache_bytes")
+                            require_complete(is_exact_int(rcb) and rcb >= 0,
+                                             f"{rctx}: missing non-negative integer cache_bytes")
+                            observed_b1_cache_bytes.append(rcb)
+                            if fixture in ("F2", "F3"):
+                                rpools = rr.get("pools_used")
+                                require_complete(isinstance(rpools, list) and "xcode-cas" in rpools,
+                                                 f"{rctx}: B1 rebalance on {fixture} missing 'xcode-cas' in pools_used")
+                                require_complete(rcb > 0,
+                                                 f"{rctx}: B1 rebalance on {fixture} must have cache_bytes > 0")
             if scen == "S1":
                 a_walls = [float(p["samples"]["A"]["wall_s"]) for p in pairs]
                 med = statistics.median(a_walls)
@@ -1081,7 +1161,8 @@ def format_report(res):
 
 # MARK: - Synthetic Self-Test Suite
 
-def _passing_gate():
+def _passing_gate(elapsed_s=25.0):
+    probes = max(1, int(elapsed_s)) if elapsed_s >= 1.0 else 0
     return {
         "passed": True,
         "external_build_activity": "noMatch",
@@ -1094,8 +1175,9 @@ def _passing_gate():
         "swap_used_pct_start": 4.2,
         "swap_growth_mb": 0.0,
         "free_space_gib": 145.0,
-        "probe_count": 3,
+        "probe_count": probes,
         "max_probe_gap_s": 1.05,
+        "elapsed_s": elapsed_s,
         "monitor_clean_shutdown": True,
     }
 
@@ -1141,7 +1223,7 @@ def _sample(run_id, wall, cpu, mem, wrapper_mb, disk_gb, pools_used,
         "pools_used": list(pools_used),
         "lock_wait_ms": 0,
         "max_vm_pressure_level": 1,
-        "idle_gate": _passing_gate(),
+        "idle_gate": _passing_gate(max(wall, 0.5)),
         "correctness": corr,
     }
 
@@ -1194,7 +1276,7 @@ def _make_passing_dataset():
             "ledger_run_id": next_id(),
             "wall_s": wall,
             "exit_code": 0,
-            "idle_gate": _passing_gate(),
+            "idle_gate": _passing_gate(wall),
             "correctness": {
                 "exit_code": 0, "errors": 0, "warnings": 0, "warning_codes": [],
                 "product_ok": True, "codesign_ok": True,
@@ -1303,24 +1385,26 @@ def _make_passing_dataset():
                 "runs": 100, "interleaved": True,
                 "interleaved_order": [["A", "B"] if i % 2 == 0 else ["B", "A"] for i in range(100)],
                 "batch_duration_s": 2.4,
+                "python_version": "3.14.0",
+                "wait_method": "blocking_waitpid_timer_watchdog",
                 "pairs": [{"A_ms": 14.0, "B_ms": 7.5} for _ in range(100)],
                 "A_p50_ms": 14.0, "B_p50_ms": 7.5,
                 "B_wrapper_peak_mb": 4.2,
                 "B_wrapper_peak_samples_mb": [4.0, 4.1, 4.2, 4.0, 4.1],
                 "B_wrapper_peak_sample_count": 5,
                 "B_wrapper_peak_scope": "max_of_5_sampled_launches",
-                "idle_gate": _passing_gate(),
-                "peak_idle_gate": _passing_gate(),
-                "peak_idle_gates": [_passing_gate() for _ in range(5)],
+                "idle_gate": _passing_gate(2.4),
+                "peak_idle_gate": _passing_gate(0.05),
+                "peak_idle_gates": [_passing_gate(0.05) for _ in range(5)],
             },
             "p2_1gib_output": {
                 "actual_payload_bytes": EXACT_P2_BYTES, "capture_active": True,
                 "duration_s": 3.5, "wrapper_peak_mb": 6.8, "exit_code": 0,
-                "idle_gate": _passing_gate(),
+                "idle_gate": _passing_gate(3.5),
             },
             "p3_silent_child": {
                 "duration_s": 60.0, "wrapper_cpu_s": 0.015, "wrapper_peak_mb": 4.4,
-                "exit_code": 0, "idle_gate": _passing_gate(),
+                "exit_code": 0, "idle_gate": _passing_gate(60.0),
             },
         },
         "scenarios": {
@@ -1388,6 +1472,7 @@ def run_self_test():
     d_reg = copy.deepcopy(d_pass)
     for p in d_reg["scenarios"]["F2"]["S1"]["pairs"]:
         p["samples"]["B0"]["wall_s"] *= 1.08
+        p["samples"]["B0"]["idle_gate"] = _passing_gate(p["samples"]["B0"]["wall_s"])
     res = evaluate(d_reg)
     if not (res["exit_code"] == 1 and res["verdict"] == "REGRESSION"):
         raise AssertionError(res)
@@ -1396,6 +1481,7 @@ def run_self_test():
     d_miss = copy.deepcopy(d_pass)
     for p in d_miss["scenarios"]["F2"]["S4"]["pairs"]:
         p["samples"]["B1"]["wall_s"] = p["samples"]["A"]["wall_s"] * 0.95
+        p["samples"]["B1"]["idle_gate"] = _passing_gate(p["samples"]["B1"]["wall_s"])
         p["samples"]["B1"]["cpu_s"] = p["samples"]["A"]["cpu_s"] * 0.95
         p["samples"]["B1"]["wait4_cpu_s"] = p["samples"]["B1"]["cpu_s"]
     res = evaluate(d_miss)
@@ -1456,11 +1542,19 @@ def run_self_test():
         log_empty = tdp / "empty.log"
         log_a.write_text(base_5 + "\n  \t\x1b[33mwarning: indented ansi [#SixthA]\x1b[0m\t \n")
         log_b.write_text(base_5 + "\n  \t\x1b[33mwarning: indented ansi [#SixthB]\x1b[0m\t \n")
+        log_colon_a = tdp / "colon_a.log"
+        log_colon_b = tdp / "colon_b.log"
+        log_colon_a.write_text(base_5 + "\n\x1b[38:2::255:0:0mwarning: issue [#SixthA]\x1b[0m\n")
+        log_colon_b.write_text(base_5 + "\n\x1b[38:2::255:0:0mwarning: issue [#SixthB]\x1b[0m\n")
         log_empty.write_text("")
         codes_a = bh_mod.extract_log_warning_codes(log_a, expected_warnings=6, expected_codes=[f"-Wwarn-{i}" for i in range(1, 6)])
         codes_b = bh_mod.extract_log_warning_codes(log_b, expected_warnings=6, expected_codes=[f"-Wwarn-{i}" for i in range(1, 6)])
         if "#SixthA" not in codes_a or "#SixthB" not in codes_b:
             raise AssertionError(f"H3 indented/tab/ANSI 6th warning missed: a={codes_a} b={codes_b}")
+        colon_a = bh_mod.extract_log_warning_codes(log_colon_a, expected_warnings=6, expected_codes=[f"-Wwarn-{i}" for i in range(1, 6)])
+        colon_b = bh_mod.extract_log_warning_codes(log_colon_b, expected_warnings=6, expected_codes=[f"-Wwarn-{i}" for i in range(1, 6)])
+        if "#SixthA" not in colon_a or "#SixthB" not in colon_b:
+            raise AssertionError(f"H3 colon-CSI 6th warning missed: a={colon_a} b={colon_b}")
         try:
             bh_mod.extract_log_warning_codes(log_empty, expected_warnings=1, expected_codes=["-Wwarn-1"])
             raise AssertionError("H3 empty log with reported warnings was not rejected")
@@ -1477,6 +1571,15 @@ def run_self_test():
         if not (res_6th["exit_code"] == 1 and res_6th["verdict"] == "FAIL" and res_6th["correctness"]["failures"][0]["check"] == "C1"):
             raise AssertionError(f"H3 6th warning mismatch not caught by C1: {res_6th}")
         cases.append(("H3_6th_indented_tab_ansi_C1_fail", res_6th["verdict"], res_6th["exit_code"]))
+
+        d_colon = copy.deepcopy(d_pass)
+        for sk, cset in (("A", colon_a), ("B0", colon_a), ("B1", colon_b)):
+            d_colon["scenarios"]["F2"]["S1"]["pairs"][0]["samples"][sk]["correctness"]["warnings"] = 6
+            d_colon["scenarios"]["F2"]["S1"]["pairs"][0]["samples"][sk]["correctness"]["warning_codes"] = cset
+        res_colon = evaluate(d_colon)
+        if not (res_colon["exit_code"] == 1 and res_colon["verdict"] == "FAIL" and res_colon["correctness"]["failures"][0]["check"] == "C1"):
+            raise AssertionError(f"H3 colon-CSI 6th warning mismatch not caught by C1: {res_colon}")
+        cases.append(("H3_6th_colon_csi_C1_fail", res_colon["verdict"], res_colon["exit_code"]))
 
     d_f3_comp = copy.deepcopy(d_pass)
     d_f3_comp["scenarios"]["F3"]["S4"]["pairs"][0]["f3_comparisons"]["B1_vs_A"] = False
@@ -1563,6 +1666,66 @@ def run_self_test():
     d_m1_p2_cov = copy.deepcopy(d_pass)
     d_m1_p2_cov["micro"]["p2_1gib_output"]["idle_gate"]["probe_count"] = 0
     _expect_incomplete(d_m1_p2_cov, "M1_M4_p2_missing_probe_coverage", cases)
+
+    # Pass-4 M1/M4: impossible monitor coverage & P1 serial-sum lower bound & elapsed span
+    d_m1_imposs = copy.deepcopy(d_pass)
+    d_m1_imposs["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["A"]["idle_gate"]["elapsed_s"] = 20.0
+    d_m1_imposs["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["A"]["idle_gate"]["probe_count"] = 1
+    d_m1_imposs["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]["A"]["idle_gate"]["max_probe_gap_s"] = 1.0
+    _expect_incomplete(d_m1_imposs, "M1_M4_impossible_monitor_coverage", cases)
+
+    d_p1_serial = copy.deepcopy(d_pass)
+    d_p1_serial["micro"]["p1_startup"]["batch_duration_s"] = 1.0
+    d_p1_serial["micro"]["p1_startup"]["idle_gate"]["elapsed_s"] = 1.0
+    d_p1_serial["micro"]["p1_startup"]["idle_gate"]["probe_count"] = 0
+    _expect_incomplete(d_p1_serial, "M1_M4_p1_serial_sum_violation", cases)
+
+    d_p1_span = copy.deepcopy(d_pass)
+    d_p1_span["micro"]["p1_startup"]["idle_gate"]["elapsed_s"] = 1.0
+    _expect_incomplete(d_p1_span, "M1_M4_p1_monitor_elapsed_too_short", cases)
+
+    # Pass-4 M5: non-alternating S2 markers & odd 7-pair S2 missing/invalid/valid rebalance
+    d_s2_nonalt = copy.deepcopy(d_pass)
+    for sk in ("A", "B0", "B1"):
+        d_s2_nonalt["scenarios"]["F2"]["S2"]["pairs"][1]["samples"][sk]["correctness"]["marker_expected"] = True
+        d_s2_nonalt["scenarios"]["F2"]["S2"]["pairs"][1]["samples"][sk]["correctness"]["marker_present"] = True
+    _expect_incomplete(d_s2_nonalt, "M5_s2_non_alternating_markers", cases)
+
+    d_s2_odd_missing = copy.deepcopy(d_pass)
+    extra_p = copy.deepcopy(d_s2_odd_missing["scenarios"]["F2"]["S2"]["pairs"][0])
+    extra_p["pair_index"] = 6
+    extra_p["order"] = ["A", "B0", "B1"]
+    d_s2_odd_missing["scenarios"]["F2"]["S2"]["pairs"].append(extra_p)
+    _expect_incomplete(d_s2_odd_missing, "M5_odd_s2_missing_rebalance", cases)
+
+    d_s2_odd_ok = copy.deepcopy(d_s2_odd_missing)
+    gib_val = 1024 ** 3
+    d_s2_odd_ok["scenarios"]["F2"]["S2"]["s2_rebalance"] = {
+        sk: {
+            "ledger_run_id": 9000 + i,
+            "wall_s": 2.2,
+            "cache_bytes": int(0.8 * gib_val) if sk == "B1" else 0,
+            "pools_used": ["xcode-modules", "xcode-cas"] if sk == "B1" else ["xcode-modules"],
+            "idle_gate": _passing_gate(2.2),
+            "correctness": {
+                "exit_code": 0, "errors": 0, "warnings": 0, "warning_codes": [],
+                "product_ok": True, "codesign_ok": True,
+                "signing_id": "com.example.App", "team_id": "adhoc",
+                "entitlements_sha256": "none",
+                "macho_slices": {"arm64": {"platform": "MACOS", "minos": "14.0", "sdk": "27.3"}},
+                "marker_expected": False, "marker_present": False,
+            },
+        }
+        for i, sk in enumerate(("A", "B0", "B1"))
+    }
+    res_odd_ok = evaluate(d_s2_odd_ok)
+    if not (res_odd_ok["exit_code"] == 0 and res_odd_ok["verdict"] == "PASS"):
+        raise AssertionError(f"M5 odd S2 with valid rebalance failed: {res_odd_ok}")
+    cases.append(("M5_odd_s2_valid_rebalance_pass", res_odd_ok["verdict"], res_odd_ok["exit_code"]))
+
+    d_s2_odd_spike = copy.deepcopy(d_s2_odd_ok)
+    d_s2_odd_spike["scenarios"]["F2"]["S2"]["s2_rebalance"]["B1"]["cache_bytes"] = int(25 * gib_val)
+    _expect_incomplete(d_s2_odd_spike, "M5_odd_s2_rebalance_exceeds_max_obs", cases)
 
     # M2 timed_out sample rejected, derived CPU mismatch rejected if tampered, surfaced when accurate
     d_m2_to = copy.deepcopy(d_pass)

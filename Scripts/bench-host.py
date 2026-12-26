@@ -61,7 +61,7 @@ EXACT_P2_BYTES = 1073741824
 MAX_CACHE_LIMIT_GB = 1048576
 P1_PEAK_SAMPLE_COUNT = 5
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ANSI_RE = re.compile(r"\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]")
 
 F1_PROBE_REL = Path("Sources/XBB/CLI.swift")
 F1_PROBE_ORIG = "Only build trusted projects."
@@ -78,12 +78,30 @@ F3_PROBE_MARKER = "text.page.xbbProbe"
 class BenchmarkIncompleteError(RuntimeError):
     """Raised when idle gate failure, ledger gap, cancellation, or invalidation forces exit 2."""
 
+    def __init__(self, message, error_code="benchmark_incomplete"):
+        super().__init__(message)
+        self.error_code = error_code
+
 
 # MARK: - Containment, Atomic Write & Environment Hygiene (M1, M5, M7)
 
-def assert_not_live_eyebuild_path(path, label):
-    """Reject any path (including via symlinks) inside live .locks/.state/.pools."""
-    resolved = Path(path).expanduser().resolve()
+def _canonical_via_nearest_ancestor(raw_path):
+    """Resolve canonical parent via nearest existing ancestor without following a leaf symlink."""
+    expanded = Path(raw_path).expanduser()
+    abs_p = Path(os.path.abspath(str(expanded)))
+    parent = abs_p.parent
+    tail = []
+    cur = parent
+    while not cur.exists() and cur != cur.parent:
+        tail.append(cur.name)
+        cur = cur.parent
+    real_parent = Path(os.path.realpath(str(cur)))
+    for part in reversed(tail):
+        real_parent = real_parent / part
+    return expanded, abs_p, real_parent, real_parent / abs_p.name
+
+
+def _assert_not_protected_resolved(resolved, label):
     for protected in LIVE_PROTECTED_SUBDIRS:
         prot_res = protected.resolve()
         if resolved == prot_res or prot_res in resolved.parents:
@@ -91,8 +109,30 @@ def assert_not_live_eyebuild_path(path, label):
     return resolved
 
 
+def assert_not_live_eyebuild_path(path, label):
+    """Reject any input/scratch path (including via symlinks) inside live .locks/.state/.pools."""
+    resolved = Path(path).expanduser().resolve()
+    return _assert_not_protected_resolved(resolved, label)
+
+
+def validate_output_destination(raw_path, label):
+    """H5/H7/M1: Refuse leaf symlinks (incl. dangling), dirs/special files, and protected canonical parents."""
+    expanded, abs_p, real_parent, canonical_dest = _canonical_via_nearest_ancestor(raw_path)
+    if expanded.is_symlink():
+        raise RuntimeError(f"{label} ({expanded}) must not be a symlink")
+    if expanded.exists() and not expanded.is_file():
+        raise RuntimeError(f"{label} ({expanded}) must not be a directory or special file")
+    _assert_not_protected_resolved(real_parent, f"{label} parent")
+    _assert_not_protected_resolved(canonical_dest, label)
+    return expanded, abs_p, canonical_dest
+
+
 def write_json_atomic(dest_path, payload, mode=None):
-    dest = Path(dest_path)
+    dest = Path(dest_path).expanduser()
+    if dest.is_symlink():
+        raise RuntimeError(f"Refusing to write JSON over symlink {dest}")
+    if dest.exists() and not dest.is_file():
+        raise RuntimeError(f"Refusing to write JSON over non-regular file {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = None
     try:
@@ -102,6 +142,8 @@ def write_json_atomic(dest_path, payload, mode=None):
                 os.chmod(tmp_path, mode)
             json.dump(payload, tf, indent=2)
             tf.write("\n")
+        if dest.is_symlink():
+            raise RuntimeError(f"Refusing to replace symlink created concurrently at {dest}")
         os.replace(tmp_path, dest)
         if mode is not None:
             os.chmod(dest, mode)
@@ -109,6 +151,25 @@ def write_json_atomic(dest_path, payload, mode=None):
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
         raise
+
+
+def reserve_fresh_output_atomic(dest_path, label, payload, mode=0o644):
+    """H5/H7: Atomically reserve a fresh destination with O_CREAT|O_EXCL so concurrent runs cannot race."""
+    dest = Path(dest_path).expanduser()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(str(dest), flags, mode)
+    except FileExistsError as exc:
+        raise RuntimeError(
+            f"Refusing to overwrite existing {label} path {dest} (use a fresh filename or pass --overwrite)"
+        ) from exc
+    with os.fdopen(fd, "w") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    os.chmod(dest, mode)
 
 
 def sanitized_child_env(extra_overrides, isolated_tmpdir=None):
@@ -123,18 +184,37 @@ def sanitized_child_env(extra_overrides, isolated_tmpdir=None):
 
 
 def validate_all_cli_paths(args):
-    """M1/M7: Enforce live protected-path containment across all modes (including --dry-run & --check-idle)."""
+    """H5/H7/M1: Enforce protected-path containment, leaf-symlink refusal, and no binary/output aliasing in ALL modes."""
     scratch = assert_not_live_eyebuild_path(args.scratch_base, "--scratch-base")
-    output = assert_not_live_eyebuild_path(args.output, "--output")
     assert_not_live_eyebuild_path(args.subject_a, "--subject-a")
     assert_not_live_eyebuild_path(args.xbb, "--xbb")
     assert_not_live_eyebuild_path(args.runners_heart, "--runners-heart")
-    private_out = None
+
+    out_exp, out_abs, out_canon = validate_output_destination(args.output, "--output")
+    priv_info = None
     if getattr(args, "private_out", None):
-        private_out = assert_not_live_eyebuild_path(args.private_out, "--private-out")
-        if private_out == output:
+        priv_exp, priv_abs, priv_canon = validate_output_destination(args.private_out, "--private-out")
+        if out_abs == priv_abs or out_canon == priv_canon:
             raise RuntimeError("--private-out must be distinct from --output")
-    return scratch, output, private_out
+        priv_info = (priv_exp, priv_abs, priv_canon)
+
+    # Refuse any output destination aliasing --subject-a or --xbb (comparing both abspath and realpath).
+    binary_identities = []
+    for blabel, braw in (("--subject-a", args.subject_a), ("--xbb", args.xbb)):
+        b_abs = Path(os.path.abspath(str(Path(braw).expanduser())))
+        b_real = Path(os.path.realpath(str(b_abs)))
+        binary_identities.append((blabel, braw, {b_abs, b_real}))
+
+    outputs_to_check = [("--output", out_exp, {out_abs, out_canon})]
+    if priv_info is not None:
+        outputs_to_check.append(("--private-out", priv_info[0], {priv_info[1], priv_info[2]}))
+
+    for olabel, oexp, oids in outputs_to_check:
+        for blabel, braw, bids in binary_identities:
+            if oids & bids:
+                raise RuntimeError(f"{olabel} ({oexp}) aliases {blabel} ({braw}); refusing to overwrite input binary")
+
+    return scratch, out_exp, (priv_info[0] if priv_info is not None else None)
 
 
 def effective_cache_limit_gb(cli_override=None):
@@ -429,6 +509,7 @@ def finalize_idle_gate(start_gate, monitor_res):
         "free_space_gib": start_gate["free_space_gib"],
         "probe_count": monitor_res["probe_count"],
         "max_probe_gap_s": monitor_res["max_probe_gap_s"],
+        "elapsed_s": monitor_res["elapsed_s"],
         "monitor_clean_shutdown": monitor_res["clean_shutdown"],
     }
 
@@ -892,7 +973,10 @@ def wait_for_idle_or_fail(fs_path, wait_max_s):
             return gate
         if time.monotonic() >= deadline:
             failing = [k for k, v in gate["checks"].items() if not v["passed"]]
-            raise BenchmarkIncompleteError(f"Idle gate failed after waiting {wait_max_s}s; failing checks: {failing}")
+            raise BenchmarkIncompleteError(
+                f"Idle gate failed after waiting {wait_max_s}s; failing checks: {failing}",
+                error_code="idle_gate_failed",
+            )
         time.sleep(5.0)
 
 
@@ -924,18 +1008,28 @@ def run_sampled_once(sampler_bin, cmd, cwd, env_overrides, stdout_path, stderr_p
     except subprocess.TimeoutExpired as exc:
         monitor.stop()
         sample_json.unlink(missing_ok=True)
-        raise BenchmarkIncompleteError(f"proctree-sampler exceeded outer timeout ({timeout_s + 30}s): {exc}") from exc
+        raise BenchmarkIncompleteError(
+            f"proctree-sampler exceeded outer timeout ({timeout_s + 30}s): {exc}",
+            error_code="sampler_incomplete",
+        ) from exc
     mon_res = monitor.stop()
     gate_record = finalize_idle_gate(start_gate, mon_res)
     if not gate_record["passed"]:
         sample_json.unlink(missing_ok=True)
-        raise BenchmarkIncompleteError(f"Post-run idle gate failed (aborting to avoid primed retry): {gate_record}")
+        raise BenchmarkIncompleteError(
+            f"Post-run idle gate failed (aborting to avoid primed retry): {gate_record}",
+            error_code="post_build_gate_discarded",
+        )
     if not sample_json.is_file():
-        raise BenchmarkIncompleteError(f"Sampler failed to produce output JSON at {sample_json} (rc={proc.returncode})")
+        raise BenchmarkIncompleteError(
+            f"Sampler failed to produce output JSON at {sample_json} (rc={proc.returncode})",
+            error_code="sampler_incomplete",
+        )
     sampler_data = json.loads(sample_json.read_text())
     if sampler_data.get("timed_out") or sampler_data.get("interrupted"):
         raise BenchmarkIncompleteError(
-            f"Sample aborted by sampler (timed_out={sampler_data.get('timed_out')}, interrupted={sampler_data.get('interrupted')})"
+            f"Sample aborted by sampler (timed_out={sampler_data.get('timed_out')}, interrupted={sampler_data.get('interrupted')})",
+            error_code="sampler_incomplete",
         )
     sampler_data["max_vm_pressure_level"] = max(
         sampler_data.get("max_vm_pressure_level", 1),
@@ -956,16 +1050,48 @@ def alternating_orders(subjects, count):
 
 # MARK: - Micro-benchmarks (P1, P2, P3)
 
+def _run_blocking_waitpid_with_watchdog(cmd, env, timeout_s=30.0):
+    """M1/M4: Blocking waitpid with external Timer watchdog (avoids Python 3.9 WNOHANG polling sleep distortion)."""
+    timed_out = [False]
+    t0 = time.perf_counter_ns()
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _kill():
+        timed_out[0] = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout_s, _kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        rc = proc.wait()
+    finally:
+        timer.cancel()
+    elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
+    if timed_out[0]:
+        raise BenchmarkIncompleteError(
+            f"P1 command timed out (>{timeout_s}s): {cmd}", error_code="sampler_incomplete"
+        )
+    if rc != 0:
+        raise BenchmarkIncompleteError(
+            f"P1 command exited {rc}: {cmd}", error_code="sampler_incomplete"
+        )
+    return elapsed_ms
+
+
 def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_max_s, child_tmp):
     """Run P1/P2/P3 in dedicated micro_A / micro_B roots (never polluting S1-S4 or s5_B roots)."""
     micro = {}
 
-    # P1 (M1/M4): Interleaved 100 pairs with batch_duration_s, interleaved_order, and 5 sampled B peak runs
+    # P1 (M1/M4): Interleaved 100 pairs with blocking waitpid timing + external timer watchdog + 5 sampled B peak runs
     for key in ("micro_A", "micro_B"):
-        subprocess.run(
+        _run_blocking_waitpid_with_watchdog(
             [subjects[key]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-            env=sanitized_child_env(subjects[key]["env"], isolated_tmpdir=child_tmp),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
+            sanitized_child_env(subjects[key]["env"], isolated_tmpdir=child_tmp),
+            timeout_s=30.0,
         )
     p1_gate_start = wait_for_idle_or_fail(fs_path, idle_wait_max_s)
     mon = SampleActivityMonitor(os.getpid(), p1_gate_start["swap_used_bytes_start"])
@@ -979,18 +1105,20 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
         interleaved_order.append([order[0][0], order[1][0]])
         for label, sk in order:
             env = sanitized_child_env(subjects[sk]["env"], isolated_tmpdir=child_tmp)
-            t0 = time.perf_counter_ns()
-            subprocess.run(
+            row[f"{label}_ms"] = _run_blocking_waitpid_with_watchdog(
                 [subjects[sk]["bin"], "-p", "MicroP1", "run", "p1", "--", "/usr/bin/true"],
-                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
+                env,
+                timeout_s=30.0,
             )
-            row[f"{label}_ms"] = (time.perf_counter_ns() - t0) / 1e6
         retained_pairs.append(row)
     batch_duration_s = time.monotonic() - batch_t0
     p1_mon_res = mon.stop()
     p1_gate = finalize_idle_gate(p1_gate_start, p1_mon_res)
     if not p1_gate["passed"]:
-        raise BenchmarkIncompleteError(f"P1 micro-benchmark idle gate failed: {p1_gate}")
+        raise BenchmarkIncompleteError(
+            f"P1 micro-benchmark idle gate failed: {p1_gate}",
+            error_code="post_build_gate_discarded",
+        )
 
     p1_peak_samples = []
     p1_peak_gates = []
@@ -1002,7 +1130,10 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
             session_dir, subjects["micro_B"]["env"], p1_log, p1_log, fs_path, idle_wait_max_s, child_tmp,
         )
         if p1_b_rc != 0:
-            raise BenchmarkIncompleteError(f"P1 B peak sample {k} exited {p1_b_rc}")
+            raise BenchmarkIncompleteError(
+                f"P1 B peak sample {k} exited {p1_b_rc}",
+                error_code="sampler_incomplete",
+            )
         p1_peak_samples.append(p1_b_data["wrapper_lifetime_max_footprint_mb"])
         p1_peak_gates.append(p1_b_gate)
 
@@ -1013,6 +1144,8 @@ def run_micro_benchmarks(sampler_bin, subjects, session_dir, fs_path, idle_wait_
         "interleaved": True,
         "interleaved_order": interleaved_order,
         "batch_duration_s": batch_duration_s,
+        "python_version": platform.python_version(),
+        "wait_method": "blocking_waitpid_timer_watchdog",
         "pairs": retained_pairs,
         "A_p50_ms": statistics.median(a_vals),
         "A_min_ms": min(a_vals),
@@ -1285,7 +1418,6 @@ def execute_one_build(sampler_bin, fixture, subj_key, subj_cfg, purpose, checkou
         "purpose_disk_gb": purpose_gb,
         "pools_total_bytes": pools_bytes,
         "cache_bytes": after_cache_bytes,
-        "cache_total_bytes": after_cache_bytes,
         "pools_used": ledger["pools_used"],
         "lock_wait_ms": ledger["lock_wait_ms"],
         "max_vm_pressure_level": sdata["max_vm_pressure_level"],
@@ -1495,6 +1627,11 @@ def redact_for_publication(payload):
                 for srec in cz.values():
                     if isinstance(srec, dict):
                         _alias_f3_correctness(srec.get("correctness"))
+            rebal = scen_obj.get("s2_rebalance")
+            if isinstance(rebal, dict):
+                for srec in rebal.values():
+                    if isinstance(srec, dict):
+                        _alias_f3_correctness(srec.get("correctness"))
     s5 = pub.get("contended_s5")
     if isinstance(s5, dict):
         warmups = s5.get("warmups")
@@ -1603,52 +1740,71 @@ def cmd_dry_run(args):
     return 0
 
 
-def _write_incomplete_stub(output_path, private_out, started_at, reason):
-    stub = {
+def _build_incomplete_stubs(started_at, error_code, private_detail=None):
+    """M1/M7: Public incomplete JSON carries ONLY a fixed error_code (never raw paths or F3 identifiers)."""
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    public_stub = {
         "schema_version": 3,
         "started_at": started_at,
-        "completed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "completed_at": now_iso,
         "status": "incomplete",
         "session_invalid": True,
-        "session_invalid_reason": reason,
+        "error_code": error_code,
+        "session_invalid_reason": error_code,
     }
-    write_json_atomic(output_path, stub)
+    private_stub = dict(public_stub)
+    if private_detail is not None:
+        private_stub["private_detail"] = private_detail
+    return public_stub, private_stub
+
+
+def _write_incomplete_stub(output_path, private_out, started_at, error_code, private_detail=None):
+    public_stub, private_stub = _build_incomplete_stubs(started_at, error_code, private_detail=private_detail)
+    write_json_atomic(output_path, public_stub)
     if private_out is not None:
-        write_json_atomic(private_out, stub, mode=0o600)
+        write_json_atomic(private_out, private_stub, mode=0o600)
 
 
 def cmd_run(args):
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    # H5/H7/M1: Validate output destinations, leaf symlinks, protected parents, and binary aliases FIRST!
     scratch_base, output_path, private_out = validate_all_cli_paths(args)
-    cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
 
-    if args.pairs < 6:
-        raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
-    if not os.access(args.subject_a, os.X_OK):
-        raise RuntimeError(f"Subject A not executable: {args.subject_a}")
-    if not os.access(args.xbb, os.X_OK):
-        raise RuntimeError(f"Subject B (xbb) not executable: {args.xbb}")
-
-    # H5/H7: Refuse pre-existing --output / --private-out unless --overwrite is passed.
-    # With --overwrite, immediately replace any prior file with an INCOMPLETE stub so an aborted
-    # run can NEVER leave a stale PASS artifact behind!
-    for label, p in (("--output", output_path), ("--private-out", private_out)):
-        if p is not None and (p.exists() or p.is_symlink()):
-            if not args.overwrite:
-                raise RuntimeError(
-                    f"Refusing to overwrite existing {label} path {p} (use a fresh filename or pass --overwrite)"
-                )
+    # H5/H7: Immediately reserve fresh paths with O_CREAT|O_EXCL (or invalidate pre-existing outputs under
+    # --overwrite) BEFORE checking --cache-limit-gb, --pairs, executables, or idle gates so any later
+    # preflight error can NEVER leave a stale PASS artifact behind and concurrent runs cannot race!
+    init_pub, init_priv = _build_incomplete_stubs(
+        started_at, "benchmark_incomplete", private_detail="run initialized; did not complete"
+    )
     if args.overwrite:
-        _write_incomplete_stub(
-            output_path, private_out, started_at,
-            "run initialized with --overwrite; did not complete",
-        )
+        write_json_atomic(output_path, init_pub)
+        if private_out is not None:
+            write_json_atomic(private_out, init_priv, mode=0o600)
+    else:
+        reserve_fresh_output_atomic(output_path, "--output", init_pub, mode=0o644)
+        if private_out is not None:
+            try:
+                reserve_fresh_output_atomic(private_out, "--private-out", init_priv, mode=0o600)
+            except Exception:
+                output_path.unlink(missing_ok=True)
+                raise
+
+    try:
+        cache_limit_gb = effective_cache_limit_gb(args.cache_limit_gb)
+        if args.pairs < 6:
+            raise RuntimeError(f"--pairs must be >= 6 per §6.4 (got {args.pairs})")
+        if not os.access(args.subject_a, os.X_OK):
+            raise RuntimeError(f"Subject A not executable: {args.subject_a}")
+        if not os.access(args.xbb, os.X_OK):
+            raise RuntimeError(f"Subject B (xbb) not executable: {args.xbb}")
+    except Exception as exc:
+        _write_incomplete_stub(output_path, private_out, started_at, "invalid_arguments", private_detail=str(exc))
+        raise
 
     try:
         wait_for_idle_or_fail(scratch_base, args.idle_wait_max)
     except BenchmarkIncompleteError as exc:
-        if args.overwrite:
-            _write_incomplete_stub(output_path, private_out, started_at, str(exc))
+        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc))
         raise
 
     scratch_base.mkdir(parents=True, exist_ok=True)
@@ -1684,38 +1840,63 @@ def cmd_run(args):
         sampler_bin = compile_sampler(session_dir)
         subjects = stage_subjects(session_dir, args.subject_a, args.xbb, cache_limit_gb)
 
-        # H5/H7/M6: Strict cutover golden parity run with 300 s timeout, mandatory receipt, and exit/digest reconciliation.
+        # H5/H7/M6: Strict cutover golden parity run in its own session with 300 s process-group cleanup.
         receipt_path = session_dir / "golden-receipt.json"
+        golden_proc = subprocess.Popen(
+            ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
+             subjects["micro_B"]["bin"], subjects["micro_A"]["bin"]],
+            env=sanitized_child_env({}, isolated_tmpdir=child_tmp),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
         try:
-            golden_proc = subprocess.run(
-                ["/bin/bash", str(GOLDEN_SCRIPT), "--json-receipt", str(receipt_path),
-                 subjects["micro_B"]["bin"], subjects["micro_A"]["bin"]],
-                env=sanitized_child_env({}, isolated_tmpdir=child_tmp),
-                capture_output=True, text=True, timeout=300,
-            )
+            golden_proc.communicate(timeout=300)
         except subprocess.TimeoutExpired as exc:
-            raise BenchmarkIncompleteError(f"host-golden.sh timed out (>300s): {exc}") from exc
+            try:
+                os.killpg(golden_proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                golden_proc.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(golden_proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    golden_proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            raise BenchmarkIncompleteError(
+                f"host-golden.sh timed out (>300s): {exc}", error_code="golden_incomplete"
+            ) from exc
 
         if not receipt_path.is_file():
             raise BenchmarkIncompleteError(
-                f"host-golden.sh (rc={golden_proc.returncode}) exited without writing structured receipt at {receipt_path}"
+                f"host-golden.sh (rc={golden_proc.returncode}) exited without writing structured receipt at {receipt_path}",
+                error_code="golden_incomplete",
             )
         try:
             golden_rec = json.loads(receipt_path.read_text())
         except Exception as exc:
-            raise BenchmarkIncompleteError(f"Malformed host-golden.sh receipt JSON: {exc}") from exc
+            raise BenchmarkIncompleteError(
+                f"Malformed host-golden.sh receipt JSON: {exc}", error_code="golden_incomplete"
+            ) from exc
 
         if type(golden_rec.get("exit_code")) is not int or golden_rec["exit_code"] != golden_proc.returncode:
             raise BenchmarkIncompleteError(
-                f"host-golden.sh receipt exit_code={golden_rec.get('exit_code')!r} != subprocess rc={golden_proc.returncode}"
+                f"host-golden.sh receipt exit_code={golden_rec.get('exit_code')!r} != subprocess rc={golden_proc.returncode}",
+                error_code="golden_incomplete",
             )
         if golden_rec.get("candidate_sha256") != subjects["sha_b_before"]:
             raise BenchmarkIncompleteError(
-                f"host-golden.sh receipt candidate_sha256 ({golden_rec.get('candidate_sha256')}) != staged B ({subjects['sha_b_before']})"
+                f"host-golden.sh receipt candidate_sha256 ({golden_rec.get('candidate_sha256')}) != staged B ({subjects['sha_b_before']})",
+                error_code="golden_incomplete",
             )
         if golden_rec.get("reference_sha256") != subjects["sha_a_before"]:
             raise BenchmarkIncompleteError(
-                f"host-golden.sh receipt reference_sha256 ({golden_rec.get('reference_sha256')}) != staged A ({subjects['sha_a_before']})"
+                f"host-golden.sh receipt reference_sha256 ({golden_rec.get('reference_sha256')}) != staged A ({subjects['sha_a_before']})",
+                error_code="golden_incomplete",
             )
         golden_rec["command"] = f"bash Scripts/host-golden.sh {subjects['micro_B']['bin']} {subjects['micro_A']['bin']}"
 
@@ -1741,7 +1922,10 @@ def cmd_run(args):
             print(f"Strict host-golden.sh failed ({golden_rec['failure_kind']}); stopped early -> {output_path}", file=sys.stderr)
             return 1
         if not golden_rec.get("qualifies_cutover") or golden_rec.get("failure_kind") != "pass":
-            raise BenchmarkIncompleteError(f"host-golden.sh did not qualify for cutover: {golden_rec}")
+            raise BenchmarkIncompleteError(
+                f"host-golden.sh did not qualify for cutover: {golden_rec}",
+                error_code="golden_incomplete",
+            )
 
         micro = run_micro_benchmarks(sampler_bin, subjects, session_dir, scratch_base, args.idle_wait_max, child_tmp)
 
@@ -1852,6 +2036,7 @@ def cmd_run(args):
                     s2_pairs.append(row)
                 if last_edited:
                     apply_s2_state(fix, co, False)
+                    s2_rebalance = {}
                     for sk in subjs_list:
                         purpose = s1_purposes.get(sk, "warmup-s1")
                         r_rec, _ = execute_one_build(
@@ -1865,10 +2050,22 @@ def cmd_run(args):
                         c = r_rec["correctness"]
                         if c["exit_code"] != 0 or not c["product_ok"] or c.get("marker_present") is not False:
                             raise BenchmarkIncompleteError(
-                                f"{fix} odd-S2 revert verification failed for {sk}: {c}"
+                                f"{fix} odd-S2 revert verification failed for {sk}: {c}",
+                                error_code="rebalance_failed",
                             )
+                        s2_rebalance[sk] = {
+                            "ledger_run_id": r_rec["ledger_run_id"],
+                            "wall_s": r_rec["wall_s"],
+                            "cache_bytes": r_rec["cache_bytes"],
+                            "pools_used": r_rec["pools_used"],
+                            "idle_gate": r_rec["idle_gate"],
+                            "correctness": c,
+                        }
+                else:
+                    s2_rebalance = None
                 scenarios_out[fix]["S2"] = {
                     "pairs": s2_pairs,
+                    "s2_rebalance": s2_rebalance,
                     "s2_rebalance_b1_cache_bytes": s2_rebalance_b1_cache,
                 }
 
@@ -2007,8 +2204,10 @@ def cmd_run(args):
             return 2
         return 0
     except BenchmarkIncompleteError as exc:
-        if args.overwrite:
-            _write_incomplete_stub(output_path, private_out, started_at, str(exc))
+        _write_incomplete_stub(output_path, private_out, started_at, exc.error_code, private_detail=str(exc))
+        raise
+    except Exception as exc:
+        _write_incomplete_stub(output_path, private_out, started_at, "benchmark_incomplete", private_detail=str(exc))
         raise
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
