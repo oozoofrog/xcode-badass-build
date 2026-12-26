@@ -23,15 +23,17 @@ public struct SystemPressureEvents: PressureEventSource {
     public func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> any PressureSubscription {
         let queue = DispatchQueue(label: "xbb.governor.pressure")
         let memory = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: queue)
-        memory.setEventHandler { [unowned memory] in
+        memory.setEventHandler { [weak memory] in
+            guard let memory else { return }
             let event = memory.data
             let level: PressureLevel =
                 event.contains(.critical) ? .critical : (event.contains(.warning) ? .warning : .normal)
             handler(.memory(level))
         }
         memory.resume()
-        // Foundation posts thermal changes only after the state has been read once.
+        // Foundation posts thermal and power changes only after the state has been read once.
         _ = ProcessInfo.processInfo.thermalState
+        _ = ProcessInfo.processInfo.isLowPowerModeEnabled
         let center = NotificationCenter.default
         let delivery = OperationQueue()
         delivery.underlyingQueue = queue

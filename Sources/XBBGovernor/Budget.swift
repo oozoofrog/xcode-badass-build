@@ -11,7 +11,9 @@ public struct BudgetConstants: Sendable, Equatable {
     /// `k` at warning and critical memory pressure. Normal pressure is 1.
     public var warningFactor = 0.5
     public var criticalFactor = 0.25
-    /// `k` is multiplied by `swapFactor` when used swap exceeds this share of total swap.
+    /// Under warning or critical memory pressure, `k` is multiplied by `swapFactor` when used
+    /// swap exceeds this share of total swap. At normal pressure swap use does not count:
+    /// macOS keeps dormant swap files nearly full on a healthy host.
     public var swapThreshold = 0.75
     public var swapFactor = 0.5
     public var thermalSeriousFactor = 0.75
@@ -55,7 +57,7 @@ public enum Budget {
     ///     cap       = min(P + E, XBB_JOBS_MAX)
     ///     cpuBudget = cap, or max(2, cap - jobs of the other leases) while another lease is alive
     ///     memBudget = max(1, floor((reclaimable - reserve) / perJob))
-    ///     k         = pressure factor * swap factor * thermal or low power factor
+    ///     k         = pressure factor * swap factor (only under pressure) * thermal or low power factor
     ///     jobs      = clamp(floor(min(cpuBudget, memBudget) * k), 1, cap)
     ///
     /// `inject` is false when `jobs` equals the core count, which is what the tools choose on their own.
@@ -83,7 +85,7 @@ public enum Budget {
             case .warning: constants.warningFactor
             case .critical: constants.criticalFactor
             }
-        if host.swapTotalBytes > 0,
+        if host.pressure != .normal, host.swapTotalBytes > 0,
             Double(host.swapUsedBytes) / Double(host.swapTotalBytes) > constants.swapThreshold
         {
             k *= constants.swapFactor

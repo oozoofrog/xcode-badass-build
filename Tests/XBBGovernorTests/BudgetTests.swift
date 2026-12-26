@@ -42,13 +42,34 @@ final class BudgetTests: XCTestCase {
         XCTAssertEqual(budget({ $0.pressure = .warning }, others: [6]), JobBudget(cap: 12, jobs: 3, inject: true))
     }
 
-    func testSwapAboveThreeQuartersHalvesTheBudget() {
-        XCTAssertEqual(budget { $0.swapUsedBytes = 7 * gibibyte }, JobBudget(cap: 12, jobs: 6, inject: true))
+    func testSwapAboveThreeQuartersHalvesTheBudgetOnlyUnderPressure() {
+        // Normal pressure (level 1): 7 of 8 GiB of swap is dormant swap, not load. No reduction.
+        XCTAssertEqual(budget { $0.swapUsedBytes = 7 * gibibyte }, JobBudget(cap: 12, jobs: 12, inject: false))
+        // The reading of this Mac at normal pressure with 5.32 GiB reclaimable:
+        // (5.32 GiB - 2 GiB reserve) / 1.2 GiB = 2 jobs, not halved to 1.
+        XCTAssertEqual(
+            budget {
+                $0.swapUsedBytes = 7 * gibibyte
+                $0.reclaimableBytes = 5_712_306_176
+            }, JobBudget(cap: 12, jobs: 2, inject: true))
+        // Warning (level 2): 12 * 0.5 * 0.5.
         XCTAssertEqual(
             budget {
                 $0.swapUsedBytes = 7 * gibibyte
                 $0.pressure = .warning
             }, JobBudget(cap: 12, jobs: 3, inject: true))
+        // Critical (level 4): 12 * 0.25 * 0.5 = 1.5.
+        XCTAssertEqual(
+            budget {
+                $0.swapUsedBytes = 7 * gibibyte
+                $0.pressure = .critical
+            }, JobBudget(cap: 12, jobs: 1, inject: true))
+        // At exactly the threshold swap does not count, under pressure either.
+        XCTAssertEqual(
+            budget {
+                $0.swapUsedBytes = 6 * gibibyte
+                $0.pressure = .warning
+            }, JobBudget(cap: 12, jobs: 6, inject: true))
         // No swap file: no ratio, no reduction.
         XCTAssertEqual(
             budget {
