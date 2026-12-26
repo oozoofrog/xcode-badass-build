@@ -32,6 +32,13 @@ final class ScriptPhaseTests: XCTestCase {
     @MainActor func testGeneratedSourcesRequireTrustAndRebuildOnInputOrOutputEdits() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "generator test \(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
+        let original = ProcessInfo.processInfo.environment["EYEBUILD_ROOT"]
+        let builds = root.deletingLastPathComponent().appending(path: "generator-builds-\(UUID())")
+        setenv("EYEBUILD_ROOT", builds.path, 1)
+        defer {
+            if let original { setenv("EYEBUILD_ROOT", original, 1) } else { unsetenv("EYEBUILD_ROOT") }
+            try? FileManager.default.removeItem(at: builds)
+        }
         let project = root.appending(path: "Generator.xcodeproj")
         try mkdir(project)
         let pbx = """
@@ -86,7 +93,7 @@ final class ScriptPhaseTests: XCTestCase {
                 try runner.execute(app.appending(path: "Contents/MacOS/Example").path, [], capture: true), text)
             XCTAssertEqual(try String(contentsOf: runs, encoding: .utf8), String(repeating: "run\n", count: count))
             if count == 2 {
-                let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+                let files = FileManager.default.enumerator(at: trusted.output, includingPropertiesForKeys: nil)
                 let generated = try XCTUnwrap(
                     (files?.allObjects as? [URL])?.first { $0.lastPathComponent == "main.swift" })
                 try Data("#error(\"stale\")".utf8).write(to: generated)

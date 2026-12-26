@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import XBBHost
 
 func hex(_ hash: SHA256.Digest) -> String {
     let digits = Array("0123456789abcdef".utf8)
@@ -13,33 +14,55 @@ func executableID() throws -> String {
 }
 
 func digest<T: Encodable>(_ value: T) throws -> String {
+    let key = try rawDigest(value)
+    try NativeCache.current?.record(value, for: key)
+    return key
+}
+
+func rawDigest<T: Encodable>(_ value: T) throws -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     return hex(SHA256.hash(data: try encoder.encode(value)))
 }
 
 func fingerprint(_ files: [URL], relativeTo base: URL? = nil) throws -> String {
+    let cache = NativeCache.current
+    let root = cache?.sourceRoot
+    var portable: SHA256?
+    if base == nil, let root, !files.isEmpty, files.allSatisfy({ $0.path.hasPrefix(root + "/") }) {
+        portable = SHA256()
+    }
     var hash = SHA256()
+    func update(_ data: Data) {
+        hash.update(data: data)
+        portable?.update(data: data)
+    }
     func visit(_ url: URL) throws {
         let info = try FileManager.default.attributesOfItem(atPath: url.path)
         let mode = (info[.posixPermissions] as? NSNumber)?.intValue ?? 0
         let path = base.map { String(url.path.dropFirst($0.path.count)) } ?? url.path
         hash.update(data: Data("\(path)\0\(mode)\0".utf8))
+        if let root, portable != nil {
+            let relative = path.dropFirst(root.count)
+            portable?.update(data: Data("\(relative)\0\(mode)\0".utf8))
+        }
         switch info[.type] as? FileAttributeType {
         case .typeDirectory:
-            hash.update(data: Data([0]))
+            update(Data([0]))
             let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
             for child in children.sorted(by: { $0.path < $1.path }) { try visit(child) }
         case .typeRegular:
-            hash.update(data: Data([1]))
-            let contents = try Data(contentsOf: url, options: .mappedIfSafe)
-            hash.update(data: Data(SHA256.hash(data: contents)))
+            update(Data([1]))
+            func read() throws -> Data { try Data(contentsOf: url, options: .mappedIfSafe) }
+            try update(cache?.stat.hash(url, read: read) ?? Data(SHA256.hash(data: read())))
         default:
             throw BuildError("Expected regular file or directory, found \(url.path)")
         }
     }
     for file in files { try visit(file) }
-    return hex(hash.finalize())
+    let result = hex(hash.finalize())
+    if let portable { cache?.remember(result, as: hex(portable.finalize())) }
+    return result
 }
 
 func mkdir(_ url: URL) throws {
@@ -52,9 +75,13 @@ func resetDirectory(_ url: URL) throws {
 }
 
 struct Record: Codable {
-    let input: String
-    let output: String
-    var generated: [URL] = []
+    private let localInput: String
+    private let localOutput: String
+    private let localGenerated: [URL]
+    private var action: NativeAction?
+    var input: String { action?.restored?.localInput ?? localInput }
+    var output: String { action?.restored?.localOutput ?? localOutput }
+    var generated: [URL] { action?.restored?.localGenerated ?? localGenerated }
     var sourceKeys: [String] = []
     var batchSeed: Int?
     var linkKey: String?
@@ -62,29 +89,79 @@ struct Record: Codable {
     var embeds: [String: EmbedReceipt]?
     var framework: FrameworkSignature?
 
+    enum CodingKeys: String, CodingKey {
+        case localInput = "input"
+        case localOutput = "output"
+        case localGenerated = "generated"
+        case sourceKeys, batchSeed, linkKey, trainingKey, embeds, framework
+    }
+
+    init(
+        input: String, output: String, generated: [URL] = [], sourceKeys: [String] = [],
+        batchSeed: Int? = nil, linkKey: String? = nil, trainingKey: String? = nil,
+        embeds: [String: EmbedReceipt]? = nil, framework: FrameworkSignature? = nil
+    ) {
+        localInput = input
+        localOutput = output
+        localGenerated = generated
+        self.sourceKeys = sourceKeys
+        self.batchSeed = batchSeed
+        self.linkKey = linkKey
+        self.trainingKey = trainingKey
+        self.embeds = embeds
+        self.framework = framework
+    }
+
     static func read(_ url: URL) -> Self? {
-        try? JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        var local = try? JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        if let action = NativeAction(url) {
+            if local == nil { local = Record(input: "", output: "") }
+            local?.action = action
+        }
+        return local
     }
 
     func write(to url: URL) throws {
+        try writeLocal(to: url)
+        try? NativeAction(url)?.save(self)
+    }
+
+    func writeLocal(to url: URL) throws {
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
     }
 
     func matches(_ key: String, _ files: [URL]) -> Bool {
-        input == key && (try? fingerprint(files)) == output
+        if input == key && (try? fingerprint(files)) == output { return true }
+        return action?.restore(key, files: files) == true
     }
 }
 
 /// Only invocations sharing a product directory serialize. The kernel releases the
 /// lock on exit, including when compilation or signing fails.
 func withWorkspace<T>(_ output: URL, body: (URL) async throws -> T) async throws -> T {
+    let config = EyebuildConfig()
+    let parent = output.deletingLastPathComponent()
+    var purposeFD: Int32 = -1
+    defer { if purposeFD >= 0 { close(purposeFD) } }
+    if output.lastPathComponent.hasPrefix("xbb-"),
+        parent.deletingLastPathComponent().path == Paths.realpathOrStandardized(config.rootPath)
+    {
+        _ = try Paths.ensurePurposeDirectory(
+            config: config, projectOverride: parent.lastPathComponent,
+            purpose: output.lastPathComponent)
+        purposeFD = open(
+            output.appending(path: ".eyebuild.lock").path,
+            O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard purposeFD >= 0, flock(purposeFD, LOCK_EX) == 0 else { throw BuildError("Cannot lock " + output.path) }
+        Paths.touchMarker(in: output.path)
+    }
     let state = stateDirectory(for: output)
     try mkdir(state)
     let fd = open(state.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
     guard fd >= 0 else { throw BuildError("Cannot open \(state.path)") }
     defer { close(fd) }
     guard flock(fd, LOCK_EX) == 0 else { throw BuildError("Cannot lock \(state.path)") }
-    return try await body(state)
+    return try await NativeCache.$current.withValue(NativeCache.open()) { try await body(state) }
 }
 
 /// Preserve the last good app until the new bundle has been signed.
