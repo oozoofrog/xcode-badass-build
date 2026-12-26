@@ -31,6 +31,7 @@ public final class StatCache: @unchecked Sendable {
             sqlite3_open_v2(
                 path.resolvingSymlinksInPath().path, &db,
                 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+            sqlite3_busy_timeout(db, 2000) == SQLITE_OK,
             sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK
         else {
             sqlite3_close(db)

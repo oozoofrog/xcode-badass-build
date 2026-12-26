@@ -450,16 +450,56 @@ final class StorageTests: XCTestCase {
         try check(1)
         try check(1)
         try check(2, bypass: true)
-        try write("changed", container + "/contents.xcworkspacedata")
+        try write("<Workspace/>", container + "/contents.xcworkspacedata")
         try check(3)
         _ = try XcodeSupport.pin(config: config, container: container)
         try check(4)
         try check(4)
+        let project = sandbox + "/Projects/Member.xcodeproj"
+        try mkdir(project)
+        try write(
+            """
+            <Workspace><Group location="group:Projects"><FileRef location="group:Member.xcodeproj"/></Group></Workspace>
+            """, container + "/contents.xcworkspacedata")
+        try write("one", project + "/project.pbxproj")
+        try check(5)
+        try write("two", project + "/project.pbxproj")
+        try check(6)
+        try write("one", sandbox + "/App.xcconfig")
+        try check(7)
+        try write("two", sandbox + "/App.xcconfig")
+        try check(8)
+        for (index, directory) in ["xcshareddata", "xcuserdata/me.xcuserdatad"].enumerated() {
+            let schemes = project + "/" + directory + "/xcschemes"
+            try mkdir(schemes)
+            try write("scheme", schemes + "/Demo.xcscheme")
+            try check(9 + index)
+        }
+        for skipped in [".git", ".build", "DerivedData"] {
+            try mkdir(sandbox + "/" + skipped)
+            try write("skip", sandbox + "/" + skipped + "/ignored.xcconfig")
+        }
+        try check(10)
+        let alias = sandbox + "/Alias.xcworkspace"
+        for target in ["App.xcworkspace", "./App.xcworkspace"] {
+            try fm.createSymbolicLink(atPath: alias, withDestinationPath: target)
+            _ = try XcodeSupport.check(config: config, container: alias, scheme: "Demo")
+            _ = try XcodeSupport.check(config: config, container: alias, scheme: "Demo")
+            try fm.removeItem(atPath: alias)
+        }
+        try check(12)
     }
 
     private func command(_ args: [String], installed: Bool = false, exit: Int32 = 0) throws -> (
         out: String, err: String
     ) {
+        if installed {
+            let reference = NSHomeDirectory() + "/.local/bin/eyebuild"
+            try XCTSkipUnless(
+                fm.isExecutableFile(atPath: reference)
+                    && URL(fileURLWithPath: Paths.realpathOrStandardized(reference)).lastPathComponent != "xbb",
+                "Original eyebuild is unavailable or already replaced by the shim")
+        }
         let shim = sandbox + "/eyebuild"
         if !fm.fileExists(atPath: shim) {
             let xbb = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appending(path: "xbb")
@@ -557,7 +597,23 @@ final class StorageTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: pool))
         l.setMeta("xbb.xcode." + build, value: "1")
         _ = try Cleaner.clean(config: config, dryRun: false, isLocked: unlocked, ledger: l, derived: sandbox + "/dd")
-        XCTAssertFalse(fm.fileExists(atPath: pool))
+        XCTAssertTrue(fm.fileExists(atPath: pool))
+        XCTAssertTrue(fm.fileExists(atPath: config.rootPath + "/.cache/v1/cas/" + build))
+        let retired = config.poolsDir + "/xcode/19A001_retired"
+        let active = config.poolsDir + "/xcode/18B100"
+        let module = active + "/ModuleCache.noindex"
+        try mkdir(retired)
+        try mkdir(module)
+        try write("used", module + "/child")
+        for path in [retired, active, module] {
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: path)
+        }
+        _ = try Cleaner.clean(config: config, dryRun: false, isLocked: unlocked, ledger: nil, derived: sandbox + "/dd")
+        XCTAssertTrue(fm.fileExists(atPath: retired))
+        _ = try Cleaner.clean(config: config, dryRun: false, isLocked: unlocked, ledger: l, derived: sandbox + "/dd")
+        XCTAssertFalse(fm.fileExists(atPath: retired))
+        XCTAssertTrue(fm.fileExists(atPath: active))
+        XCTAssertGreaterThan(try XCTUnwrap(l.getMeta("xbb.xcode.18B100").flatMap(Double.init)), 1)
     }
 
     func testDoctorLedgerMismatchAndSymlinkLock() throws {
@@ -576,5 +632,89 @@ final class StorageTests: XCTestCase {
         XCTAssertThrowsError(
             try Cleaner.removePurpose(config: config, project: "Demo", purpose: "live", isLocked: unlocked))
         XCTAssertTrue(fm.fileExists(atPath: live))
+    }
+
+    func testDoctorIsolatedRootAndCacheSize() throws {
+        try mkdir(config.rootPath + "/.cache/v1/stat")
+        try write(String(repeating: "x", count: 16384), config.rootPath + "/.cache/v1/stat/db")
+        func checks() -> [DoctorCheck] {
+            Doctor.runDoctor(config: config, fix: true, ledger: nil, isLockFileBusy: { _ in false }).checks
+        }
+        let launch = try XCTUnwrap(checks().first { $0.id == "launch_agent" })
+        XCTAssertEqual(launch.status, .info)
+        XCTAssertFalse(launch.fixable)
+        XCTAssertEqual(checks().first { $0.id == "cache_size" }?.summary, Paths.formatHumanSize(0))
+        let cas = config.rootPath + "/.cache/v1/cas"
+        let blobs = config.rootPath + "/.cache/v1/xbb/0123456789abcdef/blobs"
+        for directory in [cas, blobs] {
+            try mkdir(directory)
+            try write(String(repeating: "x", count: 8192), directory + "/data")
+        }
+        XCTAssertEqual(
+            checks().first { $0.id == "cache_size" }?.summary,
+            Paths.formatHumanSize(StorageSizes.walk(cas) + StorageSizes.walk(blobs)))
+    }
+
+    func testPlistCanonicalization() throws {
+        let date = Date(timeIntervalSince1970: 123)
+        let first = try XcodeSupport.preferenceData(["a": date, "b": [Data([1, 2]), ["style": 1], true] as [Any]])
+        let second = try XcodeSupport.preferenceData(["b": [Data([1, 2]), ["style": 1], true] as [Any], "a": date])
+        XCTAssertEqual(first, second)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(try JSONSerialization.jsonObject(with: first)))
+        XCTAssertNotEqual(first, try XcodeSupport.preferenceData(["a": date, "b": Data([1, 2])]))
+    }
+
+    func testFullRunnerBypassAndExpiration() throws {
+        let container = sandbox + "/App.xcworkspace"
+        try mkdir(container)
+        let calls = sandbox + "/calls"
+        let script = sandbox + "/xcodebuild"
+        try write(
+            """
+            #!/bin/sh
+            echo called >> "\(calls)"
+            echo '[{"buildSettings":{"SYMROOT":"/bad","OBJROOT":"/bad","SHARED_PRECOMPS_DIR":"/bad"}}]'
+            """, script)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script)
+        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["PATH"])
+        setenv("PATH", sandbox + ":" + path, 1)
+        defer { setenv("PATH", path, 1) }
+        func check(_ count: Int, flags: [String] = [], env: [String: String] = [:]) throws {
+            let status = CommandRunner.run(
+                arguments: ["xcode-check"] + flags + [container, "App"], readOnly: false,
+                executablePath: "eyebuild",
+                environment: env.merging(["EYEBUILD_ROOT": config.rootPath]) { _, new in new }, cwd: sandbox)
+            XCTAssertEqual(status, 3)
+            XCTAssertEqual(try String(contentsOfFile: calls, encoding: .utf8).split(separator: "\n").count, count)
+        }
+        try check(1)
+        try check(1)
+        try check(2, flags: ["--no-cache"])
+        try check(3, env: ["XBB_XCODE_CHECK_NO_CACHE": "1"])
+        try check(4, env: ["XBB_XCODE_CHECK_TTL_SECONDS": "0"])
+        let stale = config.stateDir + "/xcode-check-" + String(repeating: "a", count: 64) + ".json"
+        let unrelated = config.stateDir + "/xcode-check-not-owned.json"
+        for file in [stale, unrelated] {
+            try write("{}", file)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file)
+        }
+        let previous = Set(try fm.contentsOfDirectory(atPath: config.stateDir))
+        try write("<Workspace/>", container + "/contents.xcworkspacedata")
+        try check(5)
+        XCTAssertFalse(fm.fileExists(atPath: stale))
+        let json = try XCTUnwrap(
+            fm.contentsOfDirectory(atPath: config.stateDir).first {
+                !previous.contains($0) && $0.hasPrefix("xcode-check-") && $0.hasSuffix(".json")
+            })
+        let entry = config.stateDir + "/" + json
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-86401)], ofItemAtPath: entry)
+        try check(6)
+        try check(6)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: entry)
+        _ = try Cleaner.clean(config: config, dryRun: true, isLocked: unlocked, derived: sandbox + "/dd")
+        XCTAssertTrue(fm.fileExists(atPath: entry))
+        _ = try Cleaner.clean(config: config, dryRun: false, isLocked: unlocked, derived: sandbox + "/dd")
+        XCTAssertFalse(fm.fileExists(atPath: entry))
+        XCTAssertTrue(fm.fileExists(atPath: unrelated))
     }
 }

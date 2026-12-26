@@ -205,7 +205,8 @@ public enum StorageCommands {
         case .xcodeCheck(let container, let scheme, let json):
             let res = try XcodeSupport.check(
                 config: config, container: container, scheme: scheme,
-                noCache: context.environment["XBB_XCODE_CHECK_NO_CACHE"] == "1")
+                noCache: parsed.noCache || context.environment["XBB_XCODE_CHECK_NO_CACHE"] == "1",
+                environment: context.environment)
             if json {
                 writeStdout(CompactJSON.encode(res) + "\n")
             } else {
@@ -284,21 +285,5 @@ public enum StorageCommands {
         if let data = s.data(using: .utf8) {
             FileHandle.standardError.write(data)
         }
-    }
-}
-
-// M1's ParsedCLI has no bypass field. Handle the extra flag at the shim entry
-// point only. The normal parser still validates all other options and commands.
-extension CommandRunner {
-    public static func run(arguments: [String]) -> Int32 {
-        var environment = ProcessInfo.processInfo.environment
-        if arguments.contains("--no-cache") {
-            let filtered = arguments.filter { $0 != "--no-cache" }
-            if case .xcodeCheck = (try? CLI.parse(filtered))?.command {
-                environment["XBB_XCODE_CHECK_NO_CACHE"] = "1"
-                return run(arguments: filtered, environment: environment)
-            }
-        }
-        return run(arguments: arguments, environment: environment)
     }
 }

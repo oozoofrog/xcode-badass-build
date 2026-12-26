@@ -50,8 +50,14 @@ public struct CacheGC {
                 guard name.hasPrefix("purpose-"), name.hasSuffix(".lock"), name.count == 29,
                     name.dropFirst(8).dropLast(5).allSatisfy(\.isHexDigit), !live.contains(name)
                 else { continue }
+                var before = stat()
+                var after = stat()
+                guard lstat(file.path, &before) == 0 else { continue }
                 _ = Self.whileIdle(file.path, allowMissing: false) {
-                    guard layout.safe(file), !remove || unlink(file.path) == 0 else { return }
+                    guard let current = existing(), !current.contains(name), layout.safe(file),
+                        lstat(file.path, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+                        !remove || unlink(file.path) == 0
+                    else { return }
                     found.append(file.path)
                 }
             }
@@ -63,7 +69,9 @@ public struct CacheGC {
     /// seat is busy, including a global lock without an owner record.
     public func trim(
         keepDays: Int, now: Date, dryRun: Bool, inUse: () -> Bool,
-        lastSeen: (String) -> Double? = { _ in nil }, report: (String, String) -> Void
+        selectedXcodeBuild: String? = CachePlan.xcodeBuildVersion(),
+        lastSeen: (String) -> Double? = { _ in nil }, seed: (String, Double) -> Void = { _, _ in },
+        report: (String, String) -> Void
     ) {
         serialized {
             let seats = entries(locks).filter {
@@ -76,26 +84,32 @@ public struct CacheGC {
                     return
                 }
                 guard !inUse() else { return }
-                let cutoff = now.timeIntervalSince1970 - Double(keepDays) * 86400
-                for path in [layout.version.appending(path: "cas"), layout.root.appending(path: ".pools/xcode")] {
-                    for build in entries(path) {
-                        var s = stat()
-                        guard build.lastPathComponent.first?.isNumber == true,
-                            build.lastPathComponent.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
-                            layout.safe(build), lstat(build.path, &s) == 0, s.st_mode & S_IFMT == S_IFDIR,
-                            max(Double(s.st_mtimespec.tv_sec), lastSeen(build.lastPathComponent) ?? 0) < cutoff
+                if let selectedXcodeBuild, !selectedXcodeBuild.isEmpty {
+                    let cutoff = now.timeIntervalSince1970 - Double(keepDays) * 86400
+                    let roots = [layout.version.appending(path: "cas"), layout.root.appending(path: ".pools/xcode")]
+                    let builds = Dictionary(grouping: roots.flatMap(entries), by: \.lastPathComponent)
+                    for (build, paths) in builds {
+                        guard build.caseInsensitiveCompare(selectedXcodeBuild) != .orderedSame,
+                            build.first?.isNumber == true, CachePlan.isSafePathComponent(build)
                         else { continue }
-                        if dryRun || (try? FileManager.default.removeItem(at: build)) != nil {
-                            report(build.path, "Xcode cache unused for more than \(keepDays) days")
+                        let times = paths.compactMap(lastModified)
+                        guard times.count == paths.count, let newest = times.max() else { continue }
+                        let seen = lastSeen(build)
+                        if seen == nil, !dryRun { seed(build, newest) }
+                        guard max(seen ?? newest, newest) < cutoff else { continue }
+                        for path in paths {
+                            guard let updated = lastModified(path), updated < cutoff,
+                                (lastSeen(build) ?? newest) < cutoff, !inUse()
+                            else { continue }
+                            if dryRun || (try? FileManager.default.removeItem(at: path)) != nil {
+                                report(path.path, "Xcode cache unused for more than \(keepDays) days")
+                            }
                         }
                     }
                 }
                 var files = [(url: URL, size: Int64, time: timespec)]()
                 var total: Int64 = 0
-                for tool in entries(layout.version.appending(path: "xbb")) {
-                    guard tool.lastPathComponent.count == 16, tool.lastPathComponent.allSatisfy(\.isHexDigit) else {
-                        continue
-                    }
+                for tool in toolchains {
                     for shard in entries(tool.appending(path: "blobs")) where shard.lastPathComponent.count == 2 {
                         for file in entries(shard) {
                             let sha = file.lastPathComponent
@@ -108,6 +122,7 @@ public struct CacheGC {
                         }
                     }
                 }
+                defer { if !dryRun { pruneReceipts(report: report) } }
                 guard total > layout.limitBytes else { return }
                 files.sort { ($0.time.tv_sec, $0.time.tv_nsec) < ($1.time.tv_sec, $1.time.tv_nsec) }
                 for file in files {
@@ -119,6 +134,66 @@ public struct CacheGC {
                 }
             }
             acquire(seats[...])
+        }
+    }
+
+    // Old eyebuild writes inside the pool without touching its root or our ledger.
+    // A partial scan cannot establish that a toolchain has been retired.
+    private func lastModified(_ build: URL) -> Double? {
+        var info = stat()
+        guard layout.safe(build), lstat(build.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        func time(_ s: stat) -> Double { Double(s.st_mtimespec.tv_sec) + Double(s.st_mtimespec.tv_nsec) / 1e9 }
+        var newest = time(info)
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(at: build, includingPropertiesForKeys: nil) else { return nil }
+        for child in children {
+            guard lstat(child.path, &info) == 0 else { return nil }
+            newest = max(newest, time(info))
+            guard info.st_mode & S_IFMT == S_IFDIR else { continue }
+            guard let files = try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: nil) else {
+                return nil
+            }
+            for file in files {
+                guard lstat(file.path, &info) == 0 else { return nil }
+                newest = max(newest, time(info))
+            }
+        }
+        return newest
+    }
+
+    public func cacheBytes(measure: (String) -> Int64) -> Int64 {
+        let cas = layout.version.appending(path: "cas")
+        var size: Int64 = layout.safe(cas) ? measure(cas.path) : 0
+        for tool in toolchains {
+            let blobs = tool.appending(path: "blobs")
+            if layout.safe(blobs) { size += measure(blobs.path) }
+        }
+        return size
+    }
+
+    private var toolchains: [URL] {
+        entries(layout.version.appending(path: "xbb")).filter {
+            $0.lastPathComponent.count == 16 && $0.lastPathComponent.allSatisfy(\.isHexDigit)
+        }
+    }
+
+    private func pruneReceipts(report: (String, String) -> Void) {
+        for tool in toolchains {
+            for shard in entries(tool.appending(path: "actions")) where shard.lastPathComponent.count == 2 {
+                for url in entries(shard) where url.pathExtension == "json" {
+                    let hash = url.deletingPathExtension().lastPathComponent
+                    var original = stat()
+                    var current = stat()
+                    guard hash.count == 64, hash.hasPrefix(shard.lastPathComponent), hash.allSatisfy(\.isHexDigit),
+                        layout.safe(url), lstat(url.path, &original) == 0, original.st_mode & S_IFMT == S_IFREG,
+                        ActionCache.hasMissingBlob(receipt: url, base: tool, layout: layout),
+                        lstat(url.path, &current) == 0, current.st_dev == original.st_dev,
+                        current.st_ino == original.st_ino,
+                        unlink(url.path) == 0
+                    else { continue }
+                    report(url.path, "action references a missing blob")
+                }
+            }
         }
     }
 }

@@ -85,7 +85,11 @@ struct Record: Codable {
     var sourceKeys: [String] = []
     var batchSeed: Int?
     var linkKey: String?
-    var trainingKey: String?
+    private let localTrainingKey: String?
+    var trainingKey: String? {
+        if let restored = action?.restored { return restored.localTrainingKey }
+        return localTrainingKey
+    }
     var embeds: [String: EmbedReceipt]?
     var framework: FrameworkSignature?
 
@@ -93,7 +97,8 @@ struct Record: Codable {
         case localInput = "input"
         case localOutput = "output"
         case localGenerated = "generated"
-        case sourceKeys, batchSeed, linkKey, trainingKey, embeds, framework
+        case localTrainingKey = "trainingKey"
+        case sourceKeys, batchSeed, linkKey, embeds, framework
     }
 
     init(
@@ -107,7 +112,7 @@ struct Record: Codable {
         self.sourceKeys = sourceKeys
         self.batchSeed = batchSeed
         self.linkKey = linkKey
-        self.trainingKey = trainingKey
+        localTrainingKey = trainingKey
         self.embeds = embeds
         self.framework = framework
     }
@@ -139,20 +144,46 @@ struct Record: Codable {
 /// Only invocations sharing a product directory serialize. The kernel releases the
 /// lock on exit, including when compilation or signing fails.
 func withWorkspace<T>(_ output: URL, body: (URL) async throws -> T) async throws -> T {
-    let config = EyebuildConfig()
+    let config = nativeConfig()
     let parent = output.deletingLastPathComponent()
     var purposeFD: Int32 = -1
-    defer { if purposeFD >= 0 { close(purposeFD) } }
+    defer {
+        if purposeFD >= 0 {
+            Paths.touchMarker(in: output.path)
+            close(purposeFD)
+        }
+    }
     if output.lastPathComponent.hasPrefix("xbb-"),
-        parent.deletingLastPathComponent().path == Paths.realpathOrStandardized(config.rootPath)
+        parent.deletingLastPathComponent().resolvingSymlinksInPath().path
+            == URL(fileURLWithPath: config.rootPath).resolvingSymlinksInPath().path
     {
         _ = try Paths.ensurePurposeDirectory(
             config: config, projectOverride: parent.lastPathComponent,
             purpose: output.lastPathComponent)
-        purposeFD = open(
-            output.appending(path: ".eyebuild.lock").path,
-            O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard purposeFD >= 0, flock(purposeFD, LOCK_EX) == 0 else { throw BuildError("Cannot lock " + output.path) }
+        let lockPath = output.appending(path: ".eyebuild.lock").path
+        let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        var opened = stat()
+        var current = stat()
+        guard lock >= 0, fstat(lock, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG,
+            flock(lock, LOCK_EX) == 0, lstat(lockPath, &current) == 0,
+            opened.st_dev == current.st_dev, opened.st_ino == current.st_ino
+        else {
+            if lock >= 0 { close(lock) }
+            throw BuildError("Cannot lock " + output.path)
+        }
+        defer { if purposeFD < 0 { close(lock) } }
+        try Paths.assertStrictContainment(rootPath: config.rootPath, projectPath: parent.path, purposePath: output.path)
+        // M1 uses .eyebuild as the size watermark. Keep both names on one inode.
+        let marker = output.appending(path: EyebuildConfig.markerFilename).path
+        let alias = output.appending(path: ".eyebuild-purpose").path
+        guard Paths.readMarker(at: marker) != nil,
+            link(marker, alias) == 0 || errno == EEXIST,
+            lstat(marker, &opened) == 0, lstat(alias, &current) == 0,
+            opened.st_dev == current.st_dev, opened.st_ino == current.st_ino
+        else {
+            throw BuildError("Invalid purpose marker in " + output.path)
+        }
+        purposeFD = lock
         Paths.touchMarker(in: output.path)
     }
     let state = stateDirectory(for: output)

@@ -1,5 +1,6 @@
 import Foundation
 import XBBCacheKit
+import XBBHost
 import XCTest
 
 @testable import XBB
@@ -31,7 +32,12 @@ final class CacheKeyTests: XCTestCase {
         }
         let args = ["build", "--project", project.path, "--sdk", "macosx"]
         let output = try Options(args).output
-        XCTAssertEqual(output.path, root.appending(path: root.lastPathComponent + "/xbb-Debug-macosx").path)
+        XCTAssertEqual(
+            output.path,
+            root.appending(
+                path: root.lastPathComponent + "/xbb-"
+                    + Paths.sha256Hex(Paths.realpathOrStandardized(root.path), prefixLength: 8) + "-Debug-macosx"
+            ).path)
         XCTAssertEqual(stateDirectory(for: output).path, output.path + "/.xbb-state")
         unsetenv("EYEBUILD_ROOT")
         XCTAssertTrue(try Options(args).output.path.hasPrefix(root.appending(path: "other").path + "/"))
@@ -88,5 +94,84 @@ final class CacheKeyTests: XCTestCase {
             }
         }
         XCTAssertEqual(Set(keys).count, 3)
+    }
+
+    func testSiblingProjectsAndImplicitXCTestRoot() throws {
+        try mkdir(root.appending(path: ".git/refs/heads"))
+        try Data("ref: refs/heads/main\n".utf8).write(to: root.appending(path: ".git/HEAD"))
+        let a = root.appending(path: "one/App.xcodeproj")
+        let b = root.appending(path: "two/App.xcodeproj")
+        try mkdir(a)
+        try mkdir(b)
+        func output(_ project: URL) -> URL {
+            defaultOutput(project: project, configuration: "Debug", sdk: .macosx, environment: ["XBB_ROOT": root.path])
+        }
+        XCTAssertEqual(output(a), output(a))
+        XCTAssertEqual(output(a).deletingLastPathComponent(), output(b).deletingLastPathComponent())
+        XCTAssertNotEqual(output(a), output(b))
+        let alias = root.appending(path: "alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: a.deletingLastPathComponent())
+        XCTAssertEqual(output(alias.appending(path: "App.xcodeproj")), output(a))
+        let testEnv = ["XCTestConfigurationFilePath": "config", "EYEBUILD_ROOT": " ", "XBB_ROOT": ""]
+        let isolated = nativeConfig(environment: testEnv)
+        XCTAssertTrue(isolated.rootPath.hasSuffix("/xbb-xctest-\(getpid())"))
+        XCTAssertEqual(nativeConfig(environment: [:]).rootPath, EyebuildConfig.defaultRoot)
+        XCTAssertTrue(
+            defaultOutput(project: a, configuration: "Debug", sdk: .macosx, environment: testEnv)
+                .path.hasPrefix(isolated.rootPath + "/"))
+        XCTAssertEqual(
+            nativeConfig(environment: [
+                "EYEBUILD_ROOT": "", "XBB_ROOT": root.path,
+                "XCTestConfigurationFilePath": "config",
+            ]).rootPath, root.path)
+    }
+
+    func testCanonicalWorkspaceLockAndFinishRefresh() async throws {
+        let real = root.appending(path: "builds")
+        let alias = root.appending(path: "symlink")
+        try mkdir(real)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: real)
+        let previous = ProcessInfo.processInfo.environment["EYEBUILD_ROOT"]
+        setenv("EYEBUILD_ROOT", alias.path, 1)
+        defer { if let previous { setenv("EYEBUILD_ROOT", previous, 1) } else { unsetenv("EYEBUILD_ROOT") } }
+        let output = real.appending(path: "Demo/xbb-12345678-Debug-macosx")
+        try mkdir(output)
+        let marker = output.appending(path: ".eyebuild-purpose").path
+        try await withWorkspace(output) { _ in
+            XCTAssertNotNil(Paths.readMarker(at: marker))
+            let fd = open(output.appending(path: ".eyebuild.lock").path, O_RDWR)
+            defer { close(fd) }
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            XCTAssertNotEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: marker)
+        }
+        let after = try XCTUnwrap(Paths.readMarker(at: marker))
+        XCTAssertGreaterThan(after.mtime.timeIntervalSince1970, 1)
+        XCTAssertEqual(Paths.readMarker(at: output.appending(path: ".eyebuild").path)?.mtime, after.mtime)
+    }
+
+    func testClipsStayLocalAndIntentTrainingKeySurvivesRestore() throws {
+        let cache = NativeCache(layout: layout, identity: "tool")
+        try NativeCache.$current.withValue(cache) {
+            let first = root.appending(path: "debug")
+            let second = root.appending(path: "release")
+            try mkdir(first.appending(path: "packed"))
+            let clip = first.appending(path: "packed/MateClips.pack")
+            try Data("clip".utf8).write(to: clip)
+            try Record(input: "same", output: fingerprint([clip])).write(to: first.appending(path: "clips.json"))
+            XCTAssertTrue(Record.read(first.appending(path: "clips.json"))?.matches("same", [clip]) == true)
+            XCTAssertNil(Record.read(second.appending(path: "clips.json")))
+            let intents = first.appending(path: "intent-products")
+            try mkdir(intents)
+            try Data("intent".utf8).write(to: intents.appending(path: "actions"))
+            try Record(input: "intent", output: fingerprint([intents]), trainingKey: "train")
+                .write(to: first.appending(path: "intents.json"))
+            let stamp = second.appending(path: "intents.json")
+            let restored = try XCTUnwrap(Record.read(stamp))
+            XCTAssertTrue(restored.matches("intent", [second.appending(path: "intent-products")]))
+            XCTAssertEqual(restored.trainingKey, "train")
+            XCTAssertEqual(Record.read(stamp)?.trainingKey, "train")
+        }
     }
 }

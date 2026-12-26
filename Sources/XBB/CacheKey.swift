@@ -9,10 +9,27 @@ func locationKey(_ url: URL) -> String {
     return url.path
 }
 
-func defaultOutput(project: URL, configuration: String, sdk: SDK) -> URL {
-    let config = EyebuildConfig()
+// Route every native writer (state, actions, stat DB and tool paths) through the same root.
+func nativeConfig(environment: [String: String]? = nil) -> EyebuildConfig {
+    var env = environment ?? ProcessInfo.processInfo.environment
+    for name in ["EYEBUILD_ROOT", "XBB_ROOT"]
+    where env[name, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        env[name] = nil
+    }
+    if env["EYEBUILD_ROOT"] == nil, env["XBB_ROOT"] == nil,
+        env["XCTestConfigurationFilePath"] != nil
+            || (environment == nil && ProcessInfo.processInfo.processName == "xctest")
+    {
+        env["EYEBUILD_ROOT"] = FileManager.default.temporaryDirectory.appending(path: "xbb-xctest-\(getpid())").path
+    }
+    return EyebuildConfig(environment: env)
+}
+
+func defaultOutput(project: URL, configuration: String, sdk: SDK, environment: [String: String]? = nil) -> URL {
+    let config = nativeConfig(environment: environment)
     let folder = project.deletingLastPathComponent()
-    let purpose = "xbb-\(configuration)-\(sdk.rawValue)"
+    let discriminator = Paths.sha256Hex(Paths.realpathOrStandardized(folder.path), prefixLength: 8)
+    let purpose = "xbb-\(discriminator)-\(configuration)-\(sdk.rawValue)"
     if config.explicitRoot || Paths.isVolumeMounted() {
         let name =
             (try? Paths.resolveProjectName(override: nil, cwd: folder.path))
@@ -42,7 +59,7 @@ final class NativeCache: @unchecked Sendable {
     }
 
     static func open() -> NativeCache? {
-        let config = EyebuildConfig()
+        let config = nativeConfig()
         guard config.poolsEnabled, config.explicitRoot || Paths.isVolumeMounted(),
             let version = CachePlan.xcodeBuildVersion()
         else { return nil }
@@ -85,6 +102,7 @@ final class NativeAction: @unchecked Sendable {
     private struct Metadata: Codable {
         let fingerprint: String
         let generated: [String]
+        let trainingKey: String?
     }
 
     private let cache: NativeCache
@@ -100,7 +118,6 @@ final class NativeAction: @unchecked Sendable {
         switch stamp.lastPathComponent {
         case "resources.json": product = folder.appending(path: "resources")
         case "intents.json": product = folder.appending(path: "intent-products")
-        case "clips.json": product = folder.appending(path: "packed/MateClips.pack")
         default: return nil
         }
         self.stamp = stamp
@@ -117,16 +134,19 @@ final class NativeAction: @unchecked Sendable {
         guard record.generated.allSatisfy({ $0.path.hasPrefix(prefix) }) else { return }
         let metadata = try Metadata(
             fingerprint: fingerprint([product], relativeTo: product),
-            generated: record.generated.map { String($0.path.dropFirst(prefix.count)) })
+            generated: record.generated.map { String($0.path.dropFirst(prefix.count)) }, trainingKey: record.trainingKey
+        )
         try cache.actions.store(key(record.input), from: product, metadata: JSONEncoder().encode(metadata))
     }
 
     func restore(_ input: String, files: [URL]) -> Bool {
         guard files.map(\.path) == [product.path] else { return false }
         var generated = [URL]()
+        var trainingKey: String?
         let ok = cache.actions.restore(key(input), to: product) { stage, data in
             let info = try JSONDecoder().decode(Metadata.self, from: data)
             guard try fingerprint([stage], relativeTo: stage) == info.fingerprint else { return false }
+            trainingKey = info.trainingKey
             for name in info.generated {
                 guard !name.hasPrefix("/"), !name.contains("\0"), !name.split(separator: "/").contains(".."),
                     FileManager.default.fileExists(atPath: stage.appending(path: name).path)
@@ -136,7 +156,7 @@ final class NativeAction: @unchecked Sendable {
             return true
         }
         guard ok, let output = try? fingerprint(files) else { return false }
-        let record = Record(input: input, output: output, generated: generated)
+        let record = Record(input: input, output: output, generated: generated, trainingKey: trainingKey)
         guard record.matches(input, files) else { return false }
         try? record.writeLocal(to: stamp)
         lock.withLock { hit = record }
@@ -151,11 +171,11 @@ extension Runner {
         func invoke() throws -> String {
             try execute(command, arguments, capture: capture, environment: [:], script: false)
         }
-        guard capture, command == "/usr/bin/xcrun",
+        guard !verbose, trace == nil, capture, command == "/usr/bin/xcrun",
             (arguments.count == 2 && arguments.first == "--find")
                 || (arguments.count == 3 && arguments.first == "--sdk" && arguments.last == "--show-sdk-path")
         else { return try invoke() }
-        let config = EyebuildConfig()
+        let config = nativeConfig()
         guard config.poolsEnabled, config.explicitRoot || Paths.isVolumeMounted(),
             let developer = CachePlan.selectedDeveloperDir(), let build = CachePlan.xcodeBuildVersion()
         else { return try invoke() }

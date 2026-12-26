@@ -309,12 +309,14 @@ public enum Cleaner {
         }
         gc.trim(
             keepDays: config.xcodeKeepDays, now: now, dryRun: dryRun,
-            inUse: { !(ledger?.liveLeases().isEmpty ?? true) },
-            lastSeen: { ledger?.getMeta("xbb.xcode." + $0).flatMap(Double.init) }, report: report)
+            inUse: { ledger?.liveLeases().isEmpty != true },
+            lastSeen: { ledger?.getMeta("xbb.xcode." + $0).flatMap(Double.init) },
+            seed: { ledger?.setMeta("xbb.xcode." + $0, value: String($1)) }, report: report)
         for path in gc.orphanLocks(existing: { existingLocks(config) }, remove: !dryRun) {
             report(path, "orphan purpose lock")
         }
         if !dryRun {
+            XcodeSupport.pruneExpired(config, environment: environment, now: now)
             ledger?.setMeta("last_clean_at", value: String(now.timeIntervalSince1970))
             ledger?.pruneOldRuns(olderThanDays: 30)
         }

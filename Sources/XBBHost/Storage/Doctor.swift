@@ -57,7 +57,9 @@ public enum Doctor {
             DoctorCheck(
                 id: "volume_mount", status: volumeStatus,
                 summary: "\(label) \(config.rootPath), \(free.map(String.init) ?? "?")GB free"),
-            launchCheck(fix: fix && !config.explicitRoot, now: now),
+            config.explicitRoot && Paths.realpathOrStandardized(config.rootPath) != EyebuildConfig.defaultRoot
+                ? DoctorCheck(id: "launch_agent", status: .info, summary: "skipped for explicit build root")
+                : launchCheck(fix: fix, now: now),
         ]
         func inventory(_ id: String, _ paths: [String], removed: Int = 0, fixable: Bool = false, action: String? = nil)
         {
@@ -158,7 +160,7 @@ public enum Doctor {
         inventory(
             "stale_purpose_locks", stale, removed: fix ? stale.count : 0, fixable: true, action: "eyebuild doctor --fix"
         )
-        let size = mounted ? StorageSizes.walk(config.rootPath + "/.cache") : 0
+        let size = mounted ? CacheGC(layout: layout).cacheBytes(measure: StorageSizes.walk) : 0
         checks.append(
             DoctorCheck(
                 id: "cache_size", status: size > layout.limitBytes ? .warn : .ok,

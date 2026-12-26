@@ -259,7 +259,7 @@ public enum CachePlan {
         args.contains { $0.hasPrefix("\(key)=") }
     }
 
-    private static func isSafePathComponent(_ value: String) -> Bool {
+    static func isSafePathComponent(_ value: String) -> Bool {
         !value.isEmpty && value != "." && value != ".."
             && value.unicodeScalars.allSatisfy {
                 $0.isASCII

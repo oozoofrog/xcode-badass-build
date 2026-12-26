@@ -36,6 +36,7 @@ public enum XcodeSupport {
     private typealias Settings = [String: Any]
 
     private struct Container {
+        let original: URL
         let path: String
         let flag: String
         let folder: String
@@ -46,6 +47,7 @@ public enum XcodeSupport {
 
         init(_ raw: String) throws {
             let url = URL(fileURLWithPath: raw)
+            original = url
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw EyebuildError.message("'\(raw)' does not exist")
             }
@@ -168,6 +170,99 @@ public enum XcodeSupport {
         ]
     }
 
+    // Encode tagged plist scalars without passing arbitrary objects to NSJSONSerialization.
+    static func preferenceData(_ preferences: [String: Any]) throws -> Data {
+        func normalize(_ value: Any) throws -> [String] {
+            switch value {
+            case let dict as [String: Any]:
+                var result = ["dict", String(dict.count)]
+                for key in dict.keys.sorted() {
+                    result.append(key)
+                    result += try normalize(dict[key]!)
+                }
+                return result
+            case let array as [Any]: return ["array", String(array.count)] + (try array.flatMap(normalize))
+            case let data as Data: return ["data", data.base64EncodedString()]
+            case let date as Date: return ["date", String(date.timeIntervalSinceReferenceDate.bitPattern)]
+            case let number as NSNumber: return ["number", String(cString: number.objCType), number.stringValue]
+            case let string as String: return ["string", string]
+            default: throw CocoaError(.propertyListReadCorrupt)
+            }
+        }
+        return try JSONEncoder().encode(normalize(preferences))
+    }
+
+    /// Fail open to an uncached probe when the workspace format or scan budget
+    /// prevents computing a complete key.
+    private static func projectInputs(_ c: Container) throws -> [String] {
+        let fm = FileManager.default
+        var files: Set<String> = [
+            c.path + "/project.pbxproj", c.workspace + "/contents.xcworkspacedata",
+            c.settings, c.workspace + "/xcshareddata/WorkspaceSettings.xcsettings",
+            c.workspace + "/WorkspaceSettings.xcsettings",
+        ]
+        var roots: Set<String> = [c.source, Paths.realpathOrStandardized(c.path)]
+        let contents = c.workspace + "/contents.xcworkspacedata"
+        if c.flag == "-workspace", fm.fileExists(atPath: contents) {
+            let bytes = try Data(contentsOf: URL(fileURLWithPath: contents))
+            guard !bytes.contains(0), bytes.range(of: Data("<!DOCTYPE".utf8)) == nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let xml = try XMLDocument(data: bytes, options: .nodeLoadExternalEntitiesNever)
+            guard let root = xml.rootElement(), root.name == "Workspace" else { throw CocoaError(.fileReadCorruptFile) }
+            let folder = URL(fileURLWithPath: c.folder, isDirectory: true)
+            func visit(_ node: XMLElement, base: URL) throws {
+                var resolved = base
+                if let location = node.attribute(forName: "location")?.stringValue {
+                    let parts = location.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                    guard parts.count == 2 else { throw CocoaError(.fileReadCorruptFile) }
+                    let path = String(parts[1])
+                    switch parts[0] {
+                    case "group": resolved = base.appending(path: path)
+                    case "container", "self": resolved = folder.appending(path: path)
+                    case "absolute": resolved = URL(fileURLWithPath: path)
+                    default: throw CocoaError(.fileReadCorruptFile)
+                    }
+                    if resolved.pathExtension == "xcodeproj" {
+                        files.insert(resolved.appending(path: "project.pbxproj").path)
+                        roots.insert(Paths.realpathOrStandardized(resolved.deletingLastPathComponent().path))
+                    }
+                }
+                for child in node.children ?? [] {
+                    if let element = child as? XMLElement { try visit(element, base: resolved) }
+                }
+            }
+            try visit(root, base: folder)
+        }
+        var budget = 50_000
+        var scanned = [String]()
+        for root in roots.sorted() where !scanned.contains(where: { root.hasPrefix($0 + "/") }) {
+            var complete = true
+            guard
+                let walk = fm.enumerator(
+                    at: URL(fileURLWithPath: root), includingPropertiesForKeys: nil,
+                    errorHandler: { _, _ in
+                        complete = false
+                        return false
+                    })
+            else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            for case let url as URL in walk {
+                budget -= 1
+                guard budget >= 0 else { throw CocoaError(.fileReadTooLarge) }
+                if [".git", ".build", "DerivedData", ".cache", ".state", ".pools"].contains(url.lastPathComponent) {
+                    walk.skipDescendants()
+                } else if ["xcconfig", "xcscheme"].contains(url.pathExtension.lowercased()) {
+                    files.insert(url.path)
+                }
+            }
+            guard complete else { throw CocoaError(.fileReadUnknown) }
+            scanned.append(root)
+        }
+        return files.sorted()
+    }
+
     private static func cacheKey(_ c: Container, scheme: String?, config: EyebuildConfig) -> String? {
         guard let build = CachePlan.xcodeBuildVersion() else { return nil }
         let prefs = UserDefaults.standard.persistentDomain(forName: "com.apple.dt.Xcode") ?? [:]
@@ -175,19 +270,23 @@ public enum XcodeSupport {
             $0.key.contains("BuildLocation") || $0.key.contains("DerivedData")
                 || $0.key.hasPrefix("IDECustomBuild")
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: locations, options: .sortedKeys) else {
+        guard let data = try? preferenceData(locations), let files = try? projectInputs(c) else {
             return nil
         }
         var values = [
             c.path, c.source, scheme ?? "", build, CachePlan.selectedDeveloperDir() ?? "",
             config.rootPath, String(config.explicitRoot), data.base64EncodedString(),
         ]
-        let files = [
-            c.path + "/project.pbxproj", c.workspace + "/contents.xcworkspacedata",
-            c.settings, c.workspace + "/xcshareddata/WorkspaceSettings.xcsettings",
-            c.workspace + "/WorkspaceSettings.xcsettings",
-        ]
+        var ancestor = c.original
+        while ancestor.path != "/" {
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: ancestor.path) {
+                values += [ancestor.path, target]
+            }
+            ancestor.deleteLastPathComponent()
+        }
+        values.append((try? FileManager.default.destinationOfSymbolicLink(atPath: c.source)) ?? "")
         for path in files {
+            values.append(path)
             if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
                 values.append(Data(SHA256.hash(data: data)).base64EncodedString())
             } else if FileManager.default.fileExists(atPath: path) {
@@ -199,9 +298,33 @@ public enum XcodeSupport {
         return Paths.sha256Hex(values.joined(separator: "\0"), prefixLength: 64)
     }
 
+    private static func fresh(_ path: String, environment: [String: String], now: Date) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+        let ttl = environment["XBB_XCODE_CHECK_TTL_SECONDS"].flatMap(Int.init) ?? 86_400
+        let age = now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) - Double(info.st_mtimespec.tv_nsec) / 1e9
+        return age >= 0 && age < Double(ttl)
+    }
+
+    static func pruneExpired(_ config: EyebuildConfig, environment: [String: String], now: Date) {
+        guard !Paths.isSymlink(config.stateDir),
+            let names = try? FileManager.default.contentsOfDirectory(atPath: config.stateDir)
+        else { return }
+        for name in names where name.hasPrefix("xcode-check-") && name.hasSuffix(".json") {
+            let key = name.dropFirst("xcode-check-".count).dropLast(5)
+            let path = config.stateDir + "/" + name
+            var info = stat()
+            guard key.count == 64, key.allSatisfy(\.isHexDigit), lstat(path, &info) == 0,
+                info.st_mode & S_IFMT == S_IFREG, !fresh(path, environment: environment, now: now),
+                !Paths.isSymlink(config.stateDir)
+            else { continue }
+            unlink(path)
+        }
+    }
+
     public static func check(
         config: EyebuildConfig, container: String, scheme: String?,
-        noCache: Bool = false
+        noCache: Bool = false, environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> XcodeCheckResult {
         let c = try Container(container)
         guard !noCache, config.explicitRoot || Paths.isVolumeMounted(),
@@ -210,13 +333,14 @@ public enum XcodeSupport {
             return try probe(config, c, scheme)
         }
         let path = config.stateDir + "/xcode-check-" + key + ".json"
-        if !Paths.isSymlink(path), let data = FileManager.default.contents(atPath: path),
+        if fresh(path, environment: environment, now: Date()), let data = FileManager.default.contents(atPath: path),
             let hit = try? JSONDecoder().decode(XcodeCheckResult.self, from: data)
         {
             return hit
         }
         let result = try probe(config, c, scheme)
-        if cacheKey(c, scheme: scheme, config: config) == key {
+        if !Paths.isSymlink(config.stateDir), cacheKey(c, scheme: scheme, config: config) == key {
+            pruneExpired(config, environment: environment, now: Date())
             try? FileManager.default.createDirectory(atPath: config.stateDir, withIntermediateDirectories: true)
             try? JSONEncoder().encode(result).write(to: URL(fileURLWithPath: path), options: .atomic)
         }

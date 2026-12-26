@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import SQLite3
 import XCTest
 
 @testable import XBBCacheKit
@@ -149,7 +150,7 @@ final class CacheKitTests: XCTestCase {
         }
         let expected = Set([old.path, pool.path, blob.path])
         XCTAssertEqual(trim(true), expected)
-        XCTAssertEqual(trim(false), expected)
+        XCTAssertEqual(trim(false), expected.union([cache.receipt("input").path]))
         XCTAssertTrue(fm.fileExists(atPath: new.path))
         XCTAssertTrue(fm.fileExists(atPath: link.path))
         for path in expected { XCTAssertFalse(fm.fileExists(atPath: path)) }
@@ -177,5 +178,118 @@ final class CacheKitTests: XCTestCase {
         XCTAssertEqual(trimmed, [cold.path])
         XCTAssertTrue(fm.fileExists(atPath: warm.path))
         XCTAssertTrue(fm.fileExists(atPath: other.path))
+    }
+
+    func testRetirementRequiresKnownSelectionAndFreshChildSeedsAge() throws {
+        let gc = CacheGC(layout: layout)
+        let now = Date()
+        let old = now.addingTimeInterval(-30 * 86400)
+        let current = try XCTUnwrap(CachePlan.xcodeBuildVersion())
+        let selected = [layout.cas(current), root.appending(path: ".pools/xcode/" + current)]
+        let retired = [layout.cas("19A001_retired"), root.appending(path: ".pools/xcode/19A001_retired")]
+        let warm = root.appending(path: ".pools/xcode/18A002")
+        let modules = warm.appending(path: "ModuleCache.noindex")
+        try fm.createDirectory(at: modules, withIntermediateDirectories: true)
+        try Data("module".utf8).write(to: modules.appending(path: "active"))
+        for url in selected + retired + [warm, modules] {
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try fm.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
+        }
+        var seeded = [String: Double]()
+        func trim(_ build: String?) {
+            gc.trim(
+                keepDays: 14, now: now, dryRun: false, inUse: { false },
+                selectedXcodeBuild: build, lastSeen: { $0 == current ? 1 : seeded[$0] },
+                seed: { seeded[$0] = $1 }, report: { _, _ in })
+        }
+        trim(nil)
+        trim("")
+        for url in selected + retired + [warm] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+        XCTAssertTrue(seeded.isEmpty)
+        trim(current)
+        for url in selected + [warm] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+        for url in retired { XCTAssertFalse(fm.fileExists(atPath: url.path)) }
+        XCTAssertGreaterThan(try XCTUnwrap(seeded["18A002"]), old.timeIntervalSince1970)
+    }
+
+    func testOrphanRecheckedUnderLock() throws {
+        let file = root.appending(path: ".locks/purpose-123456789abcdef0.lock")
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: file)
+        var calls = 0
+        let removed = CacheGC(layout: layout).orphanLocks(
+            existing: {
+                calls += 1
+                if calls == 1 { return [] }
+                let fd = open(file.path, O_RDWR)
+                defer { close(fd) }
+                XCTAssertNotEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+                return [file.lastPathComponent]
+            }, remove: true)
+        XCTAssertTrue(removed.isEmpty)
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+        calls = 0
+        let replaced = CacheGC(layout: layout).orphanLocks(
+            existing: {
+                calls += 1
+                if calls == 2 {
+                    do { try Data("replacement".utf8).write(to: file, options: .atomic) } catch {
+                        XCTFail("Replacing lock failed with \(error)")
+                    }
+                }
+                return []
+            }, remove: true)
+        XCTAssertTrue(replaced.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), Data("replacement".utf8))
+    }
+
+    func testOrphanActionPruningWithoutSizePressure() throws {
+        let cache = ActionCache(layout: layout, identity: "tool")
+        let file = root.appending(path: "output")
+        for key in ["orphan", "kept"] {
+            try Data(key.utf8).write(to: file)
+            try cache.store(key, from: file)
+        }
+        try fm.removeItem(at: cache.blob(CacheLayout.sha(Data("orphan".utf8))))
+        CacheGC(layout: layout).trim(keepDays: 14, now: Date(), dryRun: false, inUse: { false }) { _, _ in }
+        XCTAssertFalse(fm.fileExists(atPath: cache.receipt("orphan").path))
+        XCTAssertTrue(fm.fileExists(atPath: cache.receipt("kept").path))
+    }
+
+    func testStatCacheRetainsInsertAcrossShortWriteContention() throws {
+        let file = root.appending(path: "input")
+        let cache = StatCache(layout: layout)
+        try Data("before".utf8).write(to: file)
+        _ = try cache.hash(file) { try Data(contentsOf: file) }
+        let uuid = try XCTUnwrap(file.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
+        let database = layout.statDatabase(uuid).path
+        let locked = DispatchSemaphore(value: 0)
+        let read = DispatchSemaphore(value: 0)
+        let finished = DispatchGroup()
+        DispatchQueue.global().async(group: finished) {
+            var db: OpaquePointer?
+            defer { sqlite3_close(db) }
+            XCTAssertEqual(sqlite3_open(database, &db), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+            locked.signal()
+            XCTAssertEqual(read.wait(timeout: .now() + 5), .success)
+            // Release the competing writer while the cache insert waits for SQLite.
+            usleep(100_000)
+            XCTAssertEqual(sqlite3_exec(db, "COMMIT", nil, nil, nil), SQLITE_OK)
+        }
+        XCTAssertEqual(locked.wait(timeout: .now() + 5), .success)
+        let data = Data("changed".utf8)
+        try data.write(to: file)
+        let digest = cache.hash(file) {
+            read.signal()
+            return data
+        }
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(
+            StatCache(layout: layout).hash(file) {
+                XCTFail("A short writer conflict dropped the insert")
+                return data
+            }, digest)
     }
 }

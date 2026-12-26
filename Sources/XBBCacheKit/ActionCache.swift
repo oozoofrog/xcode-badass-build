@@ -30,6 +30,19 @@ public struct ActionCache: Sendable {
 
     func blob(_ sha: String) -> URL { base.appending(path: "blobs/\(sha.prefix(2))/\(sha)") }
 
+    static func hasMissingBlob(receipt: URL, base: URL, layout: CacheLayout) -> Bool {
+        guard let data = try? Data(contentsOf: receipt),
+            let action = try? JSONDecoder().decode(Action.self, from: data)
+        else { return false }
+        for entry in action.entries {
+            guard let hash = entry.blob, hash.count == 64, hash.allSatisfy(\.isHexDigit) else { continue }
+            let file = base.appending(path: "blobs/\(hash.prefix(2))/\(hash)")
+            var info = stat()
+            if layout.safe(file), lstat(file.path, &info) != 0, errno == ENOENT { return true }
+        }
+        return false
+    }
+
     private func digest(_ url: URL) throws -> String {
         CacheLayout.sha(try Data(contentsOf: url, options: .mappedIfSafe))
     }
