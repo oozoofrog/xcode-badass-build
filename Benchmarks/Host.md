@@ -1,0 +1,51 @@
+# Host Coordinator Benchmark (`eyebuild` vs `xbb`)
+
+**Status: `not measured`.**
+
+No real `A` (`~/.local/bin/eyebuild`) vs `B0`/`B1`/`B` (`xbb` invoked via an `eyebuild` symlink) benchmark session has been executed yet because:
+
+1. This branch (`oozoofrog/xbb-m4-scripts`) contains the M4a measurement harness, sampler, evaluator, golden parity script, and cutover kit prior to integration of the M1–M3 `XBBHost` / `XBBGovernor` / `XBBCacheKit` binary.
+2. The host failed the §6.3 idle gate during verification (`python3 -B Scripts/bench-host.py --check-idle`, exit `1`):
+
+```text
+Idle Gate (§6.3): FAIL
+  [FAIL] 1_external_build_activity: value=detected (req: noMatch)
+  [PASS] 2_vm_pressure_level: value=1 (req: == 1)
+  [FAIL] 3_loadavg_1m: value=9.34814453125 (req: < 2.0)
+  [PASS] 4_thermal_power: value={'thermal_state': 'nominal', 'ac_power': True, 'low_power_mode': False} (req: nominal + AC Power + low_power_mode=false)
+  [FAIL] 5_swap_used_pct: value=45.81 (req: <= 10.0% of physical RAM)
+  [PASS] 6_free_space_gib: value=135.79 (req: >= 40.0 GiB)
+  [INFO] 7_a_s1_spread: evaluated per session (req: (max-min)/median <= 10%)
+```
+
+Per §5.5 Done 5 and §6.3, no benchmark sample is recorded while any idle gate fails, and no idle-gate threshold is weakened.
+
+## Reproduction Plan (Once Integrated Binary Exists and Host Is Idle)
+
+```bash
+python3 -B Scripts/bench-host.py --check-idle
+python3 -B Scripts/bench-host.py \
+  --subject-a "$HOME/.local/bin/eyebuild" \
+  --xbb "$PWD/.build/release/xbb" \
+  --fixtures F1 F2 F3 \
+  --scenarios S1 S2 S3 S4 S5 \
+  --pairs 6 \
+  --output "Benchmarks/Host/host-bench.json"
+python3 -B Scripts/check-host-performance.py "Benchmarks/Host/host-bench.json"
+```
+
+## Pending Result Tables (`not measured`)
+
+| Fixture | Scenario | A median (min–max) | B0 median (min–max) | B1 median (min–max) | B0/A | B1/A | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F1 (`xcode-badass-build`) | S1–S4 | `not measured` | `not measured` | `not measured` | — | — | `not measured` |
+| F2 (`WeatherDesk`) | S1–S4 | `not measured` | `not measured` | `not measured` | — | — | `not measured` |
+| F3 (`App3`, anonymized) | S1–S4 | `not measured` | `not measured` | `not measured` | — | — | `not measured` |
+| S5 (two-seat contended) | S5 | `not measured` | — | `not measured` (B default) | — | — | `not measured` |
+
+| Gate / Claim | Criterion | Verdict |
+| --- | --- | --- |
+| C1–C4 | Exit/warning/codesign/marker/strict golden parity | `not measured` |
+| B0 vs A | Wall ≤ 1.03, CPU ≤ 1.03, tree peak ≤ 1.05, disk ≤ 1.01 | `not measured` |
+| P1–P8 | Overhead, RSS, idle CPU, S4 CAS, S2/S3 cost, `.cache` disk, S5 contention, stall tests | `not measured` |
+| G3 (CAS default) | Full matrix + B1 C1–C3 + P4 (F2 & F3) + P5 | `not measured` |
