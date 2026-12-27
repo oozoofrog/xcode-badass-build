@@ -5,8 +5,9 @@ Qualification matrix (scenario-specific per architecture §6.1-§6.5):
   - S1-S4: fixtures {F1, F2, F3} x subjects {A, B0, B1}, >= 6 alternating pairs each
   - S5:    contended two-fixture pairing {F1, F2} x subjects {A, B}, >= 6 alternating pairs
 
-Targeted core is selected by collection_mode=targeted_core. It requires exactly six
-A/B pairs on F1-F3 S1, F3 S2 and F1+F2 S5. F2 S1 spread is diagnostic only.
+Targeted core requires --targeted-core on the CLI and collection_mode=targeted_core in the data.
+It requires exactly six A/B pairs on F1-F3 S1, F3 S2 and F1+F2 S5.
+F2 S1 spread is diagnostic only.
 A targeted PASS covers C1-C4, P1-P3 and P7. It cannot qualify the full matrix or G3.
 
 Full-matrix exit codes:
@@ -26,6 +27,7 @@ import math
 from pathlib import Path
 import re
 import statistics
+import subprocess
 import sys
 
 REQUIRED_FIXTURES = ("F1", "F2", "F3")
@@ -428,8 +430,8 @@ def validate_sampler_flags(s, ctx, cpu_warnings):
 def product_identity(record, key):
     value = record.get(key)
     if key == "signing_id" and record.get("team_id") == "adhoc" and isinstance(value, str):
-        # The arm64 linker appends a per-build UUID to its synthesized identifier.
-        match = re.fullmatch(r"(.+)-55554944[0-9a-fA-F]{40}", value)
+        # The 40 hex digits encode the four-byte "UUID" tag and the 16-byte LC_UUID.
+        match = re.fullmatch(r"(.+)-55554944[0-9a-fA-F]{32}", value)
         if match:
             return match.group(1)
     return value
@@ -726,15 +728,21 @@ def evaluate(data):
             observed_b1_cache_bytes = [fdata["cache_after_warmup_bytes"], fdata["cache_after_s4_bytes"]]
         for scen in required[fixture]:
             s_obj = fdata[scen]
-            if scen == "S1" and s_obj.get("cold_zero_info") is not None:
-                for subj, record in s_obj["cold_zero_info"].items():
-                    check_gate(record.get("idle_gate"), f"{fixture}.S1.cold_zero_info.{subj}", duration_s=record["wall_s"])
-                    validate_pressure_peaks(record, f"{fixture}.S1.cold_zero_info.{subj}")
+            cold_zero = s_obj.get("cold_zero_info")
+            require_complete(not core or cold_zero is None,
+                             f"{fixture}.{scen}: targeted_core excludes cold_zero_info")
+            if scen == "S1" and cold_zero is not None:
+                require_complete(isinstance(cold_zero, dict), f"{fixture}.S1.cold_zero_info must be an object")
+                for subj, record in cold_zero.items():
+                    ctx = f"{fixture}.S1.cold_zero_info.{subj}"
+                    require_complete(isinstance(record, dict) and finite_num(record.get("wall_s")),
+                                     f"{ctx}: expected a record with positive wall_s")
+                    check_gate(record.get("idle_gate"), ctx, duration_s=record["wall_s"])
+                    validate_pressure_peaks(record, ctx)
             pairs = s_obj["pairs"]
             validate_order(pairs, subjects, f"{fixture}.{scen}")
             if core:
-                require_complete(len(pairs) == 6 and s_obj.get("cold_zero_info") is None,
-                                 f"{fixture}.{scen}: targeted_core needs exactly six pairs without cold-zero")
+                require_complete(len(pairs) == 6, f"{fixture}.{scen}: targeted_core needs exactly six pairs")
             s2_seen_per_subj = {s: set() for s in subjects}
             prev_s2_marker = None
             last_s2_marker = None
@@ -2216,16 +2224,18 @@ def run_self_test():
     _expect_incomplete(loaded, "load_golden_mismatch", cases)
 
     for name, team, base, suffix, expected in (
-        ("adhoc_uuid_same_base", "adhoc", "xbb", "b" * 40, "PASS"),
-        ("adhoc_uuid_different_base", "adhoc", "other", "b" * 40, "FAIL"),
-        ("signed_uuid_difference", "TEAM1", "xbb", "b" * 40, "FAIL"),
-        ("adhoc_uuid_short_suffix", "adhoc", "xbb", "b" * 39, "FAIL"),
+        ("adhoc_uuid_same_base", "adhoc", "xbb", "b" * 32, "PASS"),
+        ("adhoc_uuid_different_base", "adhoc", "other", "b" * 32, "FAIL"),
+        ("signed_uuid_difference", "TEAM1", "xbb", "b" * 32, "FAIL"),
+        ("adhoc_uuid_31_hex", "adhoc", "xbb", "b" * 31, "FAIL"),
+        ("adhoc_uuid_33_hex", "adhoc", "xbb", "b" * 33, "FAIL"),
+        ("adhoc_uuid_40_hex", "adhoc", "xbb", "b" * 40, "FAIL"),
     ):
         signed = _make_passing_dataset()
         rows = signed["scenarios"]["F1"]["S1"]["pairs"][0]["samples"]
         for sk, row in rows.items():
             corr = row["correctness"]
-            corr.update(team_id=team, signing_id="xbb-55554944" + "A" * 40)
+            corr.update(team_id=team, signing_id="xbb-55554944" + "A" * 32)
             if sk == "B0":
                 corr["signing_id"] = base + "-55554944" + suffix
         result = evaluate(signed)
@@ -2246,6 +2256,30 @@ def run_self_test():
             or "diagnostic only" not in format_report(result)):
         raise AssertionError(result)
     cases.append(("targeted_core_pass_F2_spread", result["verdict"], result["exit_code"]))
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "core.json"
+        path.write_text(json.dumps(public))
+        for label, flags, code, verdict in (
+            ("core_cli_missing_flag", [], 2, "INCOMPLETE"),
+            ("core_cli_explicit_flag", ["--targeted-core"], 0, "PASS"),
+        ):
+            proc = subprocess.run([sys.executable, "-B", __file__, "--json", *flags, str(path)],
+                                  capture_output=True, text=True)
+            output = json.loads(proc.stdout)
+            if (proc.returncode != code or output["exit_code"] != code or output["verdict"] != verdict
+                    or (not flags and output.get("reason") != "targeted_core evidence requires --targeted-core")):
+                raise AssertionError((label, proc.returncode, output, proc.stderr))
+            cases.append((label, verdict, code))
+
+    for label, dataset, cold_zero in (
+        ("full_cold_zero_non_object", _make_passing_dataset(), "bad"),
+        ("full_cold_zero_bad_record", _make_passing_dataset(), {"A": None}),
+        ("core_cold_zero_non_object", _make_core_dataset(), "bad"),
+        ("core_cold_zero_excluded", _make_core_dataset(), {}),
+    ):
+        dataset["scenarios"]["F2"]["S1"]["cold_zero_info"] = cold_zero
+        _expect_incomplete(dataset, label, cases)
 
     for fixture in ("F1", "F3"):
         invalid = _make_core_dataset()
@@ -2324,7 +2358,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", nargs="?", type=Path, help="Path to benchmark raw JSON file")
     parser.add_argument("--targeted-core", action="store_true",
-                        help="Require input labeled targeted_core (otherwise detected from JSON)")
+                        help="Evaluate targeted_core evidence (required for this subset only)")
     parser.add_argument("--json", action="store_true", help="Emit evaluation summary as JSON")
     parser.add_argument("--self-test", action="store_true", help="Run synthetic fixture self-test suite")
     args = parser.parse_args()
@@ -2341,6 +2375,8 @@ def main():
         if args.targeted_core:
             require_complete(isinstance(data, dict) and data.get("collection_mode") == "targeted_core",
                              "--targeted-core requires targeted_core evidence")
+        elif isinstance(data, dict) and data.get("collection_mode") == "targeted_core":
+            raise IncompleteEvidence("targeted_core evidence requires --targeted-core")
         res = evaluate(data)
     except IncompleteEvidence as exc:
         res = incomplete_result(str(exc), data)
