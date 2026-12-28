@@ -154,15 +154,9 @@ struct ModernProject {
     ) throws -> [BuildTarget] {
         let root = project.deletingLastPathComponent()
         context?.stage = .settings
-        guard (document["configurations"] as? [String])?.contains(configuration) == true else {
-            if document["configurations"] is [Object] {
-                throw ProjectError.configuration(
-                    "Object-valued project.xcproj configurations are unsupported (\(configuration))")
-            }
-            throw ProjectError.configuration(configuration)
-        }
+        let files = document["files"] as? [Object] ?? []
+        let projectSettings = try ModernConfiguration(document, selecting: configuration, root: root, files: files)
         context?.stage = .product
-        let projectSettings = document["build-settings"] as? Object ?? [:]
         let language = (document["localizations"] as? Object)?["development"] as? String ?? "en"
         let embeddedProducts = entries.filter { $0.path.hasPrefix("<PRODUCTS>/") }
         let embeddedNames = Set(
@@ -204,8 +198,10 @@ struct ModernProject {
             let dependencies = try targetDependencies(definition, in: name, consent: consent)
             context?.stage = .script
             var phases = try phaseSettings(definition, consent: consent, context: context)
+            context?.stage = .settings
+            let targetSettings = try ModernConfiguration(
+                definition, selecting: configuration, root: root, files: files, projectNames: projectSettings.names)
             context?.stage = .sdk
-            let targetSettings = definition["build-settings"] as? Object ?? [:]
             let settings = try resolvedSettings(
                 name: name, type: type, project: project, configuration: configuration,
                 platform: sdk, embedded: name != selected, language: language,
@@ -306,7 +302,7 @@ struct ModernProject {
 
     private func resolvedSettings(
         name: String, type: String, project: URL, configuration: String,
-        platform: String, embedded: Bool, language: String, layers: [Object]
+        platform: String, embedded: Bool, language: String, layers: [ModernConfiguration]
     ) throws -> [String: String] {
         let wrapper = type == "application" ? "app" : "appex"
         let owner = PBXObject(
@@ -322,20 +318,7 @@ struct ModernProject {
         resolver.assign(.scalar("$(PRODUCT_NAME).$(WRAPPER_EXTENSION)"), to: "FULL_PRODUCT_NAME")
         resolver.assign(.scalar(language), to: "DEVELOPMENT_LANGUAGE")
         if type == "app-extension" { resolver.assign(.scalar("YES"), to: "APPLICATION_EXTENSION_API_ONLY") }
-        let config = "[config=\(configuration)]"
-        for layer in layers {
-            var plain: Object = [:]
-            var matched: Object = [:]
-            for (key, value) in layer {
-                if key.contains("[config=") {
-                    if key.contains(config) { matched[key.replacingOccurrences(of: config, with: "")] = value }
-                } else {
-                    plain[key] = value
-                }
-            }
-            try resolver.apply(plain, sdk: platform)
-            try resolver.apply(matched, sdk: platform)
-        }
+        for layer in layers { try layer.apply(to: &resolver, sdk: platform) }
         let declared = try resolver.resolve()["SDKROOT"] ?? platform
         switch (declared, platform) {
         case ("watchos", "iphonesimulator") where embedded:
