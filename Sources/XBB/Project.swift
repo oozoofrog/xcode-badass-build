@@ -274,6 +274,7 @@ struct Project {
         else {
             throw ProjectError.unsupported("Target \(target.name) has product type \(target.productType)")
         }
+        context?.stage = .settings
         let projectConfig = try config(for: project, named: configuration)
         let allTargetIDs = Set(targets.map(\.id))
         var productOwners: [String: String] = [:]
@@ -295,6 +296,8 @@ struct Project {
                 throw ProjectError.unsupported("External target dependency \(id)")
             }
             let current = try object(id)
+            context?.target = current.name
+            context?.stage = .product
             guard active.insert(id).inserted else {
                 throw ProjectError.invalid("Target dependency cycle at \(current.name)")
             }
@@ -309,6 +312,7 @@ struct Project {
                 throw ProjectError.unsupported("Custom build rules in \(current.name)")
             }
 
+            context?.stage = .settings
             let targetConfig = try config(for: current, named: configuration)
             let planned = id == target.id ? workspace : nil
             let settings =

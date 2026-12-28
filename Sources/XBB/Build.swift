@@ -32,7 +32,8 @@ extension Options {
             guard let apps = graph.projects.first?.targets.filter(\.isApplication), apps.count == 1 else { throw error }
             options.target = apps[0].name
         }
-        guard let name = options.target, try graph.needsWorkspacePlan(graph.select(name), options: options)
+        guard let name = options.target, let selected = try? graph.select(name),
+            (try? graph.needsWorkspacePlan(selected, options: options)) == true
         else { throw error }
         return (graph, options)
     }

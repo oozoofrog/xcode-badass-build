@@ -62,12 +62,19 @@ struct BundleBuilder {
     /// An automatic SDK can share one family list across multiple destinations.
     static func selectedFamilies(_ raw: String, sdk: String, supported: [String]) throws -> String {
         guard let platform = platforms[sdk], !platform.devices.isEmpty else { return raw }
-        let allowed = Set(supported.flatMap { platforms[$0]?.devices ?? [] })
+        let simulators = [
+            "iphoneos": "iphonesimulator", "appletvos": "appletvsimulator",
+            "watchos": "watchsimulator", "xros": "xrsimulator",
+        ]
+        let allowed = Set(
+            supported.flatMap { name in
+                name == "macosx" ? [6] : platforms[simulators[name] ?? name]?.devices ?? []
+            })
         let tokens = raw.split(whereSeparator: { $0.isWhitespace || $0 == "," })
         let all = tokens.compactMap { Int($0) }
         let selected = all.filter(platform.devices.contains)
         guard all.count == tokens.count, all.allSatisfy(allowed.contains), !selected.isEmpty else {
-            throw BundleBuildError.invalidDeviceFamily(raw, sdk)
+            throw ProjectError.invalid(BundleBuildError.invalidDeviceFamily(raw, sdk).description)
         }
         return selected.map(String.init).joined(separator: ",")
     }

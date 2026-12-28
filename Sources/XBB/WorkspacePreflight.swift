@@ -235,6 +235,29 @@ extension WorkspaceGraph {
         guard options.preflight, let name = options.target else { throw BuildError("Choose a preflight target") }
         let root = try select(name)
         let key = nodes[root]
+        func failedTarget(_ error: Error, context: PlanContext) -> WorkspacePreflight {
+            let failed = context.target ?? name
+            let index: Int
+            let scripts: [String]?
+            if let modern = modernProjects[key.project] {
+                index = nodes.firstIndex(of: Key(project: key.project, id: failed)) ?? root
+                scripts = options.summaryOnly ? nil : try? modern.declaredScripts(in: failed)
+            } else {
+                index = (try? select(failed)) ?? root
+                scripts =
+                    options.summaryOnly
+                    ? nil
+                    : try? inspect(
+                        index, configuration: options.configuration, sdk: options.sdk.rawValue, planning: true
+                    ).scripts
+            }
+            let check = WorkspacePreflight.Check(
+                id: index, sdk: context.sdk ?? options.sdk, status: .init(error), stage: context.stage,
+                scripts: 0, scriptNames: scripts, name: options.summaryOnly ? nil : failed,
+                detail: options.summaryOnly ? nil : String(describing: error), blockedBy: nil,
+                origin: XBBSource(error))
+            return WorkspacePreflight(format: .v1, checks: [check], xbbID: try? executableID())
+        }
         if let modern = modernProjects[key.project] {
             let context = PlanContext()
             do {
@@ -244,16 +267,7 @@ extension WorkspaceGraph {
                     sdk: options.sdk.rawValue, consent: .planning, context: context)
                 return try projectChecks(targets, project: key.project, options: options)
             } catch {
-                let failed = context.target ?? name
-                let index = nodes.firstIndex(of: Key(project: key.project, id: failed)) ?? root
-                let scripts = try? modern.declaration(failed).scriptNames
-                let check = WorkspacePreflight.Check(
-                    id: index, sdk: context.sdk ?? options.sdk,
-                    status: .init(error), stage: context.stage, scripts: 0,
-                    scriptNames: options.summaryOnly ? nil : scripts, name: options.summaryOnly ? nil : failed,
-                    detail: options.summaryOnly ? nil : String(describing: error), blockedBy: nil,
-                    origin: XBBSource(error))
-                return WorkspacePreflight(format: .v1, checks: [check], xbbID: try? executableID())
+                return failedTarget(error, context: context)
             }
         }
         let parent = options.project.deletingLastPathComponent()
@@ -262,17 +276,22 @@ extension WorkspaceGraph {
         let tools = try Toolchain(
             options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
         if options.project.pathExtension == "xcodeproj" {
+            let context = PlanContext()
             do {
                 let targets = try projects[key.project].buildTargets(
                     named: name, configuration: options.configuration,
                     sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
-                    scriptRoot: options.output.appending(path: "scripts"), consent: .planning)
+                    scriptRoot: options.output.appending(path: "scripts"), consent: .planning, context: context)
                 guard targets.allSatisfy({ $0.packages.isEmpty }) else {
                     throw BuildError("Project preflight cannot evaluate SwiftPM manifests. Use inspect --project.")
                 }
                 return try projectChecks(targets, project: key.project, options: options)
             } catch let error as ProjectError {
-                _ = try options.workspaceFallback(after: error, graph: self)
+                do {
+                    _ = try options.workspaceFallback(after: error, graph: self)
+                } catch let failure as ProjectError {
+                    return failedTarget(failure, context: context)
+                }
             }
         }
         let selected = try projects[key.project].object(key.id)

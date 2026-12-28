@@ -237,6 +237,131 @@ final class ProjectPreflightTests: XCTestCase {
         XCTAssertEqual(result.checks.compactMap(\.name), graph.targets.map(\.name))
     }
 
+    func testAutomaticFamiliesAcceptDeviceSDKsAndCatalystWithoutLeakingFamilies() throws {
+        let (_, project, workspace) = try fixture()
+        func configure(_ supported: String, _ families: String) throws {
+            try write(
+                project, [:],
+                settings: [
+                    "SDKROOT": "auto", "SUPPORTED_PLATFORMS": supported, "TARGETED_DEVICE_FAMILY": families,
+                ])
+        }
+        func resolve(_ sdk: String) throws -> String? {
+            try ModernProject.load(project, target: "App", configuration: "Debug", sdk: sdk).last?
+                .settings["TARGETED_DEVICE_FAMILY"]
+        }
+        try configure("iphoneos iphonesimulator xros", "1,2,7")
+        XCTAssertEqual(try resolve("iphonesimulator"), "1,2")
+        try configure("iphoneos appletvos watchos xrsimulator", "1,2,3,4,7")
+        XCTAssertEqual(try resolve("xrsimulator"), "7")
+        try configure("iphoneos iphonesimulator macosx", "1,2,6")
+        XCTAssertEqual(try resolve("iphonesimulator"), "1,2")
+        XCTAssertEqual(try resolve("macosx"), "1,2,6")
+        try configure("iphoneos iphonesimulator", "1,2,6")
+        XCTAssertThrowsError(try resolve("iphonesimulator")) {
+            guard case ProjectError.invalid = $0 else { return XCTFail("Unexpected error \($0)") }
+        }
+        for url in [project, workspace] {
+            let report = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + arguments(url)))
+            let check = try XCTUnwrap(report.checks.first)
+            XCTAssertEqual(check.status, .invalid)
+            XCTAssertEqual(check.stage, .sdk)
+            XCTAssertNotNil(check.origin)
+            XCTAssertTrue(check.detail?.contains("TARGETED_DEVICE_FAMILY") == true)
+        }
+    }
+
+    private func writeFailingPBX(_ project: URL) throws {
+        let pbx = """
+            { rootObject = project; objects = {
+                project = { isa = PBXProject; mainGroup = group; targets = (app); buildConfigurationList = list; };
+                group = { isa = PBXGroup; };
+                list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; }; };
+                app = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application";
+                    buildConfigurationList = list; buildPhases = (script); };
+                script = { isa = PBXShellScriptBuildPhase; name = Relay; shellPath = relative; };
+            }; }
+            """
+        try Data(pbx.utf8).write(to: project.appending(path: "project.pbxproj"))
+    }
+
+    func testStandalonePBXFailureMatchesWorkspaceAndRedactsNames() throws {
+        let (_, project, workspace) = try fixture()
+        try writeFailingPBX(project)
+        func failure(_ url: URL, summary: Bool = false) throws -> WorkspacePreflight.Check {
+            let args = ["inspect", "--preflight"] + arguments(url) + (summary ? ["--summary-only"] : [])
+            let result = try WorkspacePreflight.inspect(Options(args))
+            XCTAssertNil(result.setupFailure)
+            XCTAssertEqual(result.checks.count, 1)
+            return try XCTUnwrap(result.checks.first)
+        }
+        let local = try failure(project)
+        let wrapped = try failure(workspace)
+        XCTAssertEqual(local.destination, wrapped.destination)
+        XCTAssertEqual(local.status, .unsupported)
+        XCTAssertEqual(local.stage, .script)
+        XCTAssertEqual(local.name, "App")
+        XCTAssertEqual(local.scriptNames, ["Relay"])
+        XCTAssertNotNil(local.origin)
+        XCTAssertEqual(local.origin, wrapped.origin)
+        XCTAssertEqual(local.stage, wrapped.stage)
+        XCTAssertEqual(local.status, wrapped.status)
+        XCTAssertEqual(local.scriptNames, wrapped.scriptNames)
+        let shared = try failure(project, summary: true)
+        XCTAssertEqual(shared.origin, local.origin)
+        XCTAssertNil(shared.scriptNames)
+        XCTAssertNil(shared.detail)
+        XCTAssertNil(shared.name)
+
+        for url in [project, workspace] {
+            let args = ["inspect", "--preflight", "--configuration", "Missing"] + arguments(url)
+            let report = try WorkspacePreflight.inspect(Options(args))
+            XCTAssertNil(report.setupFailure)
+            XCTAssertEqual(report.checks.first?.stage, .settings)
+            XCTAssertEqual(report.checks.first?.status, .configuration)
+            XCTAssertEqual(report.checks.first?.scriptNames, ["Relay"])
+        }
+    }
+
+    func testUnknownProjectTargetKeepsApplicationCandidates() throws {
+        let (root, project, _) = try fixture()
+        try writeFailingPBX(project)
+        let options = try Options([
+            "inspect", "--project", project.path, "--target", "Unknown", "--sdk", "iphonesimulator",
+        ])
+        XCTAssertThrowsError(try TuningGraph(options, scratch: root)) {
+            guard case ProjectError.target(let detail, _, _) = $0 else { return XCTFail("Unexpected error \($0)") }
+            XCTAssertEqual(detail, "Could not select \"Unknown\". Application targets: App")
+        }
+    }
+
+    func testAggregateFailureReportsDependencyStageAndRetainsUniqueScripts() throws {
+        let (_, project, workspace) = try fixture()
+        let lint = [
+            "kind": "script", "name": "SwiftLint", "shell": "/bin/sh",
+            "script": #""$SRCROOT/Scripts/run_swiftlint.sh" --reporter xcode"#,
+        ]
+        let aggregate: [String: Any] = ["name": "Lint", "kind": "aggregate", "build-phases": [lint]]
+        let args = ["inspect", "--preflight"] + arguments(workspace)
+        try write(project, ["build-phases": [lint], "dependencies": ["Lint"]], other: [aggregate])
+        let planned = try WorkspacePreflight.inspect(Options(args))
+        XCTAssertTrue(planned.ready)
+        XCTAssertEqual(planned.checks.first?.scriptNames, ["SwiftLint"])
+        XCTAssertEqual(planned.checks.first?.scripts, 1)
+        for phases: [Any] in [[], [lint, "compile-sources"]] {
+            let other: [String: Any] = ["name": "Other", "kind": "aggregate", "build-phases": phases]
+            try write(project, ["dependencies": ["Lint", "Other"]], other: [aggregate, other])
+            let report = try WorkspacePreflight.inspect(Options(args))
+            let failed = try XCTUnwrap(report.checks.first)
+            XCTAssertEqual(failed.stage, .dependencies)
+            XCTAssertEqual(failed.status, .unsupported)
+            XCTAssertEqual(failed.scriptNames, ["SwiftLint"])
+            let shared = try WorkspacePreflight.inspect(Options(args + ["--summary-only"]))
+            XCTAssertNil(shared.checks.first?.scriptNames)
+        }
+    }
+
     func testMultiplatformFamilySelectionPreservesOnlySupportedDevices() throws {
         let (_, project, _) = try fixture()
         func family(_ sdk: String) throws -> String? {

@@ -4,6 +4,18 @@ import XCTest
 @testable import XBB
 
 final class BundleTests: XCTestCase {
+    func testChildIntentActionsFollowBundleLayout() throws {
+        try withFixture { root in
+            let child = root.appending(path: "Widget.appex")
+            let relative = "Metadata.appintents/extract.actionsdata"
+            let flat = try write("flat", relative, in: child)
+            XCTAssertEqual(Compiler.childIntentActions(child), flat)
+            _ = try write("plist", "Contents/Info.plist", in: child)
+            let mac = try write("mac", "Contents/Resources/" + relative, in: child)
+            XCTAssertEqual(Compiler.childIntentActions(child), mac)
+        }
+    }
+
     func testMacBundleCopiesResourcesExpandsPlistAndSigns() throws {
         try withFixture { root in
             let plist = try writePlist(

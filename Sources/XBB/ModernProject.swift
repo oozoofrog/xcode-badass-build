@@ -119,6 +119,16 @@ struct ModernProject {
             packageProducts: declared.products, phases: phases)
     }
 
+    func declaredScripts(in name: String) throws -> [String] {
+        let target = try declaration(name)
+        var scripts = target.scriptNames
+        for dependency in target.dependencies where named[dependency]?["kind"] as? String == "aggregate" {
+            guard let aggregate = try? declaration(dependency) else { continue }
+            for script in aggregate.scriptNames where !scripts.contains(script) { scripts.append(script) }
+        }
+        return scripts
+    }
+
     func inventory(target: String?) throws -> [Project.DeclaredTarget] {
         var pending = target.map { [$0] } ?? names
         var rows = [String: Project.DeclaredTarget]()
@@ -258,12 +268,13 @@ struct ModernProject {
                     context?.stage = .packages
                     let nested = try targetDependencies(aggregate, in: dependency, consent: consent)
                     let aggregatePhases = try phaseSettings(aggregate, consent: consent, context: context)
+                    context?.stage = .dependencies
                     guard aggregatePhases.scripts == [.lint], aggregatePhases.names.isEmpty,
                         nested.isEmpty
                     else {
                         throw ProjectError.unsupported("Aggregate dependency \(dependency)")
                     }
-                    phases.scripts.append(.lint)
+                    if !phases.scripts.contains(.lint) { phases.scripts.append(.lint) }
                 } else if !inputs.children.contains(dependency) {
                     throw ProjectError.unsupported("Non-embedded dependency \(dependency) in \(name)")
                 }

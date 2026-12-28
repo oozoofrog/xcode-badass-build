@@ -60,13 +60,19 @@ extension Compiler {
         return flags
     }
 
+    static func childIntentActions(_ child: URL) -> URL {
+        let usesContents = FileManager.default.fileExists(atPath: child.appending(path: "Contents/Info.plist").path)
+        let root = usesContents ? child.appending(path: "Contents/Resources") : child
+        return root.appending(path: "Metadata.appintents/extract.actionsdata")
+    }
+
     func prepareIntents(in app: URL, built: PreparedBundle, children: [URL]) throws {
         // UUIDs and build dates change on each packaging pass. Intent metadata
         // depends on the executable, plist, resources and child actions instead.
         let files = FileManager.default
         let bundle = bundle(at: app)
-        let actions = children.map { $0.appendingPathComponent("Metadata.appintents/extract.actionsdata") }
-            .filter { files.fileExists(atPath: $0.path) }
+        let dependencies = children.map(Self.childIntentActions)
+        let actions = dependencies.filter { files.fileExists(atPath: $0.path) }
         // Binary property lists have unstable dictionary ordering.
         let info = try PropertyListSerialization.propertyList(
             from: Data(contentsOf: bundle.infoPlistURL), format: nil)
@@ -96,7 +102,7 @@ extension Compiler {
             if runner.verbose { print("[reuse intents] \(target.name)") }
             return
         }
-        try extractIntents(in: app, generated: built.resources.generated, children: children)
+        try extractIntents(in: app, generated: built.resources.generated, dependencies: dependencies)
         let metadata = bundle.resourceRoot.appendingPathComponent("Metadata.appintents")
         var trainingKey: String?
         if tools.sdk != .watchsimulator, files.fileExists(atPath: metadata.path) {
@@ -117,7 +123,7 @@ extension Compiler {
         try Record(input: input, output: fingerprint([cache]), trainingKey: trainingKey).write(to: stamp)
     }
 
-    private func extractIntents(in app: URL, generated: [URL], children: [URL]) throws {
+    private func extractIntents(in app: URL, generated: [URL], dependencies: [URL]) throws {
         let dir = work.appendingPathComponent("objects")
         let scratch = work.appendingPathComponent("intent-metadata")
         try resetDirectory(scratch)
@@ -131,8 +137,7 @@ extension Compiler {
             $0.pathExtension == "swiftconstvalues"
         }
         guard !inputs.isEmpty else { throw BuildError("Missing AppIntents compiler output for \(target.name)") }
-        let deps = children.map { $0.appendingPathComponent("Metadata.appintents/extract.actionsdata") }
-        let refs = try list("metadata.txt", deps)
+        let refs = try list("metadata.txt", dependencies)
         let id = settings["PRODUCT_BUNDLE_IDENTIFIER"] ?? ""
         let bundle = bundle(at: app)
         let family =
