@@ -19,6 +19,7 @@ struct BundleBuilder {
     var intents: [IntentOutput] = []
     var copies: [ResourceCopy] = []
     var modelVersions: [URL: String] = [:]
+    var codegenModels = Set<URL>()
 
     private struct Platform {
         let supportedPlatform: String
@@ -215,7 +216,7 @@ struct BundleBuilder {
 
     func prepareSymbols() throws -> [URL] {
         var generated = try prepareAssetSymbols()
-        for input in resources where CoreDataModel.accepts(input) {
+        for input in resources where codegenModels.contains(input) {
             generated += try generatedSources(excluding: generated) { scratch in
                 try processModel(input, to: scratch, generate: true)
             }
@@ -545,7 +546,7 @@ struct BundleBuilder {
         }
     }
 
-    private func value(_ key: String) -> String? {
+    func value(_ key: String) -> String? {
         guard let value = settings[key], !value.isEmpty else { return nil }
         return value
     }

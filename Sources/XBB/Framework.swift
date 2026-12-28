@@ -11,12 +11,12 @@ struct FrameworkSignature: Codable, Sendable {
 
 extension Project {
     static func validateFramework(
-        settings: [String: String], sources: [URL], dependencies: [String], packages: [LocalProduct]
+        settings: [String: String], hasSources: Bool, dependencies: [String], packages: [LocalProduct]
     ) throws {
         guard dependencies.isEmpty, packages.isEmpty else {
             throw ProjectError.unsupported("Framework builds require a standalone target")
         }
-        guard !sources.isEmpty else {
+        guard hasSources else {
             throw ProjectError.unsupported("Framework builds require source files")
         }
         guard let product = settings["PRODUCT_NAME"], !product.isEmpty,

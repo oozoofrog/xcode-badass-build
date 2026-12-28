@@ -373,6 +373,7 @@ final class WorkspaceGraphTests: XCTestCase {
             "Client", "Client.app", type: "application", phases: "src,copy",
             objects: sources + """
                 copy = { isa = PBXCopyFilesBuildPhase; files = (core,shim,vendor);
+                    dstPath = "_StaticXCFrameworkDependencies/Client";
                     buildActionMask = 8; dstSubfolderSpec = 16; runOnlyForDeploymentPostprocessing = 1; };
                 core = { isa = PBXBuildFile; fileRef = first; };
                 shim = { isa = PBXBuildFile; fileRef = second; };
@@ -424,6 +425,7 @@ final class WorkspaceGraphTests: XCTestCase {
                 "Client", "Client.app", type: "application", phases: "src,copy",
                 objects: sources + """
                     copy = { isa = PBXCopyFilesBuildPhase; name = Dependencies; files = (dep);
+                        dstPath = "_StaticXCFrameworkDependencies/Client";
                         buildActionMask = \(mask); dstSubfolderSpec = \(folder);
                         runOnlyForDeploymentPostprocessing = \(deployment); };
                     dep = { isa = PBXBuildFile; fileRef = ref; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
@@ -449,6 +451,38 @@ final class WorkspaceGraphTests: XCTestCase {
                 try Data("print(0)".utf8).write(to: unavailable.projects[0].root.appending(path: "Source.swift"))
                 let failed = try unavailable.preflight(options)
                 XCTAssertEqual(failed.checks.map(\.status), [.unsupported, .blocked])
+                let badSettings = core.replacingOccurrences(
+                    of: "MACH_O_TYPE = staticlib", with: #"MACH_O_TYPE = "$(MACH_O_TYPE)""#)
+                let unresolved = try workspace(["Client": client, "Core": badSettings])
+                try Data("print(0)".utf8).write(to: unresolved.projects[0].root.appending(path: "Source.swift"))
+                let blocked = try unresolved.preflight(options)
+                XCTAssertEqual(blocked.checks.first?.stage, .settings, blocked.review)
+                XCTAssertEqual(blocked.checks.last?.status, .blocked, blocked.review)
+            }
+        }
+    }
+
+    func testWorkspaceLinkSettingsAndStaticFrameworkStrength() throws {
+        let product = URL(fileURLWithPath: "/products/Core.framework")
+        for flag in ["", "Weak", "Weak, Unknown"] {
+            let objects = link("Core.framework").replacingOccurrences(
+                of: "fileRef = ref;", with: "fileRef = ref; settings = { ATTRIBUTES = (\(flag)); };")
+            let client = project("Client", "Client.app", type: "application", phases: "link", objects: objects)
+            let graph = try workspace(["Client": client])
+            let context = PlanContext()
+            func load(_ isStatic: Bool) throws -> BuildTarget {
+                let inputs = WorkspaceInputs(products: ["file": product], staticProducts: isStatic ? [product] : [])
+                let targets = try graph.projects[0].buildTargets(
+                    named: "Client", configuration: "Debug", sdk: "iphonesimulator", sdkRoot: nil,
+                    sdkVersion: nil, workspace: inputs, context: context)
+                return try XCTUnwrap(targets.first)
+            }
+            if flag.contains("Unknown") {
+                XCTAssertThrowsError(try load(false))
+                XCTAssertEqual(context.stage, .fileSettings)
+            } else {
+                XCTAssertEqual(try load(true).linkage.framework("Core"), ["-framework", "Core"])
+                XCTAssertEqual(try load(false).linkage.weakInputs, flag.isEmpty ? [] : ["Core.framework"])
             }
         }
     }

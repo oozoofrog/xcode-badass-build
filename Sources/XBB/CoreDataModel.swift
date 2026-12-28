@@ -5,11 +5,40 @@ enum CoreDataModel {
         ["xcdatamodel", "xcdatamodeld"].contains(url.pathExtension)
     }
 
+    // All reference kinds converge here, including synchronized and resource-only models.
+    static func validate(_ url: URL, selected: String? = nil) throws -> String? {
+        let invalid = ProjectError.invalid("Invalid Core Data model \(url.lastPathComponent)")
+        func require(_ item: URL, type: FileAttributeType) throws {
+            guard (try? FileManager.default.attributesOfItem(atPath: item.path)[.type] as? FileAttributeType) == type
+            else { throw invalid }
+        }
+        func checkModel(_ package: URL) throws {
+            try require(package, type: .typeDirectory)
+            try require(package.appending(path: "contents"), type: .typeRegular)
+        }
+        guard url.pathExtension == "xcdatamodeld" else {
+            try checkModel(url)
+            return nil
+        }
+        try require(url, type: .typeDirectory)
+        let entries = try FileManager.default.contentsOfDirectory(atPath: url.path)
+        let versions = entries.filter { $0.hasSuffix(".xcdatamodel") }
+        for name in versions { try checkModel(url.appending(path: name)) }
+        if entries.contains(".xccurrentversion") {
+            try require(url.appending(path: ".xccurrentversion"), type: .typeRegular)
+        }
+        let marker = try currentVersion(at: url)
+        guard let version = selected ?? marker ?? (versions.count == 1 ? versions.first : nil),
+            versions.contains(version), marker == nil || marker == version
+        else { throw ProjectError.invalid("Missing or invalid current version for \(url.lastPathComponent)") }
+        return version
+    }
+
     static func currentVersion(at url: URL) throws -> String? {
         let file = url.appending(path: ".xccurrentversion")
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil)
-        guard let value = (info as? [String: Any])?["_XCCurrentVersionName"] as? String,
+        guard let info = try? PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil),
+            let value = (info as? [String: Any])?["_XCCurrentVersionName"] as? String,
             value.hasSuffix(".xcdatamodel"), try component(value) == value
         else { throw ProjectError.invalid("Invalid .xccurrentversion in \(url.lastPathComponent)") }
         return value
@@ -32,13 +61,11 @@ extension Project {
             else { throw invalid }
             versions[id] = name
         }
-        let marker = try CoreDataModel.currentVersion(at: url)
-        if let id = try group.string("currentVersion") {
-            guard let name = versions[id], marker == nil || marker == name else { throw invalid }
+        let selected = try group.string("currentVersion").map { id in
+            guard let name = versions[id] else { throw invalid }
             return name
         }
-        guard let name = marker ?? (children.count == 1 ? versions.values.first : nil),
-            versions.values.contains(name)
+        guard let name = try CoreDataModel.validate(url, selected: selected), versions.values.contains(name)
         else { throw invalid }
         return name
     }
@@ -62,41 +89,47 @@ extension BundleBuilder {
         var scratch: URL?
         defer { if let scratch { try? files.removeItem(at: scratch) } }
         // momc reads the marker, not the PBX object. Never modify the user's model package.
-        if input.pathExtension == "xcdatamodeld", let current = modelVersions[input],
-            try CoreDataModel.currentVersion(at: input) == nil
-        {
-            let directory = work.appending(path: UUID().uuidString)
-            try mkdir(directory)
-            scratch = directory
-            source = directory.appending(path: input.lastPathComponent)
-            try files.copyItem(at: input, to: source)
-            try PropertyListSerialization.data(
-                fromPropertyList: ["_XCCurrentVersionName": current], format: .xml, options: 0
-            ).write(to: source.appending(path: ".xccurrentversion"))
+        if input.pathExtension == "xcdatamodeld" {
+            guard let current = modelVersions[input] else {
+                throw BuildError("Missing planned current version for \(input.lastPathComponent)")
+            }
+            if let marker = try CoreDataModel.currentVersion(at: input) {
+                guard marker == current else {
+                    throw BuildError("Changed current version for \(input.lastPathComponent)")
+                }
+            } else {
+                let directory = work.appending(path: UUID().uuidString)
+                try mkdir(directory)
+                scratch = directory
+                source = directory.appending(path: input.lastPathComponent)
+                try files.copyItem(at: input, to: source)
+                try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: source.path)
+                try PropertyListSerialization.data(
+                    fromPropertyList: ["_XCCurrentVersionName": current], format: .xml, options: 0
+                ).write(to: source.appending(path: ".xccurrentversion"))
+            }
         }
         try run(
             "/usr/bin/xcrun",
             [
                 "--sdk", sdk, "momc", "--action", generate ? "generate" : "compile", "--sdkroot", root,
-                "--\(deployment)-deployment-target", minimumOS, "--module", settings["PRODUCT_MODULE_NAME"] ?? product,
-                "--swift-version", settings["SWIFT_VERSION"] ?? "5.0", source.path, output.path,
+                "--\(deployment)-deployment-target", minimumOS, "--module", value("PRODUCT_MODULE_NAME") ?? product,
+                "--swift-version", value("SWIFT_VERSION") ?? "5.0", source.path, output.path,
             ])
         if generate {
             let children = try files.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
             guard children.allSatisfy({ $0.pathExtension == "swift" }) else {
                 throw BuildError("Expected Swift model code generation for \(input.lastPathComponent)")
             }
-        } else if input.pathExtension == "xcdatamodeld" {
-            if let current = try CoreDataModel.currentVersion(at: source) {
-                let version = (current as NSString).deletingPathExtension
-                let info = try PropertyListSerialization.propertyList(
-                    from: Data(contentsOf: output.appending(path: "VersionInfo.plist")), format: nil)
-                guard (info as? [String: Any])?["NSManagedObjectModel_CurrentVersionName"] as? String == version,
-                    files.fileExists(atPath: output.appending(path: version + ".mom").path)
-                else { throw BuildError("Missing compiled model version \(version)") }
-                try files.copyItem(
-                    at: source.appending(path: ".xccurrentversion"), to: output.appending(path: ".xccurrentversion"))
-            }
+        } else if let current = modelVersions[input] {
+            let version = (current as NSString).deletingPathExtension
+            let info = try PropertyListSerialization.propertyList(
+                from: Data(contentsOf: output.appending(path: "VersionInfo.plist")), format: nil)
+            guard (info as? [String: Any])?["NSManagedObjectModel_CurrentVersionName"] as? String == version,
+                files.fileExists(atPath: output.appending(path: version + ".mom").path)
+            else { throw BuildError("Missing compiled model version \(version)") }
+            try files.copyItem(
+                at: source.appending(path: ".xccurrentversion"), to: output.appending(path: ".xccurrentversion"))
         }
     }
 }

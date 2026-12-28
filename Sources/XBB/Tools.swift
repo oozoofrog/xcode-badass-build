@@ -31,6 +31,7 @@ func words(_ text: String) throws -> [String] {
 }
 
 struct Runner: Sendable {
+    @TaskLocal static var fallbackTrace: BuildTrace?
     let directory: URL
     let verbose: Bool
     var trace: BuildTrace?
@@ -73,7 +74,7 @@ struct Runner: Sendable {
         try process.run()
         let data = pipe?.fileHandleForReading.readDataToEndOfFile()
         done.wait()
-        trace?.finished(
+        (trace ?? Self.fallbackTrace)?.finished(
             script ? "script" : command, arguments: arguments, target: traceID, since: start,
             status: process.terminationStatus)
         let tool = URL(fileURLWithPath: command).lastPathComponent

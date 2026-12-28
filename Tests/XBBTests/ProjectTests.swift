@@ -38,6 +38,26 @@ final class ProjectTests: XCTestCase {
         }
     }
 
+    func testWeakStaticDependencyUsesScheduledArchiveAndRejectsDistribution() throws {
+        try fixture(
+            libraryPath: "subdir/CustomCore.a", frameworkFiles: "weakBuild",
+            extraObjects:
+                "weakBuild = { isa = PBXBuildFile; fileRef = libProduct; settings = { ATTRIBUTES = (Weak); }; };"
+        ) { project, _ in
+            let targets = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")
+            XCTAssertEqual(targets.map(\.name), ["Core", "Example App"])
+            XCTAssertEqual(targets.last?.dependencies, ["Core"])
+            XCTAssertEqual(targets.last?.linkage.weakInputs, [])
+            XCTAssertThrowsError(
+                try Project.load(
+                    project, target: nil, configuration: "Debug", sdk: "macosx",
+                    overrides: ["BUILD_LIBRARY_FOR_DISTRIBUTION": "YES"])
+            ) {
+                XCTAssertTrue(String(describing: $0).contains("BUILD_LIBRARY_FOR_DISTRIBUTION for static library Core"))
+            }
+        }
+    }
+
     func testLoadsClassicPhasesSettingsAndLocalLibraries() throws {
         try fixture { project, root in
             let targets = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")
@@ -451,6 +471,7 @@ final class ProjectTests: XCTestCase {
         otherType: String? = nil,
         otherPhases: String = "",
         libraryFields: String = "",
+        libraryPath: String = "libCore.a",
         projectFields: String = "",
         groupChildren: String = "",
         frameworkFiles: String = "appKitBuild, libBuild",
@@ -481,7 +502,7 @@ final class ProjectTests: XCTestCase {
                     core = { isa = PBXFileReference; sourceTree = SOURCE_ROOT; path = Core.c; };
                     appKit = { isa = PBXFileReference; sourceTree = SDKROOT; path = System/Library/Frameworks/AppKit.framework; };
                     appProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = "Example App.app"; };
-                    libProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = libCore.a; };
+                    libProduct = { isa = PBXFileReference; sourceTree = BUILT_PRODUCTS_DIR; path = \(libraryPath); };
                     app = { isa = PBXNativeTarget; name = "Example App"; productType = "com.apple.product-type.application"; productReference = appProduct; buildConfigurationList = appList; buildPhases = (\(appPhases)); \(appFields) };
                     lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static"; productReference = libProduct; buildConfigurationList = libList; buildPhases = (libSources); \(libraryFields) };
                     other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.\(otherType ?? "application")"; buildConfigurationList = appList; buildPhases = (\(otherPhases)); };

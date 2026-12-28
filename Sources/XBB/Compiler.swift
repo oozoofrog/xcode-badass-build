@@ -52,7 +52,6 @@ struct Artifact {
     var headers: URL?
     var binaryLinks: [BinarySlice] = []
     var linkage = Linkage()
-    var archiveName: String?
 }
 
 struct Compiler {
@@ -313,7 +312,7 @@ struct Compiler {
             return Artifact(
                 binary: binary, module: module, signature: output, moduleKey: moduleKey,
                 frameworks: target.frameworkNames, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
-                headers: headers, binaryLinks: binaryLinks, linkage: target.linkage, archiveName: "lib\(product).a")
+                headers: headers, binaryLinks: binaryLinks, linkage: target.linkage)
         }
         var link = frameworkPaths
         if !archive {
@@ -328,13 +327,16 @@ struct Compiler {
             var linkage = target.linkage
             for dependency in linkedStaticFrameworks { linkage.merge(dependency.linkage) }
             for library in libraries { linkage.merge(library.linkage) }
-            link += libraries.reversed().flatMap { linkage.file($0.binary, product: $0.archiveName) }
+            link += libraries.reversed().map(\.binary.path)
             link += binaryLinks.filter { !$0.framework }.flatMap { linkage.file($0.binary) }
             let local = frameworkLinks.map { $0.deletingPathExtension().lastPathComponent }
             let frameworks = Set(linkTargets.flatMap(\.frameworkNames) + libraries.flatMap(\.frameworks) + local)
             link += frameworks.sorted().flatMap(linkage.framework)
             var sdkLibraries = Set(linkTargets.flatMap(\.sdkLibraries) + libraries.flatMap(\.sdkLibraries))
-            if usesCxx { sdkLibraries.insert("c++") }
+            if usesCxx {
+                sdkLibraries.insert("c++")
+                linkage.record("-lc++", weak: false)
+            }
             link += sdkLibraries.sorted().flatMap(linkage.library)
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
             link += linker.arguments
@@ -575,7 +577,7 @@ struct Compiler {
                 try await job.run(
                     driver: tools.bin.appending(path: "swiftc").path, runner: runner, compile: args,
                     emit: flags + sourceArgs, reuse: reuseGraph)
-            } else if whole && cacheable && !archive && swift.count <= 128
+            } else if whole && cacheable && !archive && !distributesModule && swift.count <= 128
                 && !args.contains(where: { $0.hasPrefix("@/") })
             {
                 try runWholeApp(args, sources: swift, binary: binary, module: module)

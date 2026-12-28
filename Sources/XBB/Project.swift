@@ -45,8 +45,13 @@ struct BuildTarget: Sendable {
     let sources: [URL]
     let resources: [URL]
     var modelVersions: [URL: String] = [:]
-    // Keep PBX-only selections in resource order so cache keys remain relocatable.
-    var modelSelections: [String] { modelVersions.isEmpty ? [] : resources.map { modelVersions[$0] ?? "" } }
+    var codegenModels = Set<URL>()
+    // A phase-only move changes generated sources even when the package bytes are unchanged.
+    var modelSelections: [String] {
+        resources.filter(CoreDataModel.accepts).flatMap {
+            [modelVersions[$0] ?? "", codegenModels.contains($0) ? "generate" : "compile"]
+        }
+    }
     var copies: [ResourceCopy] = []
     var resourceInputs: [URL] { resources + copies.map(\.source) }
     let frameworks: [String]
@@ -333,9 +338,13 @@ struct Project {
                     (settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty
                 else { throw ProjectError.unsupported("Only resource-only bundles can be built") }
             }
+            if current.isStaticLibrary, settings["BUILD_LIBRARY_FOR_DISTRIBUTION"] == "YES" {
+                throw ProjectError.unsupported("BUILD_LIBRARY_FOR_DISTRIBUTION for static library \(current.name)")
+            }
             if current.isFramework {
                 try Self.validateFramework(
-                    settings: settings, sources: inputs.sources, dependencies: dependencies, packages: packages)
+                    settings: settings, hasSources: !inputs.sources.isEmpty || !inputs.codegenModels.isEmpty,
+                    dependencies: dependencies, packages: packages)
             }
             for dependency in dependencies { try visit(dependency) }
             result.append(
@@ -344,7 +353,7 @@ struct Project {
                     settings: settings,
                     sources: unique(inputs.sources, by: \.path),
                     resources: unique(inputs.resources, by: \.path),
-                    modelVersions: inputs.modelVersions,
+                    modelVersions: inputs.modelVersions, codegenModels: inputs.codegenModels,
                     copies: inputs.copies,
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
@@ -414,6 +423,11 @@ struct Project {
             resolver.assign(.scalar(sdk + sdkVersion), to: "SDK_NAME")
         }
         var settings = try resolver.resolve()
+        if settings["PRODUCT_MODULE_NAME"]?.isEmpty == true {
+            settings["PRODUCT_MODULE_NAME"] = BuildSettings.substitute(
+                "$(PRODUCT_NAME:c99extidentifier)", values: settings)
+        }
+        if settings["SWIFT_VERSION"]?.isEmpty == true { settings.removeValue(forKey: "SWIFT_VERSION") }
         if let scriptRoot,
             try target.ids("buildPhases").contains(where: { try object($0).isa == "PBXShellScriptBuildPhase" })
         {
@@ -644,9 +658,8 @@ struct Project {
                     (folder == "16"
                         && zip(files, paths).allSatisfy { id, url in
                             url.pathExtension == "bundle" || installOnly.contains(id)
-                                || (workspace.staticProducts.contains(url)
-                                    && (path.isEmpty || url.pathExtension == "framework"))
-                                || (path.isEmpty && workspace.unresolvedInstallFiles.contains(id))
+                                || workspace.staticProducts.contains(url)
+                                || workspace.unresolvedInstallFiles.contains(id)
                         })
                         || (path.isEmpty && installOnly.count == files.count)
                 {
@@ -704,18 +717,30 @@ struct Project {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
                 guard try buildFile.applies(to: settings["PLATFORM_NAME"] ?? "") else { continue }
                 let attributes = try buildFile.dictionary("settings")
-                let weak =
-                    phase.isa == "PBXFrameworksBuildPhase" && attributes.count == 1
-                    && attributes["ATTRIBUTES"] as? [String] == ["Weak"]
+                let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
+                let weak: Bool
+                if phase.isa == "PBXFrameworksBuildPhase" {
+                    context?.stage = .fileSettings
+                    let flags = try perFileSettings.ids("ATTRIBUTES")
+                    guard attributes.keys.allSatisfy({ $0 == "ATTRIBUTES" }), flags.isEmpty || flags == ["Weak"] else {
+                        throw ProjectError.unsupported("Per-file build settings on \(buildFileID) in \(target.name)")
+                    }
+                    weak = !flags.isEmpty
+                    context?.stage = .links
+                } else {
+                    weak = false
+                }
                 if let url = resolved[buildFileID] {
-                    guard weak || !buildFile.hasContent("settings"), !filter.excludes(url.lastPathComponent) else {
+                    guard phase.isa == "PBXFrameworksBuildPhase" || !buildFile.hasContent("settings"),
+                        !filter.excludes(url.lastPathComponent)
+                    else {
                         throw ProjectError.unsupported("Filtered or customized workspace product in \(target.name)")
                     }
-                    if phase.isa == "PBXFrameworksBuildPhase" {
-                        result.linkage.record(url.lastPathComponent, weak: weak)
-                    }
                     switch (phase.isa, url.pathExtension) {
-                    case ("PBXFrameworksBuildPhase", "framework"): result.linkedFrameworks.append(url)
+                    case ("PBXFrameworksBuildPhase", "framework"):
+                        result.linkage.record(
+                            url.lastPathComponent, weak: weak && !workspace.staticProducts.contains(url))
+                        result.linkedFrameworks.append(url)
                     case ("PBXFrameworksBuildPhase", "a"): break  // Linked from the scheduled archive artifact.
                     case ("PBXResourcesBuildPhase", "bundle"): result.resources.append(url)
                     default: throw ProjectError.unsupported("Unexpected workspace product \(url.lastPathComponent)")
@@ -741,7 +766,6 @@ struct Project {
                     result.modelVersions[url] = version
                     input = url
                 }
-                let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
                 if phase.isa == "PBXHeadersBuildPhase" {
                     guard let input, attributes.keys.allSatisfy({ $0 == "ATTRIBUTES" }) else {
                         throw ProjectError.unsupported("Header reference in \(target.name)")
@@ -785,7 +809,10 @@ struct Project {
                         throw ProjectError.unsupported("Source reference \(ref.isa) in \(target.name)")
                     }
                     if url.pathExtension == "docc" { continue }
-                    if Metal.isSource(url) || url.pathExtension == "xcassets" || CoreDataModel.accepts(url) {
+                    if CoreDataModel.accepts(url) {
+                        result.codegenModels.insert(url)
+                        result.resources.append(url)
+                    } else if Metal.isSource(url) || url.pathExtension == "xcassets" {
                         result.resources.append(url)
                     } else if Self.sourceExtensions.contains(url.pathExtension)
                         || (acceptsIntents && url.pathExtension == "intentdefinition")
@@ -813,15 +840,11 @@ struct Project {
                             throw ProjectError.unsupported(
                                 "Linked target \(library.name) has product type \(library.productType)")
                         }
-                        if let path = try ref.string("path") {
-                            result.linkage.record(path, weak: weak)
-                        } else if weak {
-                            throw ProjectError.unsupported("Missing archive name for weak link in \(target.name)")
-                        }
+                        // Static libraries are linked by their scheduled artifact, regardless of PBX product spelling.
                         result.linkedTargets.append(owner)
                     } else if let slice = try binarySlice(ref, settings: settings) {
                         let key = slice.framework ? slice.library.lastPathComponent : slice.binary.path
-                        result.linkage.record(key, weak: weak)
+                        result.linkage.record(key, weak: weak && slice.dynamic)
                         result.binaryLinks.append(slice)
                     } else {
                         switch try SDKLink.resolve(
@@ -854,9 +877,14 @@ struct Project {
             )
             result.sources.append(contentsOf: inferred.sources)
             result.resources.append(contentsOf: inferred.resources)
+            result.codegenModels.formUnion(inferred.codegenModels)
             result.copies.append(contentsOf: inferred.copies)
             result.headers.append(contentsOf: inferred.headers)
             result.clangFlags.merge(inferred.clangFlags) { _, new in new }
+        }
+        for url in result.resources where CoreDataModel.accepts(url) && result.modelVersions[url] == nil {
+            context?.stage = result.codegenModels.contains(url) ? .sources : .resources
+            result.modelVersions[url] = try CoreDataModel.validate(url)
         }
         context?.stage = .sources
         if target.isAppExtension, !result.sources.contains(where: { $0.pathExtension == "swift" }) {
@@ -1094,6 +1122,9 @@ struct Project {
                 {
                     throw ProjectError.unsupported("Synchronized file type of \(path) in \(target.name)")
                 } else if Self.resourcePackages.contains(fileExtension) || values.isDirectory != true {
+                    if CoreDataModel.accepts(url), !target.isResourceBundle, phase?.isa != "PBXResourcesBuildPhase" {
+                        result.codegenModels.insert(url)
+                    }
                     result.resources.append(url)
                 } else {
                     guard values.isSymbolicLink != true else {
@@ -1232,6 +1263,7 @@ private struct BuildInputs {
     var sources: [URL] = []
     var resources: [URL] = []
     var modelVersions: [URL: String] = [:]
+    var codegenModels = Set<URL>()
     var copies: [ResourceCopy] = []
     var frameworks: [String] = []
     var sdkLibraries: [String] = []

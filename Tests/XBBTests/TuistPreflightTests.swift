@@ -23,11 +23,12 @@ final class TuistPreflightTests: XCTestCase {
                 ]))
         }
 
-        func options(_ mode: String = "incremental") throws -> Options {
-            try Options([
-                "build", "--project", project.path, "--target", "SampleKit", "--sdk", "iphonesimulator",
-                "--build-dir", root.appending(path: "products").path, "--mode", mode, "--no-profile",
-            ])
+        func options(_ mode: String = "incremental", extra: [String] = []) throws -> Options {
+            try Options(
+                [
+                    "build", "--project", project.path, "--target", "SampleKit", "--sdk", "iphonesimulator",
+                    "--build-dir", root.appending(path: "products").path, "--mode", mode, "--no-profile",
+                ] + extra)
         }
     }
 
@@ -62,7 +63,10 @@ final class TuistPreflightTests: XCTestCase {
             XCTAssertEqual(failed.checks.first?.stage, .script, failed.review)
         }
         for key in ["FULL_PRODUCT_NAME", "WRAPPER_NAME", "EXECUTABLE_NAME"] {
-            var env = [key: "Kit.framework", "CONFIGURATION": "Debug"]
+            var env = [
+                key: "Kit.framework", "CONFIGURATION": "Debug",
+                "DWARF_DSYM_FOLDER_PATH": "", "DWARF_DSYM_FILE_NAME": "",
+            ]
             ScriptPhase.configure(&env, root: f.root)
             XCTAssertEqual(env["DWARF_DSYM_FILE_NAME"], "Kit.framework.dSYM")
             XCTAssertEqual(env["DWARF_DSYM_FOLDER_PATH"], f.root.appending(path: "Build/Debug").path)
@@ -73,6 +77,28 @@ final class TuistPreflightTests: XCTestCase {
         ScriptPhase.configure(&custom, root: f.root)
         XCTAssertEqual(custom["DWARF_DSYM_FOLDER_PATH"], f.root.path + "/symbols")
         XCTAssertEqual(custom["DWARF_DSYM_FILE_NAME"], "custom")
+    }
+
+    @MainActor func testPostScriptStagesDSYMSubdirectory() async throws {
+        let f = try fixture()
+        let text = FrameworkTests.project.replacingOccurrences(of: "sources, links", with: "sources, links, script")
+            .replacingOccurrences(
+                of: "DEFINES_MODULE = YES;",
+                with: #"DEFINES_MODULE = YES; DWARF_DSYM_FOLDER_PATH = "$(CONFIGURATION_BUILD_DIR)/symbols";"#
+            )
+            .replacingOccurrences(
+                of: "x = {isa",
+                with: #"""
+                    script = {isa = PBXShellScriptBuildPhase;
+                        shellScript = "test \"$DWARF_DSYM_FOLDER_PATH\" = \"$TARGET_BUILD_DIR/symbols\""; };
+                    x = {isa
+                    """#)
+        try f.write(text)
+        let trace = BuildTrace(["SampleKit"])
+        var options = try f.options(extra: ["--allow-scripts"])
+        options.trace = trace
+        _ = try await build(options)
+        XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "script" }.count, 1)
     }
 
     @MainActor func testDistributionBuildInstallsBothInterfacesAndInvalidatesCache() async throws {
@@ -87,7 +113,13 @@ final class TuistPreflightTests: XCTestCase {
                         """)
                 let check = try f.inspect(pbx)
                 XCTAssertTrue(check.ready, check.review)
-                let framework = try await build(f.options(mode))
+                var options = try f.options(mode)
+                let trace = BuildTrace(["SampleKit"])
+                options.trace = trace
+                let framework = try await build(options)
+                if mode == "whole", value == "YES" {
+                    XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "swiftc" }.count, 1)
+                }
                 let module = framework.appending(path: "Modules/SampleKit.swiftmodule")
                 for ext in ["swiftinterface", "private.swiftinterface"] {
                     let file = module.appending(path: SDK.iphonesimulator.triple("") + "." + ext)
@@ -168,6 +200,149 @@ final class TuistPreflightTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     }
 
+    private func modelProject(sync: Bool = false, resource: Bool = false, onlyModel: Bool = false) -> String {
+        let sources = onlyModel ? "model" : (sync || resource ? "x" : "x, model")
+        let target = sync ? "fileSystemSynchronizedGroups = (folder); " : ""
+        return FrameworkTests.project
+            .replacingOccurrences(
+                of: "buildPhases = (sources, links)", with: target + "buildPhases = (sources, links, res)"
+            )
+            .replacingOccurrences(of: "files = (x)", with: "files = (\(sources))")
+            .replacingOccurrences(
+                of: "x = {isa",
+                with: """
+                    res = {isa = PBXResourcesBuildPhase; files = (\(resource ? "model" : "")); };
+                    folder = {isa = PBXFileSystemSynchronizedRootGroup; path = Models; };
+                    model = {isa = PBXBuildFile; fileRef = ref; };
+                    ref = {isa = PBXFileReference; path = Models/Store.xcdatamodeld; };
+                    x = {isa
+                    """)
+    }
+
+    private func writeVersion(_ store: URL, name: String = "A", language: String = "Swift") throws {
+        let package = store.appending(path: name + ".xcdatamodel")
+        try mkdir(package)
+        let xml = """
+            <model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" sourceLanguage="\(language)">
+            <entity name="Item" representedClassName="Item" syncable="YES" codeGenerationType="class">
+            <attribute name="name" optional="YES" attributeType="String"/></entity></model>
+            """
+        try Data(xml.utf8).write(to: package.appending(path: "contents"))
+    }
+
+    @MainActor func testResourceOnlyModelCompilesWithoutGeneratingClassesAndPhaseMoveInvalidatesCache() async throws {
+        let f = try fixture()
+        let store = f.root.appending(path: "Models/Store.xcdatamodeld")
+        var options = try f.options()
+        let trace = BuildTrace(["SampleKit"])
+        options.trace = trace
+        try writeVersion(store, language: "Objective-C")
+        let resources = modelProject(resource: true)
+        let preflight = try f.inspect(resources)
+        XCTAssertTrue(preflight.ready, preflight.review)
+        let product = try await build(options)
+        XCTAssertFalse(try Data(contentsOf: product.appending(path: "Store.momd/A.mom")).isEmpty)
+        XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "momc" }.count, 1)
+        try writeVersion(store)
+        _ = try await build(options)
+        XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "momc" }.count, 2)
+        try f.write(modelProject())
+        _ = try await build(options)
+        XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "momc" }.count, 4)
+        try f.write(resources)
+        _ = try await build(options)
+        XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "momc" }.count, 5)
+    }
+
+    func testSynchronizedModelFollowsExplicitPhaseMembership() throws {
+        let f = try fixture()
+        try writeVersion(f.root.appending(path: "Models/Store.xcdatamodeld"))
+        for phase in ["sources", "res"] {
+            let text = modelProject(sync: true).replacingOccurrences(
+                of: "path = Models; };",
+                with: """
+                    path = Models; exceptions = (excluded, member); };
+                    excluded = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; target = kit;
+                        membershipExceptions = (Store.xcdatamodeld); };
+                    member = {isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet; buildPhase = \(phase);
+                        membershipExceptions = (Store.xcdatamodeld); };
+                    """)
+            try f.write(text)
+            let planned = try XCTUnwrap(
+                Project.load(f.project, target: "SampleKit", configuration: "Debug", sdk: "iphonesimulator").first)
+            XCTAssertEqual(planned.resources.map(\.lastPathComponent), ["Store.xcdatamodeld"])
+            XCTAssertEqual(planned.codegenModels.count, phase == "sources" ? 1 : 0)
+        }
+    }
+
+    @MainActor func testModelOnlyFrameworkCanGenerateFromReadOnlySingleVersion() async throws {
+        let f = try fixture()
+        let store = f.root.appending(path: "Models/Store.xcdatamodeld")
+        try writeVersion(store)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.path) }
+        let text = modelProject(onlyModel: true).replacingOccurrences(
+            of: "DEFINES_MODULE = YES;", with: #"DEFINES_MODULE = YES; PRODUCT_MODULE_NAME = ""; SWIFT_VERSION = "";"#)
+        let preflight = try f.inspect(text)
+        XCTAssertTrue(preflight.ready, preflight.review)
+        let product = try await build(f.options())
+        XCTAssertEqual(try CoreDataModel.currentVersion(at: product.appending(path: "Store.momd")), "A.xcdatamodel")
+        XCTAssertNil(try CoreDataModel.currentVersion(at: store))
+        XCTAssertFalse(try Data(contentsOf: product.appending(path: "SampleKit")).isEmpty)
+    }
+
+    @MainActor func testFileAndSynchronizedModelsRequireValidUnambiguousVersions() async throws {
+        for sync in [false, true] {
+            let f = try fixture()
+            let store = f.root.appending(path: "Models/Store.xcdatamodeld")
+            let marker = store.appending(path: ".xccurrentversion")
+            let text = modelProject(sync: sync)
+            try writeVersion(store)
+            try writeVersion(store, name: "B")
+            let valid = try PropertyListSerialization.data(
+                fromPropertyList: ["_XCCurrentVersionName": "A.xcdatamodel"], format: .xml, options: 0)
+            for data in [nil, Data("broken".utf8), valid] {
+                if let data { try data.write(to: marker) }
+                if data == valid {
+                    try FileManager.default.removeItem(at: store.appending(path: "B.xcdatamodel/contents"))
+                }
+                let check = try f.inspect(text)
+                XCTAssertEqual(check.checks.first?.status, .invalid, check.review)
+                XCTAssertEqual(check.checks.first?.stage, .sources, check.review)
+                do {
+                    _ = try await build(f.options())
+                    XCTFail("Accepted invalid model")
+                } catch ProjectError.invalid {}
+            }
+            try writeVersion(store, name: "B")
+            let planned = try XCTUnwrap(
+                Project.load(f.project, target: "SampleKit", configuration: "Debug", sdk: "iphonesimulator").first)
+            XCTAssertEqual(planned.codegenModels.map(\.lastPathComponent), ["Store.xcdatamodeld"])
+            XCTAssertEqual(Array(planned.modelVersions.values), ["A.xcdatamodel"])
+        }
+    }
+
+    func testInventoryDoesNotRunToolsOrRequireInstalledSDK() throws {
+        let f = try fixture()
+        try f.write(FrameworkTests.project.replacingOccurrences(of: "Security.framework", with: "XBBMissing.framework"))
+        let trace = BuildTrace([])
+        try Runner.$fallbackTrace.withValue(trace) {
+            let graph = try WorkspaceGraph(f.workspace)
+            for summaryOnly in [false, true] {
+                let inventory = try graph.report(
+                    target: "SampleKit", configuration: "Debug", sdk: "watchsimulator", summaryOnly: summaryOnly)
+                XCTAssertEqual(inventory.summary.features["developerDirectoryLink"]?.occurrences, 1)
+                XCTAssertNil(inventory.summary.features["standalonePlanRejected"])
+            }
+            XCTAssertThrowsError(
+                try graph.projects[0].buildTargets(
+                    named: "SampleKit", configuration: "Debug", sdk: "watchsimulator",
+                    sdkRoot: f.root.path, sdkVersion: nil)
+            ) { XCTAssertTrue(String(describing: $0).contains("XBBMissing.framework in active SDK")) }
+        }
+        XCTAssertTrue(trace.snapshot().0.isEmpty)
+    }
+
     func testWatchPreflightLinksSharedFrameworkOnlyIfPresent() throws {
         let f = try fixture()
         let text = FrameworkTests.project.replacingOccurrences(of: "Security.framework", with: "CFNetwork.framework")
@@ -241,6 +416,45 @@ final class TuistPreflightTests: XCTestCase {
         _ = try vendor(f, framework: true, dynamic: true)
         let dynamic = try f.inspect(text)
         XCTAssertEqual(dynamic.checks.first?.stage, .copy, dynamic.review)
+    }
+
+    func testStaticXCFrameworkWeakAttributeKeepsRequiredLinkage() throws {
+        for framework in [true, false] {
+            let f = try fixture()
+            let image = try vendor(f, framework: framework, dynamic: false)
+            try f.write(
+                FrameworkTests.project
+                    .replacingOccurrences(
+                        of: "fileRef = security;", with: "fileRef = xc; settings = { ATTRIBUTES = (Weak); };"
+                    )
+                    .replacingOccurrences(
+                        of: "x = {isa", with: "xc = {isa = PBXFileReference; path = Vendor.xcframework; }; x = {isa"))
+            let planned = try XCTUnwrap(
+                Project.load(f.project, target: "SampleKit", configuration: "Debug", sdk: "iphonesimulator").first)
+            XCTAssertEqual(planned.binaryLinks.count, 1)
+            XCTAssertTrue(planned.linkage.weakInputs.isEmpty)
+            XCTAssertEqual(planned.linkage.framework("Vendor"), ["-framework", "Vendor"])
+            XCTAssertEqual(planned.linkage.file(image), [image.path])
+        }
+    }
+
+    @MainActor func testCxxOverridesWeakRuntime() async throws {
+        let f = try fixture()
+        try Data("int answer() { return 42; }".utf8).write(to: f.root.appending(path: "API.cpp"))
+        try f.write(
+            FrameworkTests.project.replacingOccurrences(of: "API.swift", with: "API.cpp")
+                .replacingOccurrences(of: "usr/lib/libz.tbd", with: #""usr/lib/libc++.tbd""#)
+                .replacingOccurrences(
+                    of: "fileRef = zlib;", with: "fileRef = zlib; settings = { ATTRIBUTES = (Weak); };"))
+        let planned = try XCTUnwrap(
+            Project.load(f.project, target: "SampleKit", configuration: "Debug", sdk: "iphonesimulator").first)
+        XCTAssertEqual(planned.linkage.library("c++"), ["-Xlinker", "-weak-lc++"])
+        let kit = try await build(f.options())
+        let output = try Runner(directory: f.root, verbose: false).execute(
+            "/usr/bin/otool", ["-l", kit.appending(path: "SampleKit").path], capture: true)
+        let loads = output.components(separatedBy: "Load command").filter { $0.contains("/libc++.") }
+        XCTAssertEqual(loads.count, 1)
+        XCTAssertTrue(loads.first?.contains("cmd LC_LOAD_DYLIB") == true, "\(loads)")
     }
 
     @MainActor func testWeakLinksReachMachOAndBecomeRequiredAfterEdit() async throws {

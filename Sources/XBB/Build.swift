@@ -152,7 +152,8 @@ extension Compiler {
             sdk: tools.sdk.rawValue, minimumOS: settings[tools.sdk.platform.deployment] ?? tools.version,
             product: product, settings: settings,
             resources: target.resources, app: url, work: work.appendingPathComponent("resources/generated"),
-            run: runner.run, copies: target.copies, modelVersions: target.modelVersions)
+            run: runner.run, copies: target.copies, modelVersions: target.modelVersions,
+            codegenModels: target.codegenModels)
     }
 
     // Each model owns a separate directory. Only the serial merge into

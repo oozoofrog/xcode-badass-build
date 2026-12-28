@@ -33,8 +33,8 @@ struct Linkage: Sendable {
         weak["-l" + name] == true ? ["-Xlinker", "-weak-l" + name] : ["-l" + name]
     }
 
-    func file(_ binary: URL, product: String? = nil) -> [String] {
-        weak[product ?? binary.path] == true
+    func file(_ binary: URL) -> [String] {
+        weak[binary.path] == true
             ? ["-Xlinker", "-weak_library", "-Xlinker", binary.path] : [binary.path]
     }
 }
@@ -47,16 +47,9 @@ enum SDKLink: Equatable {
     /// must verify that a device path can actually be linked there by name.
     static func resolve(_ ref: PBXObject, sdk: String, sdkRoot: String? = nil) throws -> SDKLink? {
         let link = try parse(ref, sdk: sdk)
-        guard case .framework(let name) = link, try ref.string("sourceTree") == "DEVELOPER_DIR" else {
-            return link
-        }
-        let root: String
-        if let sdkRoot, sdkRoot.hasPrefix("/") {
-            root = sdkRoot
-        } else {
-            root = try Runner(directory: URL(fileURLWithPath: "/"), verbose: false)
-                .execute("/usr/bin/xcrun", ["--sdk", sdk, "--show-sdk-path"], capture: true)
-        }
+        guard case .framework(let name) = link, try ref.string("sourceTree") == "DEVELOPER_DIR",
+            let root = sdkRoot, root.hasPrefix("/")
+        else { return link }
         var directory: ObjCBool = false
         let path = root + "/System/Library/Frameworks/\(name).framework"
         guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else {

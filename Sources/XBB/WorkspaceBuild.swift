@@ -146,7 +146,8 @@ extension WorkspaceGraph {
         root: Int, options: Options, tools: Toolchain, directory: URL, state: URL,
         observe: ((Destination, Job?, Error?, PlanContext) -> Void)? = nil
     ) throws -> [Job] {
-        let base = state.appending(path: try digest([locationKey(options.project), options.configuration, tools.identity]))
+        let base = state.appending(
+            path: try digest([locationKey(options.project), options.configuration, tools.identity]))
         let scriptRoot = options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil
         var jobs = [Job]()
         var planned = [Destination: Int]()
@@ -327,7 +328,7 @@ extension WorkspaceGraph {
                 scriptRoot: scriptRoot, context: context)
             context?.stage = .product
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
-                item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty
+                item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty || !item.codegenModels.isEmpty
             else { throw ProjectError.unsupported("Expected workspace code or resources in \(target.name)") }
             if target.isStaticLibrary, !item.resources.isEmpty {
                 throw BuildError("Static library resources require a bundle target")

@@ -24,7 +24,10 @@ final class SDKLinkTests: XCTestCase {
         let path = prefix + "System/Library/Frameworks/CFNetwork.framework"
         XCTAssertEqual(try resolve("DEVELOPER_DIR", path, sdk: "watchsimulator"), .framework("CFNetwork"))
         let missing = prefix + "System/Library/Frameworks/XBBMissing.framework"
-        XCTAssertThrowsError(try resolve("DEVELOPER_DIR", missing, sdk: "watchsimulator")) {
+        XCTAssertEqual(try resolve("DEVELOPER_DIR", missing, sdk: "watchsimulator"), .framework("XBBMissing"))
+        let absent = PBXObject(
+            id: "absent", fields: ["isa": "PBXFileReference", "sourceTree": "DEVELOPER_DIR", "path": missing])
+        XCTAssertThrowsError(try SDKLink.resolve(absent, sdk: "watchsimulator", sdkRoot: "/missing-sdk")) {
             XCTAssertTrue(String(describing: $0).contains("XBBMissing.framework in active SDK watchsimulator"))
         }
         let ref = PBXObject(

@@ -43,8 +43,10 @@ struct ScriptPhase: Sendable {
         for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
             settings[key] = products.path
         }
-        settings["DWARF_DSYM_FOLDER_PATH"] = settings["DWARF_DSYM_FOLDER_PATH"] ?? products.path
-        if settings["DWARF_DSYM_FILE_NAME"] == nil,
+        if settings["DWARF_DSYM_FOLDER_PATH"]?.isEmpty != false {
+            settings["DWARF_DSYM_FOLDER_PATH"] = products.path
+        }
+        if settings["DWARF_DSYM_FILE_NAME"]?.isEmpty != false,
             let full = ["FULL_PRODUCT_NAME", "WRAPPER_NAME", "EXECUTABLE_NAME"]
                 .compactMap({ settings[$0] }).first(where: { !$0.isEmpty })
         {
@@ -110,7 +112,7 @@ extension Compiler {
                 signature: digest([artifact.signature, fingerprint([product])]),
                 moduleKey: artifact.moduleKey, frameworks: artifact.frameworks,
                 sdkLibraries: artifact.sdkLibraries, usesCxx: artifact.usesCxx, headers: artifact.headers,
-                binaryLinks: artifact.binaryLinks, linkage: artifact.linkage, archiveName: artifact.archiveName)
+                binaryLinks: artifact.binaryLinks, linkage: artifact.linkage)
         }
         return artifact
     }
@@ -118,8 +120,10 @@ extension Compiler {
     private func scriptEnvironment(product: URL?) -> [String: String] {
         var env = settings
         if let product {
-            if env["DWARF_DSYM_FOLDER_PATH"] == env["CONFIGURATION_BUILD_DIR"] {
-                env["DWARF_DSYM_FOLDER_PATH"] = product.deletingLastPathComponent().path
+            if let base = env["CONFIGURATION_BUILD_DIR"], !base.isEmpty,
+                let folder = env["DWARF_DSYM_FOLDER_PATH"], folder == base || folder.hasPrefix(base + "/")
+            {
+                env["DWARF_DSYM_FOLDER_PATH"] = product.deletingLastPathComponent().path + folder.dropFirst(base.count)
             }
             for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
                 env[key] = product.deletingLastPathComponent().path
