@@ -107,7 +107,7 @@ struct TrialVerifier {
                     module.deletingLastPathComponent().appending(path: "Project")
                         .appending(path: sdk.triple("") + ".swiftsourceinfo").path)
             }
-            if target.settings["XBB_PROVENANCE"] == "YES" {
+            if target.modernScripts.contains(.provenance) {
                 let source = product.appendingPathComponent("InternalBuildProvenance.plist")
                 let head = try graph.runner.execute("/usr/bin/git", ["rev-parse", "HEAD"], capture: true)
                 guard

@@ -20,6 +20,9 @@ final class PlanContext {
         }
     }
     var stage = Stage.product
+    var target: String?
+    var sdk: SDK?
+    var scriptNames: [String] = []
     // Distinct failing target/SDK pairs, even when several paths lead to one failure.
     var blockers = Set<WorkspaceGraph.Destination>()
     // Defer these errors until the remaining independent edges have been visited.
@@ -55,6 +58,7 @@ struct WorkspacePreflight: Codable {
         let status: Status
         let stage: PlanContext.Stage?
         let scripts: Int
+        var scriptNames: [String]?
         let name: String?
         let detail: String?
         let blockedBy: [WorkspaceGraph.Destination]?
@@ -213,15 +217,65 @@ extension WorkspaceGraph.Summary {
 }
 
 extension WorkspaceGraph {
+    private func projectChecks(_ targets: [BuildTarget], project: Int, options: Options) throws -> WorkspacePreflight {
+        let checks = try targets.map { target -> WorkspacePreflight.Check in
+            let key = Key(project: project, id: target.name)
+            let id = try modernProjects[project] == nil ? select(target.name) : nodes.firstIndex(of: key)
+            guard let id else { throw ProjectError.target(target.name) }
+            let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? options.sdk
+            return .init(
+                id: id, sdk: sdk, status: .planned, stage: nil, scripts: target.scriptNames.count,
+                scriptNames: options.summaryOnly ? nil : target.scriptNames,
+                name: options.summaryOnly ? nil : target.name, detail: nil, blockedBy: nil)
+        }
+        return WorkspacePreflight(format: .v1, checks: checks, xbbID: try? executableID())
+    }
+
     func preflight(_ options: Options) throws -> WorkspacePreflight {
         guard options.preflight, let name = options.target else { throw BuildError("Choose a preflight target") }
         let root = try select(name)
+        let key = nodes[root]
+        if let modern = modernProjects[key.project] {
+            let context = PlanContext()
+            do {
+                guard options.overrides.isEmpty else { throw BuildError("Setting overrides require project.pbxproj") }
+                let targets = try modern.plan(
+                    target: name, configuration: options.configuration,
+                    sdk: options.sdk.rawValue, consent: .planning, context: context)
+                return try projectChecks(targets, project: key.project, options: options)
+            } catch {
+                let failed = context.target ?? name
+                let index = nodes.firstIndex(of: Key(project: key.project, id: failed)) ?? root
+                let scripts = try? modern.declaration(failed).scriptNames
+                let check = WorkspacePreflight.Check(
+                    id: index, sdk: context.sdk ?? options.sdk,
+                    status: .init(error), stage: context.stage, scripts: 0,
+                    scriptNames: options.summaryOnly ? nil : scripts, name: options.summaryOnly ? nil : failed,
+                    detail: options.summaryOnly ? nil : String(describing: error), blockedBy: nil,
+                    origin: XBBSource(error))
+                return WorkspacePreflight(format: .v1, checks: [check], xbbID: try? executableID())
+            }
+        }
         let parent = options.project.deletingLastPathComponent()
         let runner = Runner(directory: parent, verbose: false)
         let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
         let tools = try Toolchain(
             options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
-        let selected = try projects[nodes[root].project].object(nodes[root].id)
+        if options.project.pathExtension == "xcodeproj" {
+            do {
+                let targets = try projects[key.project].buildTargets(
+                    named: name, configuration: options.configuration,
+                    sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
+                    scriptRoot: options.output.appending(path: "scripts"), consent: .planning)
+                guard targets.allSatisfy({ $0.packages.isEmpty }) else {
+                    throw BuildError("Project preflight cannot evaluate SwiftPM manifests. Use inspect --project.")
+                }
+                return try projectChecks(targets, project: key.project, options: options)
+            } catch let error as ProjectError {
+                _ = try options.workspaceFallback(after: error, graph: self)
+            }
+        }
+        let selected = try projects[key.project].object(key.id)
         guard selected.isHostTool || [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
             throw BuildError("Workspace preflight requires the iOS or watchOS simulator")
         }
@@ -238,6 +292,7 @@ extension WorkspaceGraph {
                 .init(
                     id: id, sdk: destination.sdk, status: status, stage: error == nil ? nil : context.stage,
                     scripts: job?.compiler.target.scripts.count ?? 0,
+                    scriptNames: options.summaryOnly ? nil : (job?.compiler.target.scriptNames ?? context.scriptNames),
                     name: local, detail: options.summaryOnly ? nil : error.map { String(describing: $0) },
                     blockedBy: status != .blocked
                         ? nil

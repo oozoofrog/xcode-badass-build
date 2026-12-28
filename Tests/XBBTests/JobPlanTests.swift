@@ -206,7 +206,8 @@ final class JobPlanTests: XCTestCase {
             process.arguments =
                 [
                     "-sdk", sdk, "-target", SDK.macosx.triple("14.0"), "-module-name", "Probe", "-Onone",
-                    "-parse-as-library", "-emit-module", "-emit-module-path", root.appending(path: "Probe.swiftmodule").path,
+                    "-parse-as-library", "-emit-module", "-emit-module-path",
+                    root.appending(path: "Probe.swiftmodule").path,
                     "-emit-executable", "-incremental", "-enable-batch-mode", "-enable-incremental-file-hashing",
                     "-j\(jobs)", "-driver-show-incremental", "-output-file-map", map.path, "-o", binary.path,
                 ] + extra + sources.map(\.path)

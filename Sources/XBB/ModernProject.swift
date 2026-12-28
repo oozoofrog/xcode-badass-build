@@ -1,19 +1,33 @@
 import Foundation
 
 /// Reads Xcode's JSON5 project format. File membership names the target or one of its phases.
-enum ModernProject {
+struct ModernProject {
     private typealias Object = [String: Any]
 
-    static func load(_ project: URL, target: String?, configuration: String, sdk: String) throws -> [BuildTarget] {
+    enum Script: String, Sendable {
+        case lint = "SwiftLint"
+        case clips = "Pack Mate Clips"
+        case provenance = "Embed Internal Build Provenance"
+    }
+
+    let project: URL
+    private let document: Object
+    private let named: [String: Object]
+    private let products: [String: String]
+    private let entries: [(file: Object, path: String)]
+    var names: [String] { named.keys.sorted() }
+
+    static func exists(at project: URL) -> Bool {
+        FileManager.default.fileExists(atPath: project.appending(path: "project.xcproj").path)
+    }
+
+    init(_ project: URL) throws {
         let project = project.standardizedFileURL
         let file = project.appending(path: "project.xcproj")
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file), options: .json5Allowed)
         guard let document = json as? Object, let targets = document["targets"] as? [Object],
             let files = document["files"] as? [Object]
         else { throw ProjectError.invalid(file.path) }
-        guard (document["configurations"] as? [String])?.contains(configuration) == true else {
-            throw ProjectError.configuration(configuration)
-        }
         var named: [String: Object] = [:]
         var products: [String: String] = [:]
         for definition in targets {
@@ -27,7 +41,6 @@ enum ModernProject {
                 }
             }
         }
-        let root = project.deletingLastPathComponent()
         var entries: [(file: Object, path: String)] = []
         func flatten(_ files: [Object], prefix: String) throws {
             for file in files {
@@ -43,6 +56,102 @@ enum ModernProject {
             }
         }
         try flatten(files, prefix: "")
+        self.project = project
+        self.document = document
+        self.named = named
+        self.products = products
+        self.entries = entries
+    }
+
+    private func dependencies(_ definition: Object) throws -> (targets: [String], products: [String]) {
+        guard let members = (definition["package-product-members"] ?? []) as? [Object],
+            let dependencies = (definition["dependencies"] ?? []) as? [Any]
+        else { throw ProjectError.invalid("Malformed modern target dependencies") }
+        var packages = members
+        var targets = [String]()
+        for dependency in dependencies {
+            if let name = dependency as? String {
+                targets.append(name)
+            } else if let member = dependency as? Object, member["kind"] as? String == "package" {
+                packages.append(member)
+            } else {
+                throw ProjectError.unsupported("Modern dependency in \(definition["name"] ?? "")")
+            }
+        }
+        let products = try packages.map { member in
+            guard let name = member["product-name"] as? String, !name.isEmpty else {
+                throw ProjectError.invalid("Missing SwiftPM product-name")
+            }
+            return name
+        }
+        return (targets, Set(products).sorted())
+    }
+
+    func declaration(_ name: String) throws -> Project.DeclaredTarget {
+        guard let definition = named[name] else { throw ProjectError.target(name) }
+        let declared = try dependencies(definition)
+        var dependencies = Set(declared.targets)
+        var counts = [String: Int]()
+        for (file, path) in entries {
+            for entry in file["target-membership"] as? [Any] ?? [] {
+                guard let value = entry as? String ?? (entry as? Object)?["build-phase"] as? String,
+                    value.hasPrefix(name + "/")
+                else { continue }
+                counts[String(value.dropFirst(name.count + 1)), default: 0] += 1
+                if path.hasPrefix("<PRODUCTS>/"), let child = products[(path as NSString).lastPathComponent] {
+                    dependencies.insert(child)
+                }
+            }
+        }
+        let phases = try (definition["build-phases"] as? [Any] ?? []).map { raw -> Project.DeclaredTarget.Phase in
+            let phase = raw as? Object
+            guard let kind = raw as? String ?? phase?["kind"] as? String else {
+                throw ProjectError.invalid("Missing build phase kind in \(name)")
+            }
+            let label = phase?["name"] as? String
+            let key = label.map { kind + "/" + $0 } ?? kind
+            return .init(kind: kind, name: label, explicitFileCount: counts[key, default: 0])
+        }
+        return .init(
+            name: name,
+            productType: definition["product-type"] as? String
+                ?? definition["kind"] as? String ?? "(none)", dependencies: dependencies.sorted(),
+            packageProducts: declared.products, phases: phases)
+    }
+
+    func inventory(target: String?) throws -> [Project.DeclaredTarget] {
+        var pending = target.map { [$0] } ?? names
+        var rows = [String: Project.DeclaredTarget]()
+        while let name = pending.popLast() {
+            guard rows[name] == nil else { continue }
+            let row = try declaration(name)
+            rows[name] = row
+            pending += row.dependencies.filter { named[$0] != nil }
+        }
+        return rows.values.sorted { $0.name < $1.name }
+    }
+
+    static func load(
+        _ project: URL, target: String?, configuration: String, sdk: String,
+        consent: ScriptConsent = .denied
+    ) throws -> [BuildTarget] {
+        try ModernProject(project).plan(target: target, configuration: configuration, sdk: sdk, consent: consent)
+    }
+
+    func plan(
+        target: String?, configuration: String, sdk: String, consent: ScriptConsent,
+        context: PlanContext? = nil
+    ) throws -> [BuildTarget] {
+        let root = project.deletingLastPathComponent()
+        context?.stage = .settings
+        guard (document["configurations"] as? [String])?.contains(configuration) == true else {
+            if document["configurations"] is [Object] {
+                throw ProjectError.configuration(
+                    "Object-valued project.xcproj configurations are unsupported (\(configuration))")
+            }
+            throw ProjectError.configuration(configuration)
+        }
+        context?.stage = .product
         let projectSettings = document["build-settings"] as? Object ?? [:]
         let language = (document["localizations"] as? Object)?["development"] as? String ?? "en"
         let embeddedProducts = entries.filter { $0.path.hasPrefix("<PRODUCTS>/") }
@@ -73,27 +182,35 @@ enum ModernProject {
         }
 
         func visit(_ name: String) throws {
+            context?.target = name
+            context?.sdk = nil
+            context?.stage = .product
             if built.contains(name) { return }
             guard visiting.insert(name).inserted else { throw ProjectError.invalid("Dependency cycle at \(name)") }
             guard let definition = named[name], let type = definition["product-type"] as? String,
                 ["application", "app-extension"].contains(type)
             else { throw ProjectError.unsupported("Target \(name)") }
+            context?.stage = .packages
+            let dependencies = try targetDependencies(definition, in: name, consent: consent)
+            context?.stage = .script
+            var phases = try phaseSettings(definition, consent: consent, context: context)
+            context?.stage = .sdk
             let targetSettings = definition["build-settings"] as? Object ?? [:]
-            let declared = targetSettings["SDKROOT"] as? String ?? projectSettings["SDKROOT"] as? String ?? sdk
-            let platform = try platformName(declared, destination: sdk)
-            var settings = try resolvedSettings(
+            let settings = try resolvedSettings(
                 name: name, type: type, project: project, configuration: configuration,
-                platform: platform, language: language, layers: [projectSettings, targetSettings])
-            let phases = try phaseSettings(definition)
-            settings.merge(phases.flags) { _, flag in flag }
+                platform: sdk, embedded: name != selected, language: language,
+                layers: [projectSettings, targetSettings])
+            context?.sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
             var inputs = Inputs()
             for (file, path) in entries {
+                context?.stage = .sources
                 let memberships = try memberships(file, target: name)
                 let exceptions = (file["membership-exceptions"] as? [Object] ?? []).filter {
                     $0["target"] as? String == name
                 }
                 guard !memberships.isEmpty || !exceptions.isEmpty else { continue }
                 if path.hasPrefix("<PRODUCTS>/") {
+                    context?.stage = .embed
                     guard let child = products[(path as NSString).lastPathComponent] else {
                         throw ProjectError.invalid("No target produces \(path)")
                     }
@@ -135,15 +252,18 @@ enum ModernProject {
                     }
                 }
             }
-            for dependency in try PBXObject(id: name, fields: definition).ids("dependencies") {
+            context?.stage = .dependencies
+            for dependency in dependencies {
                 if named[dependency]?["kind"] as? String == "aggregate", let aggregate = named[dependency] {
-                    let aggregatePhases = try phaseSettings(aggregate)
-                    guard aggregatePhases.flags == ["XBB_SWIFTLINT": "YES"], aggregatePhases.names.isEmpty,
-                        (try PBXObject(id: dependency, fields: aggregate).ids("dependencies")).isEmpty
+                    context?.stage = .packages
+                    let nested = try targetDependencies(aggregate, in: dependency, consent: consent)
+                    let aggregatePhases = try phaseSettings(aggregate, consent: consent, context: context)
+                    guard aggregatePhases.scripts == [.lint], aggregatePhases.names.isEmpty,
+                        nested.isEmpty
                     else {
                         throw ProjectError.unsupported("Aggregate dependency \(dependency)")
                     }
-                    settings["XBB_SWIFTLINT"] = "YES"
+                    phases.scripts.append(.lint)
                 } else if !inputs.children.contains(dependency) {
                     throw ProjectError.unsupported("Non-embedded dependency \(dependency) in \(name)")
                 }
@@ -153,7 +273,7 @@ enum ModernProject {
                 BuildTarget(
                     name: name, settings: settings, sources: inputs.sources.sorted { $0.path < $1.path },
                     resources: inputs.resources.sorted { $0.path < $1.path }, frameworks: inputs.frameworks,
-                    dependencies: inputs.children, packages: [], isApp: true))
+                    modernScripts: phases.scripts, dependencies: inputs.children, packages: [], isApp: true))
             visiting.remove(name)
             built.insert(name)
         }
@@ -161,19 +281,21 @@ enum ModernProject {
         return result
     }
 
-    private static func platformName(_ declared: String, destination: String) throws -> String {
-        switch (declared, destination) {
-        case ("watchos", "iphonesimulator"), ("watchos", "watchsimulator"): return "watchsimulator"
-        case ("watchos", "iphoneos"): return "watchos"
-        case ("iphoneos", "iphonesimulator"): return "iphonesimulator"
-        case _ where declared == destination: return destination
-        default: throw ProjectError.unsupported("SDK \(declared) for destination \(destination)")
+    private func targetDependencies(_ definition: Object, in name: String, consent: ScriptConsent) throws -> [String] {
+        let (targets, packages) = try dependencies(definition)
+        guard packages.isEmpty else {
+            let scripts = try declaration(name).scriptNames
+            if let script = scripts.first { try consent.checkDeclaration("Script phase \(script)", in: name) }
+            let note = scripts.isEmpty ? "" : ". Declared script phases: " + scripts.joined(separator: ", ")
+            throw ProjectError.unsupported(
+                "Unexpanded SwiftPM products in \(name) (project.xcproj): " + packages.joined(separator: ", ") + note)
         }
+        return targets
     }
 
-    private static func resolvedSettings(
+    private func resolvedSettings(
         name: String, type: String, project: URL, configuration: String,
-        platform: String, language: String, layers: [Object]
+        platform: String, embedded: Bool, language: String, layers: [Object]
     ) throws -> [String: String] {
         let wrapper = type == "application" ? "app" : "appex"
         let owner = PBXObject(
@@ -203,17 +325,36 @@ enum ModernProject {
             try resolver.apply(plain, sdk: platform)
             try resolver.apply(matched, sdk: platform)
         }
+        let declared = try resolver.resolve()["SDKROOT"] ?? platform
+        switch (declared, platform) {
+        case ("watchos", "iphonesimulator") where embedded:
+            return try resolvedSettings(
+                name: name, type: type, project: project, configuration: configuration,
+                platform: "watchsimulator", embedded: true, language: language, layers: layers)
+        case ("iphoneos", "iphonesimulator"), ("watchos", "watchsimulator"),
+            ("appletvos", "appletvsimulator"), ("xros", "xrsimulator"):
+            break
+        case ("auto", _) where SDK(rawValue: platform) != nil: break
+        case _ where declared == platform: break
+        default: throw ProjectError.unsupported("SDK \(declared) for destination \(platform)")
+        }
         resolver.assign(.scalar(platform), to: "SDKROOT")
-        let result = try resolver.resolve()
-        if let supported = result["SUPPORTED_PLATFORMS"], !supported.isEmpty,
-            !(try words(supported)).contains(platform)
-        {
-            throw ProjectError.unsupported("\(platform) outside \(name)'s SUPPORTED_PLATFORMS (\(supported))")
+        resolver.assign(.scalar(platform), to: "PLATFORM_NAME")
+        var result = try resolver.resolve()
+        if let supported = result["SUPPORTED_PLATFORMS"], !supported.isEmpty {
+            let platforms = try words(supported)
+            guard platforms.contains(platform) else {
+                throw ProjectError.unsupported("\(platform) outside \(name)'s SUPPORTED_PLATFORMS (\(supported))")
+            }
+            if declared == "auto", let raw = result["TARGETED_DEVICE_FAMILY"], !raw.isEmpty {
+                result["TARGETED_DEVICE_FAMILY"] = try BundleBuilder.selectedFamilies(
+                    raw, sdk: platform, supported: platforms)
+            }
         }
         return result
     }
 
-    private static func memberships(_ file: Object, target: String) throws -> [String] {
+    private func memberships(_ file: Object, target: String) throws -> [String] {
         try (file["target-membership"] as? [Any] ?? []).compactMap { item in
             let attributes = item as? Object
             guard let membership = item as? String ?? attributes?["build-phase"] as? String else {
@@ -228,19 +369,23 @@ enum ModernProject {
         }
     }
 
-    private static func phaseSettings(_ target: Object) throws -> (names: Set<String>, flags: [String: String]) {
+    private func phaseSettings(_ target: Object, consent: ScriptConsent, context: PlanContext?) throws
+        -> (names: Set<String>, scripts: [Script])
+    {
         var names: Set<String> = []
-        var flags: [String: String] = [:]
+        var scripts: [Script] = []
         for raw in target["build-phases"] as? [Any] ?? [] {
             if let phase = raw as? String, ["compile-sources", "frameworks", "resources"].contains(phase) {
                 names.insert(phase)
                 continue
             }
-            guard let phase = raw as? Object, let name = phase["name"] as? String else {
-                throw ProjectError.unsupported("Build phase \(raw)")
+            guard let phase = raw as? Object else {
+                throw ProjectError.unsupported("Unknown build phase in \(target["name"] ?? "")")
             }
+            let name = phase["name"] as? String ?? "Run Script"
             switch phase["kind"] as? String {
             case "copy":
+                context?.stage = .copy
                 let destination = phase["bundle-base-path"] as? String
                 let subpath = phase["relative-path"] as? String ?? ""
                 switch (name, destination, subpath) {
@@ -251,25 +396,27 @@ enum ModernProject {
                 default: throw ProjectError.unsupported("Copy phase \(name) to \(destination ?? "")/\(subpath)")
                 }
             case "script":
+                context?.stage = .script
+                try consent.checkDeclaration("Script phase \(name)", in: target["name"] as? String ?? "")
                 guard phase["shell"] as? String == "/bin/sh" else {
                     throw ProjectError.unsupported("Shell for \(name)")
                 }
                 let script = (phase["script"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 switch (name, script) {
                 case ("SwiftLint", #""$SRCROOT/Scripts/run_swiftlint.sh" --reporter xcode"#):
-                    flags["XBB_SWIFTLINT"] = "YES"
+                    scripts.append(.lint)
                 case ("Pack Mate Clips", #""${PROJECT_DIR}/Scripts/pack_mate_clips.sh""#):
-                    flags["XBB_MATE_CLIPS"] = "YES"
+                    scripts.append(.clips)
                 case (
                     "Embed Internal Build Provenance", #""${PROJECT_DIR}/Scripts/embed_internal_build_provenance.sh""#
                 ):
-                    flags["XBB_PROVENANCE"] = "YES"
+                    scripts.append(.provenance)
                 default: throw ProjectError.unsupported("Script phase \(name) in \(target["name"] ?? "")")
                 }
             default: throw ProjectError.unsupported("Build phase \(name)")
             }
         }
-        return (names, flags)
+        return (names, scripts)
     }
 
     private struct Inputs {

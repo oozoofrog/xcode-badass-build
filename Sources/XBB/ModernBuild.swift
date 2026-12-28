@@ -4,6 +4,9 @@ import Foundation
 /// frontends, asset jobs, clip packing and the single project lint can overlap.
 func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL) async throws -> URL {
     let targets = graph.targets
+    for target in targets where !target.modernScripts.isEmpty {
+        try options.scriptConsent.require(target.scriptNames.joined(separator: ", "), in: target.name)
+    }
     let root = targets.last!
     let tools = graph.tools
     let runner = graph.runner
@@ -38,7 +41,7 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
             runner: runner.owned(by: target.name), work: work,
             triple: sdk.triple(minimum), libraries: [])
     }
-    let lint = targets.contains { $0.settings["XBB_SWIFTLINT"] == "YES" }
+    let lint = targets.contains { $0.modernScripts.contains(.lint) }
     async let check: Void = runLint(ifNeeded: lint, runner: runner)
     let stage = base.appendingPathComponent("stage")
     try resetDirectory(stage)
@@ -71,8 +74,8 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
             // A widget can finish metadata and signing while its host is compiling.
             while let index = pending.firstIndex(where: { compiler, _ in
                 compiler.target.dependencies.allSatisfy { products[$0] != nil }
-                    && (compiler.settings["XBB_MATE_CLIPS"] != "YES" || pack != nil)
-                    && (compiler.settings["XBB_PROVENANCE"] != "YES" || records != nil)
+                    && (!compiler.target.modernScripts.contains(.clips) || pack != nil)
+                    && (!compiler.target.modernScripts.contains(.provenance) || records != nil)
             }) {
                 let (compiler, built) = pending.remove(at: index)
                 let name = compiler.target.name
@@ -90,7 +93,7 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
                     try FileManager.default.copyItem(
                         at: child, to: folder.appendingPathComponent(child.lastPathComponent))
                 }
-                if compiler.settings["XBB_MATE_CLIPS"] == "YES", let pack {
+                if compiler.target.modernScripts.contains(.clips), let pack {
                     try FileManager.default.copyItem(at: pack, to: app.appendingPathComponent("MateClips.pack"))
                 }
                 if let record = records?[name] {
@@ -115,7 +118,7 @@ func buildModern(_ options: Options, graph: TuningGraph, state: URL, output: URL
 
 private func prepareProvenance(_ compilers: [Compiler]) async throws -> [String: URL] {
     try await withThrowingTaskGroup(of: (String, URL?).self) { group in
-        for compiler in compilers where compiler.settings["XBB_PROVENANCE"] == "YES" {
+        for compiler in compilers where compiler.target.modernScripts.contains(.provenance) {
             group.addTask {
                 let path = compiler.work.appendingPathComponent("provenance")
                 try resetDirectory(path)
@@ -136,7 +139,7 @@ private func runLint(ifNeeded: Bool, runner: Runner) throws {
 }
 
 private func packClips(_ compilers: [Compiler], base: URL) throws -> URL? {
-    guard let compiler = compilers.first(where: { $0.settings["XBB_MATE_CLIPS"] == "YES" }) else { return nil }
+    guard let compiler = compilers.first(where: { $0.target.modernScripts.contains(.clips) }) else { return nil }
     let root = compiler.runner.directory
     let source = root.appendingPathComponent("RunnersHeartBeat Watch App/Resources")
     let script = root.appendingPathComponent("Scripts/pack_mate_clips.sh")

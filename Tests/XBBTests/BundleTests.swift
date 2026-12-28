@@ -35,6 +35,9 @@ final class BundleTests: XCTestCase {
 
             let contents = app.appendingPathComponent("Contents")
             let resources = contents.appendingPathComponent("Resources")
+            XCTAssertEqual(builder.infoPlistURL.path, contents.appendingPathComponent("Info.plist").path)
+            XCTAssertEqual(builder.executableURL.path, contents.appendingPathComponent("MacOS/Sample").path)
+            XCTAssertEqual(builder.resourceRoot.path, resources.path)
             let info = try readPlist(contents.appendingPathComponent("Info.plist"))
             XCTAssertEqual(info["CFBundleIdentifier"] as? String, "com.example.Sample-App")
             XCTAssertEqual(info["CFBundleExecutable"] as? String, "Sample")

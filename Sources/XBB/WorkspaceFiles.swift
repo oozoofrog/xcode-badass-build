@@ -22,6 +22,7 @@ enum WorkspaceFiles {
 
         let container = workspace.standardizedFileURL.deletingLastPathComponent()
         var paths = Set<String>()
+        var references = [URL]()
         func visit(_ parent: XMLElement, group: URL) throws {
             for case let element as XMLElement in parent.children ?? [] {
                 let location = element.attribute(forName: "location")?.stringValue
@@ -34,13 +35,25 @@ enum WorkspaceFiles {
                         throw ProjectError.invalid("Malformed FileRef in \(file.path)")
                     }
                     let url = try resolve(location, group: group, container: container)
-                    if url.pathExtension == "xcodeproj" { paths.insert(url.standardizedFileURL.path) }
+                    if url.pathExtension == "xcodeproj" {
+                        paths.insert(url.standardizedFileURL.path)
+                    } else {
+                        references.append(url)
+                    }
                 default:
                     throw ProjectError.unsupported("Workspace element \(element.name ?? "") in \(file.path)")
                 }
             }
         }
         try visit(root, group: container)
+        if paths.isEmpty,
+            references.contains(where: {
+                FileManager.default.fileExists(atPath: $0.appending(path: "Package.swift").path)
+            })
+        {
+            throw ProjectError.unsupported(
+                "SwiftPM package workspace. Use swift build or swift test in the package directory.")
+        }
         return paths.sorted().map { URL(filePath: $0, directoryHint: .isDirectory) }
     }
 

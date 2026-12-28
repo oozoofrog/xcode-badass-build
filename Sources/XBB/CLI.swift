@@ -46,6 +46,7 @@ struct Options {
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
                   [--build-dir DIR] [--state-dir DIR] [--verbose] [SETTING=value ...]
         xbb build   [--no-profile] [--mode auto|whole|incremental|balanced] [--jobs N] [--allow-scripts] [--report NEW_FILE]
+        xbb inspect --project App.xcodeproj --target Name --preflight [--sdk SDK]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
                     [--summary-only] [--preflight [--to NEW_DIRECTORY]]
@@ -119,6 +120,8 @@ struct Options {
                     "--workspace", "--inventory", "--summary-only", "--preflight", "--target", "--sdk",
                     "--configuration", "--to",
                 ]
+            } else if args.contains("--preflight") {
+                allowed.formUnion(["--preflight", "--summary-only", "--to"])
             } else if args.contains("--inventory") {
                 allowed = ["--inventory", "--project", "--target"]
             } else {
@@ -164,8 +167,9 @@ struct Options {
         }
         let workspace = flags["--workspace"].map { URL(fileURLWithPath: $0).standardizedFileURL }
         if workspace != nil && flags["--project"] != nil { throw BuildError("Choose --workspace or --project") }
-        inventory = flags["--inventory"] != nil || (action == .inspect && workspace != nil)
-        if inventory && workspace == nil && !settings.isEmpty {
+        inventory =
+            flags["--inventory"] != nil || (action == .inspect && (workspace != nil || flags["--preflight"] != nil))
+        if flags["--inventory"] != nil && workspace == nil && !settings.isEmpty {
             throw BuildError("Project inventory reads declarations without build settings")
         }
         overrides = settings
@@ -175,7 +179,7 @@ struct Options {
         }
         summaryOnly = flags["--summary-only"] != nil || (preflight && flags["--to"] != nil)
         checkLoad = flags["--check-load"] != nil
-        if preflight, flags["--target"] == nil { throw BuildError("Choose a workspace target with --target") }
+        if preflight, flags["--target"] == nil { throw BuildError("Choose a preflight target with --target") }
         allowScripts = flags["--allow-scripts"] != nil
         rounds = runs
         probe = flags["--probe"]
@@ -232,13 +236,17 @@ struct Options {
                 let graph = try WorkspaceGraph(workspace, overrides: settings)
                 let index = try graph.select(target)
                 let node = graph.nodes[index]
-                let owner = graph.projects[node.project]
-                let app = try owner.object(node.id).isApplication
-                let linked =
-                    try app
-                    && !graph.inspect(index, configuration: configuration, sdk: sdk.rawValue, planning: true).edges
-                        .isEmpty
-                project = linked ? workspace : owner.file
+                if let modern = graph.modernProjects[node.project] {
+                    project = modern.project
+                } else {
+                    let owner = graph.projects[node.project]
+                    let app = try owner.object(node.id).isApplication
+                    let linked =
+                        try app
+                        && !graph.inspect(index, configuration: configuration, sdk: sdk.rawValue, planning: true).edges
+                            .isEmpty
+                    project = linked ? workspace : owner.file
+                }
             }
         } else if let path = flags["--project"] {
             project = URL(fileURLWithPath: path).standardizedFileURL
@@ -290,17 +298,17 @@ enum CLI {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let data: Data
-                if options.project.pathExtension == "xcworkspace" {
-                    if options.preflight {
-                        let check = try WorkspacePreflight.inspect(options)
-                        if let destination = options.transfer {
-                            print("Preflight \(check.ready ? "ready" : "failed"). Exported \(destination.path)")
-                        } else {
-                            print(String(decoding: try encoder.encode(check), as: UTF8.self))
-                        }
-                        if !check.ready { exit(1) }
-                        return
+                if options.preflight {
+                    let check = try WorkspacePreflight.inspect(options)
+                    if let destination = options.transfer {
+                        print("Preflight \(check.ready ? "ready" : "failed"). Exported \(destination.path)")
+                    } else {
+                        print(String(decoding: try encoder.encode(check), as: UTF8.self))
                     }
+                    if !check.ready { exit(1) }
+                    return
+                }
+                if options.project.pathExtension == "xcworkspace" {
                     let graph = try WorkspaceGraph(options.project, overrides: options.overrides)
                     data = try encoder.encode(
                         graph.report(

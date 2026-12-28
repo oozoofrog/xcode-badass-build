@@ -47,6 +47,31 @@ final class WorkspaceFilesTests: XCTestCase {
         }
     }
 
+    func testOnlyPackageDirectoriesWithoutAnyProjectRouteToSwiftPM() throws {
+        try fixture { workspace, root in
+            let package = root.appending(path: "Components/Core")
+            try mkdir(package)
+            let xml =
+                #"<Workspace><Group location="group:Components"><FileRef location="group:Core"/></Group></Workspace>"#
+            try write(xml, to: workspace)
+            XCTAssertThrowsError(try WorkspaceGraph(workspace)) {
+                XCTAssertTrue(String(describing: $0).contains("Workspace has no Xcode projects"))
+            }
+            try Data("fatalError()".utf8).write(to: package.appending(path: "Package.swift"))
+            XCTAssertThrowsError(try WorkspaceGraph(workspace)) {
+                for word in ["SwiftPM", "swift build", "swift test"] {
+                    XCTAssertTrue(String(describing: $0).contains(word))
+                }
+            }
+            try write(
+                xml.replacingOccurrences(
+                    of: "</Workspace>",
+                    with:
+                        #"<FileRef location="group:App.xcodeproj"/></Workspace>"#), to: workspace)
+            XCTAssertEqual(try WorkspaceFiles.projects(in: workspace).map(\.lastPathComponent), ["App.xcodeproj"])
+        }
+    }
+
     func testInvalidWorkspaceNeverReturnsPartialInventory() throws {
         try fixture { workspace, _ in
             XCTAssertThrowsError(try WorkspaceFiles.projects(in: workspace))

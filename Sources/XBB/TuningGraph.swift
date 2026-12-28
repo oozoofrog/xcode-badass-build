@@ -34,17 +34,31 @@ struct TuningGraph {
     private let overrideDigest: String?
     var isWorkspace: Bool { !products.isEmpty }
 
+    private let consent: ScriptConsent
+
     var requiresGit: Bool {
-        targets.contains { $0.settings["XBB_PROVENANCE"] == "YES" || $0.settings["XBB_SWIFTLINT"] == "YES" }
+        targets.contains { $0.modernScripts.contains(.provenance) || $0.modernScripts.contains(.lint) }
     }
 
     init(_ options: Options, scratch: URL, workspaceJobs: [WorkspaceGraph.Job]? = nil) throws {
+        consent = options.scriptConsent
         let project = options.project
         overrideDigest = try options.overrides.isEmpty ? nil : digest(options.overrides)
         root = project.deletingLastPathComponent()
         rootPrefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         let runner = Runner(directory: root, verbose: options.verbose, trace: options.trace)
         self.runner = runner
+        let modern = ModernProject.exists(at: project)
+        self.modern = modern
+        let modernTargets: [BuildTarget]?
+        if modern {
+            guard options.overrides.isEmpty else { throw BuildError("Setting overrides require project.pbxproj") }
+            modernTargets = try ModernProject.load(
+                project, target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue,
+                consent: options.scriptConsent)
+        } else {
+            modernTargets = nil
+        }
         let tools: Toolchain
         if let selected = workspaceJobs?.last?.compiler.tools {
             tools = selected
@@ -54,9 +68,7 @@ struct TuningGraph {
                 options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
         }
         self.tools = tools
-        let modern = FileManager.default.fileExists(atPath: project.appendingPathComponent("project.xcproj").path)
-        self.modern = modern
-        let workspace = project.pathExtension == "xcworkspace"
+        var workspace = project.pathExtension == "xcworkspace"
         projectFile = project.appendingPathComponent(
             workspace ? "contents.xcworkspacedata" : modern ? "project.xcproj" : "project.pbxproj")
         var plan = [WorkspaceGraph.Job]()
@@ -70,20 +82,28 @@ struct TuningGraph {
                     root: graph.select(name), options: options, tools: tools, directory: scratch, state: scratch)
             }
             targets = plan.map(\.compiler.target)
-        } else if modern {
-            guard options.overrides.isEmpty else { throw BuildError("Setting overrides require project.pbxproj") }
-            targets = try ModernProject.load(
-                project, target: options.target, configuration: options.configuration, sdk: options.sdk.rawValue)
+        } else if let modernTargets {
+            targets = modernTargets
         } else {
-            let raw = try Project.load(
-                project, target: options.target, configuration: options.configuration,
-                sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
-                scriptRoot: options.allowScripts ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil,
-                overrides: options.overrides)
-            let packages = LocalPackages(
-                tools: tools, runner: runner, scratch: scratch, configuration: options.configuration,
-                minimumOS: raw.last?.settings[options.sdk.platform.deployment] ?? tools.version)
-            targets = try packages.expand(raw)
+            do {
+                let raw = try Project.load(
+                    project, target: options.target, configuration: options.configuration,
+                    sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
+                    scriptRoot: options.scriptConsent != .denied
+                        ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil,
+                    consent: options.scriptConsent, overrides: options.overrides)
+                let packages = LocalPackages(
+                    tools: tools, runner: runner, scratch: scratch, configuration: options.configuration,
+                    minimumOS: raw.last?.settings[options.sdk.platform.deployment] ?? tools.version)
+                targets = try packages.expand(raw)
+            } catch let error as ProjectError where options.command == .inspect {
+                let (graph, request) = try options.workspaceFallback(after: error)
+                guard let name = request.target else { throw error }
+                plan = try graph.plan(
+                    root: graph.select(name), options: request, tools: tools, directory: scratch, state: scratch)
+                targets = plan.map(\.compiler.target)
+                workspace = true
+            }
         }
         guard targets.last?.isApp == true, workspace || Set(targets.map(\.name)).count == targets.count else {
             throw BuildError("Expected unique targets and one root application")
@@ -139,6 +159,7 @@ struct TuningGraph {
                 digest(target.copies.map(\.directory)),
                 digest(deps),
             ]
+            if !target.modernScripts.isEmpty { keys.append(try digest(target.scriptNames)) }
             if workspace {
                 keys += try [
                     digest(target.linkedFrameworks.map(\.lastPathComponent)),
@@ -213,6 +234,9 @@ struct TuningGraph {
         var inputs = manifests.union(targets.flatMap(sourceInputs))
         for target in targets {
             let base = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
+            if !target.scriptNames.isEmpty {
+                try consent.require(target.scriptNames.joined(separator: ", "), in: target.name)
+            }
             for phase in target.scripts {
                 var env = target.settings
                 let files = try phase.paths(environment: &env, directory: base)

@@ -1,16 +1,22 @@
 import Foundation
 
 extension WorkspaceGraph {
+    func needsWorkspacePlan(_ root: Int, options: Options) throws -> Bool {
+        let key = nodes[root]
+        if modernProjects[key.project] != nil { return false }
+        let row = try inspect(root, configuration: options.configuration, sdk: options.sdk.rawValue, planning: true)
+        return try !row.edges.isEmpty || projects[key.project].object(key.id).isHostTool
+    }
+
     func buildWorkspace(_ options: Options) async throws -> URL {
         guard let name = options.target else { throw BuildError("Select a workspace target") }
         let root = try select(name)
-        let row = try inspect(root, configuration: options.configuration, sdk: options.sdk.rawValue, planning: true)
-        let selected = try projects[nodes[root].project].object(nodes[root].id)
-        if row.edges.isEmpty && !selected.isHostTool {
+        if try !needsWorkspacePlan(root, options: options) {
             var single = options
-            single.project = projects[nodes[root].project].file
+            single.project = try project(for: name)
             return try await buildSingle(single)
         }
+        let selected = try projects[nodes[root].project].object(nodes[root].id)
         guard selected.isHostTool || [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
             throw BuildError("Workspace dependencies require the iOS or watchOS simulator")
         }
@@ -148,7 +154,10 @@ extension WorkspaceGraph {
     ) throws -> [Job] {
         let base = state.appending(
             path: try digest([locationKey(options.project), options.configuration, tools.identity]))
-        let scriptRoot = options.allowScripts || observe != nil ? base.appending(path: "scripts") : nil
+        guard modernProjects[nodes[root].project] == nil else {
+            throw ProjectError.unsupported("Modern projects require the project planner")
+        }
+        let scriptRoot = options.scriptConsent != .denied ? base.appending(path: "scripts") : nil
         var jobs = [Job]()
         var planned = [Destination: Int]()
         var active = Set<Destination>()
@@ -223,6 +232,7 @@ extension WorkspaceGraph {
             let row = try inspect(
                 id, configuration: options.configuration, sdk: sdk.rawValue, planning: true, context: context,
                 settings: inputs.settings)
+            context?.scriptNames = row.scripts
             var dependencies = Set<Int>()
             var archives = Set<Int>()
             var libraryImports = Set<Int>()
@@ -325,7 +335,7 @@ extension WorkspaceGraph {
             let targets = try project.buildTargets(
                 named: target.name, configuration: options.configuration,
                 sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspace: inputs,
-                scriptRoot: scriptRoot, context: context)
+                scriptRoot: scriptRoot, consent: options.scriptConsent, context: context)
             context?.stage = .product
             guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
                 item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty || !item.codegenModels.isEmpty

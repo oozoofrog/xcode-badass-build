@@ -141,6 +141,9 @@ enum Tuner {
                 print(
                     "T\(summary.id) \(target.name) [\(summary.sdk)] \(summary.kind) • \(summary.swiftFiles) Swift files • \(summary.resources) resources • depends on \(summary.dependencies)"
                 )
+                if !target.scriptNames.isEmpty {
+                    print("  Requires --allow-scripts: " + target.scriptNames.joined(separator: ", "))
+                }
                 for (index, file) in target.sources.filter({ $0.pathExtension == "swift" }).enumerated()
                 where options.verbose {
                     print("  S\(index) " + ((try? graph.relative(file)) ?? file.lastPathComponent))

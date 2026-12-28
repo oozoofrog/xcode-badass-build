@@ -51,6 +51,8 @@ struct WorkspaceGraph {
     }
 
     let projects: [Project]
+    // PBX proxies address only PBX projects. Modern targets use their declared names as local IDs.
+    let modernProjects: [Int: ModernProject]
     let nodes: [Key]
     private let byPath: [String: Int]
     private var targetIDs = [Key: Int]()
@@ -61,18 +63,32 @@ struct WorkspaceGraph {
     init(_ workspace: URL, overrides: [String: String] = [:]) throws {
         let files = workspace.pathExtension == "xcodeproj" ? [workspace] : try WorkspaceFiles.projects(in: workspace)
         guard !files.isEmpty else { throw ProjectError.invalid("Workspace has no Xcode projects") }
-        let projects = try files.map { try Project($0, overrides: overrides) }
-        self.projects = projects
-        byPath = Dictionary(uniqueKeysWithValues: files.enumerated().map { ($1.path, $0) })
-        nodes = projects.enumerated().flatMap { i, graph in
-            graph.targets.map { Key(project: i, id: $0.id) }
+        var projects = [Project]()
+        var modern = [ModernProject]()
+        for file in files {
+            if ModernProject.exists(at: file) {
+                modern.append(try ModernProject(file))
+            } else {
+                projects.append(try Project(file, overrides: overrides))
+            }
         }
+        self.projects = projects
+        byPath = Dictionary(uniqueKeysWithValues: projects.enumerated().map { ($1.file.path, $0) })
+        modernProjects = Dictionary(uniqueKeysWithValues: modern.enumerated().map { (projects.count + $0, $1) })
+        nodes =
+            projects.enumerated().flatMap { i, graph in
+                graph.targets.map { Key(project: i, id: $0.id) }
+            }
+            + modern.enumerated().flatMap { i, graph in
+                graph.names.map { Key(project: projects.count + i, id: $0) }
+            }
         for (index, key) in nodes.enumerated() {
-            let graph = projects[key.project]
-            let target = try graph.object(key.id)
             guard targetIDs.updateValue(index, forKey: key) == nil else {
                 throw ProjectError.invalid("Repeated target \(key.id)")
             }
+            if modernProjects[key.project] != nil { continue }
+            let graph = projects[key.project]
+            let target = try graph.object(key.id)
             guard let ref = try target.string("productReference") else { continue }
             guard productIDs.updateValue(index, forKey: Key(project: key.project, id: ref)) == nil else {
                 throw ProjectError.invalid("Multiple owners for product \(ref)")
@@ -88,6 +104,7 @@ struct WorkspaceGraph {
     func select(_ name: String) throws -> Int {
         let matches = try nodes.indices.filter {
             let key = nodes[$0]
+            if modernProjects[key.project] != nil { return key.id == name }
             return try projects[key.project].object(key.id).name == name
         }
         guard matches.count == 1 else {
@@ -98,7 +115,8 @@ struct WorkspaceGraph {
     }
 
     func project(for target: String) throws -> URL {
-        try projects[nodes[select(target)].project].file
+        let index = try nodes[select(target)].project
+        return modernProjects[index]?.project ?? projects[index].file
     }
 
     /// Resolve proxy type 1 by target ID and type 2 by product ID. Never guess from remoteInfo.
@@ -128,6 +146,22 @@ struct WorkspaceGraph {
         settings: [String: String]? = nil
     ) throws -> Row {
         let key = nodes[index]
+        if let modern = modernProjects[key.project] {
+            let target = try modern.declaration(key.id)
+            var row = Row(id: index, project: modern.project.path, target: key.id, productType: target.productType)
+            row.scripts = target.scriptNames
+            row.count("script", row.scripts.count)
+            row.count("packageProduct", target.packageProducts.count)
+            for name in target.dependencies {
+                let destination = targetIDs[Key(project: key.project, id: name)]
+                row.edges.append(
+                    .init(
+                        kind: "explicit", objectID: name, reference: name, destination: destination,
+                        issue: destination == nil ? "unresolved" : nil))
+                if destination == nil { row.count("unresolvedDependency") }
+            }
+            return row
+        }
         let graph = projects[key.project]
         let target = try graph.object(key.id)
         var sdk = target.isHostTool ? "macosx" : sdk
@@ -317,7 +351,7 @@ struct WorkspaceGraph {
             rows.append(row)
         }
         var summary = Summary(
-            workspaceProjects: projects.count,
+            workspaceProjects: projects.count + modernProjects.count,
             reachableProjects: Set(visited.map { nodes[$0].project }).count, targets: rows.count)
         for row in rows {
             // Only fixed categories and counts are included in the shareable summary.
@@ -325,7 +359,8 @@ struct WorkspaceGraph {
                 "framework", "application", "app-extension", "application.watchapp2", "watchkit2-extension",
                 "bundle", "tool", "tool.host-build", "library.static",
             ]
-            let type = types.first { "com.apple.product-type." + $0 == row.productType } ?? "other"
+            let type =
+                types.first { "com.apple.product-type." + $0 == row.productType || $0 == row.productType } ?? "other"
             summary.products[type, default: 0] += 1
             if row.standaloneSwiftFiles != nil { summary.standaloneFrameworkCandidates += 1 }
             for (feature, n) in row.features {

@@ -64,11 +64,12 @@ extension Compiler {
         // UUIDs and build dates change on each packaging pass. Intent metadata
         // depends on the executable, plist, resources and child actions instead.
         let files = FileManager.default
+        let bundle = bundle(at: app)
         let actions = children.map { $0.appendingPathComponent("Metadata.appintents/extract.actionsdata") }
             .filter { files.fileExists(atPath: $0.path) }
         // Binary property lists have unstable dictionary ordering.
         let info = try PropertyListSerialization.propertyList(
-            from: Data(contentsOf: app.appendingPathComponent("Info.plist")), format: nil)
+            from: Data(contentsOf: bundle.infoPlistURL), format: nil)
         let canonical = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         let context = try digest([built.resources.output, built.resourceKey, digest(canonical), fingerprint(actions)])
         let input = try digest([built.code.signature, context])
@@ -91,12 +92,12 @@ extension Compiler {
         }
         let saved = Record.read(stamp)
         if saved?.matches(input, [cache]) == true {
-            try copy(from: cache, to: app)
+            try copy(from: cache, to: bundle.resourceRoot)
             if runner.verbose { print("[reuse intents] \(target.name)") }
             return
         }
         try extractIntents(in: app, generated: built.resources.generated, children: children)
-        let metadata = app.appendingPathComponent("Metadata.appintents")
+        let metadata = bundle.resourceRoot.appendingPathComponent("Metadata.appintents")
         var trainingKey: String?
         if tools.sdk != .watchsimulator, files.fileExists(atPath: metadata.path) {
             // Always extract from the new executable. Training consumes the
@@ -104,7 +105,7 @@ extension Compiler {
             trainingKey = try digest([context, fingerprint([metadata])])
             if let saved, saved.trainingKey == trainingKey, (try? fingerprint([cache])) == saved.output {
                 try files.removeItem(at: metadata)
-                try copy(from: cache, to: app)
+                try copy(from: cache, to: bundle.resourceRoot)
                 try Record(input: input, output: saved.output, trainingKey: trainingKey).write(to: stamp)
                 if runner.verbose { print("[reuse intent training] \(target.name)") }
                 return
@@ -112,7 +113,7 @@ extension Compiler {
             try trainIntents(in: app, metadata: metadata)
         }
         try resetDirectory(cache)
-        try copy(from: app, to: cache)
+        try copy(from: bundle.resourceRoot, to: cache)
         try Record(input: input, output: fingerprint([cache]), trainingKey: trainingKey).write(to: stamp)
     }
 
@@ -133,15 +134,23 @@ extension Compiler {
         let deps = children.map { $0.appendingPathComponent("Metadata.appintents/extract.actionsdata") }
         let refs = try list("metadata.txt", deps)
         let id = settings["PRODUCT_BUNDLE_IDENTIFIER"] ?? ""
-        let watch = tools.sdk == .watchsimulator
+        let bundle = bundle(at: app)
+        let family =
+            switch tools.sdk {
+            case .macosx: "macOS"
+            case .iphonesimulator: "iOS"
+            case .watchsimulator: "watchOS"
+            case .appletvsimulator: "tvOS"
+            case .xrsimulator: "xrOS"
+            }
         let args = try [
             "--toolchain-dir", tools.bin.deletingLastPathComponent().deletingLastPathComponent().path,
             "--module-name", settings["PRODUCT_MODULE_NAME"] ?? target.name, "--sdk-root", tools.root,
             "--xcode-version", settings["XCODE_PRODUCT_BUILD_VERSION"] ?? "",
-            "--platform-family", watch ? "watchOS" : "iOS",
+            "--platform-family", family,
             "--deployment-target", settings[tools.sdk.platform.deployment] ?? tools.version,
-            "--bundle-identifier", id, "--output", app.path, "--target-triple", triple,
-            "--binary-file", app.appendingPathComponent(settings["EXECUTABLE_NAME"] ?? product).path,
+            "--bundle-identifier", id, "--output", bundle.resourceRoot.path, "--target-triple", triple,
+            "--binary-file", bundle.executableURL.path,
             "--dependency-file", dir.appendingPathComponent("dependencies.dat").path,
             "--stringsdata-file", scratch.appendingPathComponent("Shortcuts.stringsdata").path,
             "--source-file-list",
@@ -156,7 +165,7 @@ extension Compiler {
     private func trainIntents(in app: URL, metadata: URL) throws {
         let scratch = work.appendingPathComponent("intent-metadata")
         let training = scratch.appendingPathComponent("ssu")
-        let info = app.appendingPathComponent("Info.plist").path
+        let info = bundle(at: app).infoPlistURL.path
         try mkdir(training)
         try runner.run(
             tools.bin.appendingPathComponent("appintentsnltrainingprocessor").path,

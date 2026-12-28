@@ -47,11 +47,30 @@ struct BundleBuilder {
     // Compiler plugins import private, flat frameworks from the workspace search paths.
     private var usesContents: Bool { isMac && packageType != "FMWK" }
     private var contents: URL { usesContents ? app.appendingPathComponent("Contents") : app }
-    private var resourceRoot: URL { usesContents ? contents.appendingPathComponent("Resources") : contents }
+    var resourceRoot: URL { usesContents ? contents.appendingPathComponent("Resources") : contents }
     private var partialPlist: URL { work.appendingPathComponent("AssetCatalogInfo.plist") }
     private var sourceRoot: URL { URL(fileURLWithPath: settings["SRCROOT"] ?? ".", isDirectory: true) }
     var sourcePlist: URL? { projectFile("INFOPLIST_FILE") }
     private var executableName: String { value("EXECUTABLE_NAME") ?? product }
+
+    var infoPlistURL: URL { contents.appendingPathComponent("Info.plist") }
+    var executableURL: URL {
+        let directory = usesContents ? contents.appendingPathComponent("MacOS") : contents
+        return directory.appendingPathComponent(executableName)
+    }
+
+    /// An automatic SDK can share one family list across multiple destinations.
+    static func selectedFamilies(_ raw: String, sdk: String, supported: [String]) throws -> String {
+        guard let platform = platforms[sdk], !platform.devices.isEmpty else { return raw }
+        let allowed = Set(supported.flatMap { platforms[$0]?.devices ?? [] })
+        let tokens = raw.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+        let all = tokens.compactMap { Int($0) }
+        let selected = all.filter(platform.devices.contains)
+        guard all.count == tokens.count, all.allSatisfy(allowed.contains), !selected.isEmpty else {
+            throw BundleBuildError.invalidDeviceFamily(raw, sdk)
+        }
+        return selected.map(String.init).joined(separator: ",")
+    }
 
     private func deviceFamilies(_ platform: Platform) throws -> [Int] {
         guard let raw = value("TARGETED_DEVICE_FAMILY"), !isMac else { return platform.devices }
@@ -139,10 +158,9 @@ struct BundleBuilder {
             guard executableName != ".", executableName != "..", !executableName.contains("/") else {
                 throw BundleBuildError.invalidExecutableName(executableName)
             }
-            let directory = usesContents ? contents.appendingPathComponent("MacOS") : contents
-            try copyResource(executable, to: directory.appendingPathComponent(executableName))
+            try copyResource(executable, to: executableURL)
         }
-        let plistURL = contents.appendingPathComponent("Info.plist")
+        let plistURL = infoPlistURL
         try requireFreeDestination(plistURL)
         try writePlist(plist, to: plistURL)
         if enabled("GENERATE_PKGINFO_FILE", default: packageType == "APPL") {

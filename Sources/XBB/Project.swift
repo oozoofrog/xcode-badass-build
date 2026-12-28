@@ -62,6 +62,7 @@ struct BuildTarget: Sendable {
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
+    var modernScripts: [ModernProject.Script] = []
     var headers: [Header] = []
     var clangFlags: [String: [String]] = [:]
     var dependencies: [String]
@@ -126,12 +127,12 @@ struct Project {
         sdk: String,
         sdkRoot: String? = nil,
         sdkVersion: String? = nil,
-        scriptRoot: URL? = nil,
+        scriptRoot: URL? = nil, consent: ScriptConsent = .denied,
         overrides: [String: String] = [:]
     ) throws -> [BuildTarget] {
         try Project(url, overrides: overrides).buildTargets(
             named: target, configuration: configuration, sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion,
-            scriptRoot: scriptRoot
+            scriptRoot: scriptRoot, consent: consent
         )
     }
 
@@ -201,10 +202,14 @@ struct Project {
         let dependencies: [String]
         let packageProducts: [String]
         let phases: [Phase]
+        var scriptNames: [String] {
+            phases.filter { ["script", "PBXShellScriptBuildPhase"].contains($0.kind) }.map { $0.name ?? "Run Script" }
+        }
     }
 
-    /// Read PBX declarations only. No SDK probing, package evaluation or script execution.
+    /// Read project declarations only. No SDK probing, package evaluation or script execution.
     static func inventory(_ url: URL, target: String?) throws -> [DeclaredTarget] {
+        if ModernProject.exists(at: url) { return try ModernProject(url).inventory(target: target) }
         let graph = try Project(url)
         var pending = graph.targets.filter { target == nil || $0.name == target }
         if let target, pending.count != 1 { throw ProjectError.target("Could not uniquely select \(target)") }
@@ -251,7 +256,7 @@ struct Project {
         sdkRoot: String?,
         sdkVersion: String?,
         workspace: WorkspaceInputs? = nil,
-        scriptRoot: URL? = nil, context: PlanContext? = nil
+        scriptRoot: URL? = nil, consent: ScriptConsent = .denied, context: PlanContext? = nil
     ) throws -> [BuildTarget] {
         let applications = targets.filter { $0.isApplication }
         let candidates = name.map { wanted in targets.filter { $0.name == wanted } } ?? applications
@@ -314,7 +319,7 @@ struct Project {
                 )
             let inputs = try buildInputs(
                 current, settings: settings, productOwners: productOwners,
-                workspace: planned ?? WorkspaceInputs(), allowScripts: scriptRoot != nil, context: context)
+                workspace: planned ?? WorkspaceInputs(), consent: consent, context: context)
             context?.stage = .dependencies
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
@@ -560,7 +565,7 @@ struct Project {
 
     private func buildInputs(
         _ target: PBXObject, settings: [String: String], productOwners: [String: String], workspace: WorkspaceInputs,
-        allowScripts: Bool, context: PlanContext?
+        consent: ScriptConsent, context: PlanContext?
     ) throws
         -> BuildInputs
     {
@@ -586,15 +591,12 @@ struct Project {
             if phase.isEmptyCopyPhase { continue }
             if phase.isa == "PBXShellScriptBuildPhase" {
                 if try phase.string("runOnlyForDeploymentPostprocessing") == "1" { continue }
+                let name = try phase.string("name") ?? "Run Script"
+                try consent.checkDeclaration("PBXShellScriptBuildPhase (\(name))", in: target.name)
                 let script = try ScriptPhase(
                     phase,
                     post: phaseKinds.values.contains("PBXSourcesBuildPhase")
                         || phaseKinds.values.contains("PBXResourcesBuildPhase"))
-                guard allowScripts else {
-                    throw ProjectError.unsupported(
-                        "PBXShellScriptBuildPhase (\(script.name)) in \(target.name). Use --allow-scripts only for trusted builds."
-                    )
-                }
                 result.scripts.append(script)
                 continue
             }

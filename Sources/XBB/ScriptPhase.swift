@@ -1,6 +1,32 @@
 import Foundation
 
-/// PBX scripts are executable project code. Only the trusted build path can construct a runnable phase.
+/// Planning can inspect declarations, but only explicit consent permits script I/O.
+enum ScriptConsent {
+    case denied, planning, allowed
+
+    func checkDeclaration(_ phase: String, in target: String) throws {
+        if self != .planning { try require(phase, in: target) }
+    }
+
+    func require(_ phase: String, in target: String) throws {
+        guard self == .allowed else {
+            throw ProjectError.unsupported(
+                "\(phase) in \(target). Use --allow-scripts only for trusted builds.")
+        }
+    }
+}
+
+extension Options {
+    var scriptConsent: ScriptConsent {
+        if command == .inspect { return .planning }
+        return allowScripts ? .allowed : .denied
+    }
+}
+
+extension BuildTarget {
+    var scriptNames: [String] { scripts.map(\.name) + modernScripts.map(\.rawValue) }
+}
+
 struct ScriptPhase: Sendable {
     let id: String
     let name: String
@@ -163,7 +189,8 @@ extension Compiler {
 
     func runScripts(product: URL? = nil) throws {
         for phase in target.scripts where phase.post == (product != nil) {
-            guard options.command == .build || options.command == .tune, options.allowScripts,
+            try options.scriptConsent.require(phase.name, in: target.name)
+            guard options.command == .build || options.command == .tune,
                 let temp = settings["TARGET_TEMP_DIR"], let derived = settings["DERIVED_FILE_DIR"]
             else { throw BuildError("Use --allow-scripts only for trusted builds") }
             var env = scriptEnvironment(product: product)

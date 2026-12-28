@@ -14,18 +14,27 @@ private func performBuild(_ request: Options) async throws -> URL {
     do {
         return try await buildSingle(request)
     } catch let error as ProjectError {
+        let (graph, options) = try request.workspaceFallback(after: error)
+        return try await graph.buildWorkspace(options)
+    }
+}
+
+extension Options {
+    func workspaceFallback(after error: ProjectError, graph: WorkspaceGraph? = nil) throws -> (WorkspaceGraph, Options)
+    {
         // Legacy projects may embed other PBX products even without an outer workspace.
-        guard [.iphonesimulator, .watchsimulator].contains(request.sdk),
-            FileManager.default.fileExists(atPath: request.project.appending(path: "project.pbxproj").path)
+        guard !ModernProject.exists(at: project), [.iphonesimulator, .watchsimulator].contains(sdk),
+            FileManager.default.fileExists(atPath: project.appending(path: "project.pbxproj").path)
         else { throw error }
-        let graph = try WorkspaceGraph(request.project, overrides: request.overrides)
-        var options = request
+        let graph = try graph ?? WorkspaceGraph(project, overrides: overrides)
+        var options = self
         if options.target == nil {
-            let apps = graph.projects[0].targets.filter(\.isApplication)
-            guard apps.count == 1 else { throw error }
+            guard let apps = graph.projects.first?.targets.filter(\.isApplication), apps.count == 1 else { throw error }
             options.target = apps[0].name
         }
-        return try await graph.buildWorkspace(options)
+        guard let name = options.target, try graph.needsWorkspacePlan(graph.select(name), options: options)
+        else { throw error }
+        return (graph, options)
     }
 }
 

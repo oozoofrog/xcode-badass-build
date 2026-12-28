@@ -22,7 +22,7 @@ struct BuildReport: Codable {
             self.dependencies = dependencies.sorted()
             swiftFiles = target.sources.filter { $0.pathExtension == "swift" }.count
             resources = target.resourceInputs.count
-            scripts = target.scripts.count
+            scripts = target.scriptNames.count
         }
     }
     struct Interval: Codable {
