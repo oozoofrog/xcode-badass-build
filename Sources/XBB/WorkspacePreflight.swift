@@ -310,13 +310,20 @@ extension WorkspaceGraph {
         let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
         let tools = try Toolchain(
             options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
-        if options.project.pathExtension == "xcodeproj" {
+        // Plan PBX bundles through the workspace path whenever that SDK and
+        // product are supported there, even when the project has no edges.
+        let selected = try projects[key.project].object(key.id)
+        let workspaceRoot =
+            (selected.isHostTool || selected.isBundle) && supportsWorkspaceRoot(selected, sdk: options.sdk)
+        if options.project.pathExtension == "xcodeproj" && !workspaceRoot {
             let context = PlanContext()
             do {
                 let targets = try projects[key.project].buildTargets(
                     named: name, configuration: options.configuration,
                     sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
                     scriptRoot: options.output.appending(path: "scripts"), consent: .planning, context: context)
+                try Compiler.validateStandalonePBX(
+                    targets, options: options, tools: tools, runner: runner, scratch: options.output, context: context)
                 return try projectChecks(
                     targets, project: key.project, options: options, context: context, tools: tools)
             } catch let error as ProjectError {
@@ -329,7 +336,7 @@ extension WorkspaceGraph {
                 return failedTarget(error, context: context)
             }
         }
-        try validateWorkspaceRoot(projects[key.project].object(key.id), sdk: options.sdk)
+        try validateWorkspaceRoot(selected, sdk: options.sdk)
         var checks = [WorkspacePreflight.Check]()
         _ = try plan(
             root: root, options: options, tools: tools, directory: options.output,

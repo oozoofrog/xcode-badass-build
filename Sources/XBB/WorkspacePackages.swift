@@ -22,6 +22,11 @@ struct WorkspacePackages {
         jobs: inout [WorkspaceGraph.Job]
     ) throws -> (direct: Set<Int>, archives: Set<Int>) {
         let targets = try resolver.expand([consumer])
+        // PBX host jobs publish a single standalone binary. Only a bundled
+        // helper has an enclosing app to install its package resources into.
+        if consumer.isHostTool && targets.contains(where: { $0.packageResources != nil }) {
+            throw ProjectError.unsupported("Package resources in standalone host tool \(consumer.name)")
+        }
         var ids = [String: Int]()
         for target in targets.dropLast() {
             guard let manifest = target.packageManifest,

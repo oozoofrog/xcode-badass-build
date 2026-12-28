@@ -137,6 +137,116 @@ final class ModernProductTests: XCTestCase {
         }
     }
 
+    @MainActor func testToolPackageLivesInHostResourcesAndMayBeSharedWithTheApp() async throws {
+        let project = try project()
+        let root = project.deletingLastPathComponent()
+        let file = project.appending(path: "project.xcproj")
+        let text = try String(contentsOf: file, encoding: .utf8)
+            .replacingOccurrences(
+                of: #""targets":["#, with: #""packages":[{"kind":"local","path":"ToolKit"}],"targets":["#
+            )
+            .replacingOccurrences(
+                of: #""product-type":"tool""#,
+                with: #""product-type":"tool","package-product-members":[{"product-name":"Support"}]"#)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let sources = root.appending(path: "ToolKit/Sources/Support")
+        try mkdir(sources)
+        try Data(
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "ToolKit", products: [.library(name: "Support", targets: ["Support"])],
+                targets: [.target(name: "Support", resources: [.copy("Value.txt")])])
+            """.utf8
+        ).write(to: root.appending(path: "ToolKit/Package.swift"))
+        try Data(
+            """
+            import Foundation
+            public func load() throws -> String {
+                try String(contentsOf: Bundle.module.url(forResource: "Value", withExtension: "txt")!, encoding: .utf8)
+            }
+            """.utf8
+        ).write(to: sources.appending(path: "Load.swift"))
+        try Data("import Support\nprint(try load())".utf8).write(to: root.appending(path: "Tool/main.swift"))
+        let runner = Runner(directory: root, verbose: false)
+        let options = try Options([
+            "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
+            "--build-dir", root.appending(path: "out").path,
+        ])
+        for value in ["Tool sample", "Updated"] {
+            try Data(value.utf8).write(to: sources.appending(path: "Value.txt"))
+            let app = try await build(options)
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            let helper = app.appending(path: "Contents/MacOS/helper")
+            XCTAssertEqual(try runner.execute(helper.path, [], capture: true), value)
+        }
+        // Keep both products runnable on the minimum supported macOS 14 host.
+        let shared = text.replacingOccurrences(
+            of: #""MACOSX_DEPLOYMENT_TARGET":"14.0""#, with: #""MACOSX_DEPLOYMENT_TARGET":"13.0""#
+        ).replacingOccurrences(
+            of: #""product-type":"application""#,
+            with:
+                #""product-type":"application","package-product-members":[{"product-name":"Support"}],"build-settings":{"MACOSX_DEPLOYMENT_TARGET":"14.0"}"#
+        )
+        try shared.write(to: file, atomically: true, encoding: .utf8)
+        try Data("import Support\nprint(try load())".utf8).write(to: root.appending(path: "main.swift"))
+        let graph = try TuningGraph(options, scratch: root.appending(path: "scratch"))
+        let packages = graph.targets.filter { $0.packageResources != nil }
+        XCTAssertEqual(packages.compactMap { $0.settings["MACOSX_DEPLOYMENT_TARGET"] }.sorted(), ["13.0", "14.0"])
+        let app = try await build(options)
+        try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+        for executable in ["Client", "helper"] {
+            let binary = app.appending(path: "Contents/MacOS/" + executable)
+            XCTAssertEqual(try runner.execute(binary.path, [], capture: true), "Updated")
+        }
+    }
+
+    @MainActor func testSignedExtensionRetainsSandboxAndEntitlementFileAfterCopy() async throws {
+        let project = try project()
+        let root = project.deletingLastPathComponent()
+        try Data("import Foundation\npublic class Child: NSObject {}".utf8).write(
+            to: root.appending(path: "Child.swift"))
+        try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
+        try PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.network.client": true],
+            format: .xml, options: 0
+        ).write(to: root.appending(path: "Child.entitlements"))
+        try Data(
+            """
+            {"configurations":["Debug"], "build-settings":{
+                "MACOSX_DEPLOYMENT_TARGET":"14.0","SDKROOT":"macosx","SWIFT_VERSION":"6",
+                "PRODUCT_BUNDLE_IDENTIFIER":"org.example.$(TARGET_NAME)"},
+             "files":[{"path":"main.swift","target-membership":["Client/compile-sources"]},
+                      {"path":"Child.swift","target-membership":["Child/compile-sources"]},
+                      {"path":"<PRODUCTS>/Child.appex","target-membership":[
+                          {"build-phase":"Client/copy/Extensions","code-sign-on-copy":true}]}],
+             "targets":[{"name":"Client","product":"Products/Client.app","product-type":"application",
+                 "build-phases":["compile-sources",{"kind":"copy","name":"Extensions","bundle-base-path":"plugins-directory"}]},
+                 {"name":"Child","product":"Products/Child.appex","product-type":"app-extension",
+                  "build-phases":["compile-sources"],"build-settings":{"ENABLE_APP_SANDBOX":"YES",
+                     "ENABLE_HARDENED_RUNTIME":"YES","CODE_SIGN_ENTITLEMENTS":"Child.entitlements"}}]}
+            """.utf8
+        ).write(to: project.appending(path: "project.xcproj"))
+        let app = try await build(
+            Options([
+                "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
+                "--build-dir", root.appending(path: "out").path,
+            ]))
+        let runner = Runner(directory: root, verbose: false)
+        try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+        let child = app.appending(path: "Contents/PlugIns/Child.appex")
+        let signature = try toolOutput("/usr/bin/codesign", ["--display", "--verbose=4", child.path])
+        let flags = try XCTUnwrap(signature.split(separator: "\n").first { $0.hasPrefix("CodeDirectory ") })
+        XCTAssertTrue(flags.contains("runtime"), signature)
+        let output = try runner.execute(
+            "/usr/bin/codesign", ["--display", "--xml", "--entitlements", "-", child.path], capture: true)
+        let entitlements = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(output.utf8), format: nil) as? [String: Bool])
+        XCTAssertEqual(entitlements["com.apple.security.app-sandbox"], true)
+        XCTAssertEqual(entitlements["com.apple.security.network.client"], true)
+    }
+
     func testRejectsInvalidEmbedAttributesDestinationsAndMissingRunpaths() throws {
         let project = try project()
         let file = project.appending(path: "project.xcproj")

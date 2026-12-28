@@ -398,7 +398,7 @@ final class ProjectTests: XCTestCase {
         }
     }
 
-    func testInfersOnlyOneVisibleWrapperPackageWithAManifest() throws {
+    func testDefersVisibleWrapperPackagesWithManifestsToTheProductResolver() throws {
         try fixture(
             appFields: "packageProductDependencies = (dependency);",
             projectFields: "packageReferences = ();", groupChildren: "modules, otherFolder",
@@ -423,8 +423,8 @@ final class ProjectTests: XCTestCase {
             XCTAssertThrowsError(try load())
             let modules = try package("Modules")
             XCTAssertEqual(try load(), [LocalProduct(directory: modules, product: "Support")])
-            _ = try package("Extras")
-            XCTAssertThrowsError(try load())
+            let extras = try package("Extras")
+            XCTAssertEqual(try load(), [LocalProduct(candidates: [extras, modules], product: "Support")])
         }
     }
 

@@ -49,9 +49,9 @@ struct ResourceCopy: Hashable, Sendable {
 
 struct BuildTarget: Sendable {
     let name: String
-    let settings: [String: String]
+    var settings: [String: String]
     let sources: [URL]
-    let resources: [URL]
+    var resources: [URL]
     var packageResources: LocalPackageResources?
     var packageManifest: URL?
     var modelVersions: [URL: String] = [:]
@@ -531,15 +531,13 @@ struct Project {
             return try LocalProduct(directory: directory(object(package)), product: product)
         }
         let references = try project.ids("packageReferences")
-        if references.isEmpty, let directory = try wrapperPackage(settings: settings) {
-            return LocalProduct(directory: directory, product: product)
-        }
-        let candidates = try references.map { try object($0) }
+        var candidates = try references.map { try object($0) }
             .filter { $0.isa == "XCLocalSwiftPackageReference" }.map(directory)
+        candidates += try wrapperPackages(settings: settings)
         guard !candidates.isEmpty else {
             throw ProjectError.unsupported("No local Swift package for product \(product)")
         }
-        return LocalProduct(candidates: candidates, product: product)
+        return LocalProduct(candidates: unique(candidates, by: \.path), product: product)
     }
 
     private func navigatorItems(ofKind kind: String) throws -> [PBXObject] {
@@ -559,7 +557,7 @@ struct Project {
 
     // Xcode can reference a local package as a wrapper in the project navigator,
     // with no XCLocalSwiftPackageReference or package ID on its products.
-    private func wrapperPackage(settings: [String: String]) throws -> URL? {
+    private func wrapperPackages(settings: [String: String]) throws -> [URL] {
         var packages = Set<URL>()
         for ref in try navigatorItems(ofKind: "PBXFileReference") {
             guard try (ref.string("explicitFileType") ?? ref.string("lastKnownFileType")) == "wrapper" else { continue }
@@ -569,7 +567,7 @@ struct Project {
                 packages.insert(directory)
             }
         }
-        return packages.count == 1 ? packages.first : nil
+        return packages.sorted { $0.path < $1.path }
     }
 
     private func dependencyID(_ dependency: PBXObject) throws -> String {
@@ -1522,6 +1520,9 @@ struct BuildSettings {
             throw ProjectError.unsupported("\(prefix)Build setting condition \(key)")
         }
         let pattern = String(condition.dropFirst(5).dropLast())
+        guard !pattern.contains(","), !pattern.contains("=") else {
+            throw ProjectError.unsupported("\(prefix)Build setting condition \(key)")
+        }
         guard !pattern.isEmpty else {
             throw ProjectError.invalid("\(prefix)Empty SDK condition in \(key)")
         }
@@ -1576,7 +1577,7 @@ struct BuildSettings {
         replaceVariables(in: expression) { token in expand(token) { values[$0] } }
     }
 
-    private static func matches(_ value: String, glob: String) -> Bool {
+    static func matches(_ value: String, glob: String) -> Bool {
         let pattern = NSRegularExpression.escapedPattern(for: glob)
             .replacingOccurrences(of: "\\*", with: ".*")
             .replacingOccurrences(of: "\\?", with: ".")

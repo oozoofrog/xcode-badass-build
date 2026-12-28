@@ -94,7 +94,7 @@ private struct BuildGraph {
         if settings["WRAPPER_EXTENSION"] == "appex" {
             try prepareSimulatorSettings(&settings, runner: runner, buildVersion: tools.xcodeBuildVersion())
         }
-        let minimum = settings[sdk.platform.deployment] ?? tools.version
+        let minimum = tools.minimumOS(settings)
         var local = options
         local.sdk = sdk
         return Compiler(
@@ -106,25 +106,8 @@ private struct BuildGraph {
         let targets = graph.targets
         let archives = targets.filter { !$0.isApp }
         guard !archives.isEmpty else { return [:] }
-        let names = Set(archives.map(\.name))
         var built: [String: Artifact] = [:]
-        var closure: [String: Set<String>] = [:]
-        for target in targets {
-            // A nested app or extension is a packaging dependency. Its Swift
-            // libraries are not link inputs of the containing executable.
-            var deps = Set<String>()
-            for name in target.dependencies where names.contains(name) {
-                guard let transitive = closure[name] else { throw BuildError("Missing dependency \(name)") }
-                deps.insert(name)
-                deps.formUnion(transitive)
-            }
-            var modules: Set = [target.settings["PRODUCT_MODULE_NAME"] ?? target.name]
-            for library in archives where deps.contains(library.name) {
-                let module = library.settings["PRODUCT_MODULE_NAME"] ?? library.name
-                guard modules.insert(module).inserted else { throw BuildError("Duplicate module \(module)") }
-            }
-            closure[target.name] = deps
-        }
+        let closure = try BuildTarget.libraryClosures(targets)
 
         func libraries(for target: BuildTarget) -> [Artifact] {
             let deps = closure[target.name] ?? []
@@ -163,6 +146,34 @@ private struct BuildGraph {
     }
 }
 
+extension BuildTarget {
+    /// A nested app is a packaging dependency. Its archives are private to
+    /// that executable. Check module collisions only among co-visible modules.
+    static func libraryClosures(_ targets: [BuildTarget]) throws -> [String: Set<String>] {
+        let archives = Dictionary(
+            uniqueKeysWithValues: targets.filter { !$0.isApp }.map {
+                ($0.name, $0.settings["PRODUCT_MODULE_NAME"] ?? $0.name)
+            })
+        var closure = [String: Set<String>]()
+        for target in targets {
+            var deps = Set<String>()
+            for name in target.dependencies where archives[name] != nil {
+                guard let transitive = closure[name] else { throw BuildError("Missing dependency \(name)") }
+                deps.insert(name)
+                deps.formUnion(transitive)
+            }
+            var modules: Set = [target.settings["PRODUCT_MODULE_NAME"] ?? target.name]
+            for name in deps.sorted() {
+                if let module = archives[name], !modules.insert(module).inserted {
+                    throw BuildError("Duplicate module \(module) in \(target.name)")
+                }
+            }
+            closure[target.name] = deps
+        }
+        return closure
+    }
+}
+
 struct PreparedBundle {
     let resources: Record
     let code: Artifact
@@ -176,7 +187,7 @@ extension Compiler {
     var template: URL { work.appendingPathComponent("resources").appendingPathComponent(wrapper) }
     func bundle(at url: URL) -> BundleBuilder {
         BundleBuilder(
-            sdk: tools.sdk.rawValue, minimumOS: settings[tools.sdk.platform.deployment] ?? tools.version,
+            sdk: tools.sdk.rawValue, minimumOS: tools.minimumOS(settings),
             product: product, settings: settings,
             resources: target.resources + packageBundles, app: url,
             work: work.appendingPathComponent("resources/generated"),
@@ -214,7 +225,7 @@ extension Compiler {
     }
 
     func prepareBundle() async throws -> PreparedBundle {
-        let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
+        let minimum = tools.minimumOS(settings)
         let resources = work.appendingPathComponent("resources")
         let stamp = work.appendingPathComponent("resources.json")
         let models = target.intentDefinitions

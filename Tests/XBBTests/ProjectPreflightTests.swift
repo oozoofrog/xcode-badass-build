@@ -286,6 +286,62 @@ final class ProjectPreflightTests: XCTestCase {
         try Data(pbx.utf8).write(to: project.appending(path: "project.pbxproj"))
     }
 
+    func testSinglePBXProductsCheckGeneratedScriptPathsWithAndWithoutWorkspace() throws {
+        let (root, project, workspace) = try fixture()
+        try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
+        let pbx = """
+            { rootObject = p; objects = {
+                p = { isa = PBXProject; mainGroup = g; targets = (app); buildConfigurationList = list; };
+                g = { isa = PBXGroup; };
+                list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; }; };
+                app = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application";
+                    buildConfigurationList = list; buildPhases = (src,script); };
+                src = { isa = PBXSourcesBuildPhase; files = (input); };
+                input = { isa = PBXBuildFile; fileRef = main; };
+                main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+                script = { isa = PBXShellScriptBuildPhase; name = Relay; shellPath = "/bin/sh"; shellScript = "exit 1";
+                    inputPaths = ("$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)"); };
+            }; }
+            """
+        for type in ["application", "app-extension", "framework"] {
+            let input = pbx.replacingOccurrences(of: "product-type.application", with: "product-type." + type)
+            try Data(input.utf8).write(to: project.appending(path: "project.pbxproj"))
+            for url in [project, workspace] {
+                let result = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + arguments(url)))
+                XCTAssertFalse(result.ready)
+                XCTAssertEqual(result.checks.first?.stage, .script)
+                XCTAssertEqual(result.checks.first?.scriptNames, ["Relay"])
+                XCTAssertTrue(
+                    result.checks.first?.detail?.contains("SWIFT_OBJC_INTERFACE_HEADER_NAME") == true,
+                    "\(result.checks)")
+                let options = try Options(["inspect"] + arguments(url))
+                XCTAssertThrowsError(try TuningGraph(options, scratch: root)) {
+                    XCTAssertTrue(String(describing: $0).contains("SWIFT_OBJC_INTERFACE_HEADER_NAME"), "\($0)")
+                }
+            }
+        }
+        let file = project.appending(path: "project.pbxproj")
+        let tv = pbx.replacingOccurrences(of: "SDKROOT = iphoneos", with: "SDKROOT = appletvos")
+        try Data(tv.utf8).write(to: file)
+        let args = ["inspect", "--project", project.path, "--target", "App", "--sdk", "appletvsimulator"]
+        let direct = try WorkspacePreflight.inspect(Options(args + ["--preflight"]))
+        XCTAssertEqual(direct.checks.first?.stage, .script, direct.review)
+        let invalidVersion = pbx.replacingOccurrences(of: "(src,script)", with: "(src)")
+            .replacingOccurrences(
+                of: "SDKROOT = iphoneos;",
+                with: #"SDKROOT = iphoneos; VERSIONING_SYSTEM = "apple-generic"; CURRENT_PROJECT_VERSION = bad;"#)
+        try Data(invalidVersion.utf8).write(to: file)
+        for url in [project, workspace] {
+            let result = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + arguments(url)))
+            XCTAssertEqual(result.checks.first?.stage, .compiler, result.review)
+            let options = try Options(["inspect"] + arguments(url))
+            XCTAssertThrowsError(try TuningGraph(options, scratch: root)) {
+                XCTAssertTrue(String(describing: $0).contains("Apple Generic version settings"), "\($0)")
+            }
+        }
+    }
+
     func testStandalonePBXFailureMatchesWorkspaceAndRedactsNames() throws {
         let (_, project, workspace) = try fixture()
         try writeFailingPBX(project)

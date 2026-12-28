@@ -190,7 +190,7 @@ struct ModernProject {
             return files
         }
 
-        func visit(_ name: String) throws {
+        func visit(_ name: String, platform: String) throws {
             context?.target = name
             context?.sdk = nil
             context?.stage = .product
@@ -212,7 +212,7 @@ struct ModernProject {
             context?.stage = .sdk
             let settings = try resolvedSettings(
                 name: name, type: type, project: project, configuration: configuration,
-                platform: sdk, embedded: name != selected, language: language,
+                platform: platform, embedded: name != selected, language: language,
                 layers: [projectSettings, targetSettings])
             context?.sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
             var inputs = Inputs()
@@ -293,7 +293,9 @@ struct ModernProject {
                     throw ProjectError.unsupported("Non-embedded dependency \(dependency) in \(name)")
                 }
             }
-            for child in inputs.products.dependencies { try visit(child) }
+            for child in inputs.products.dependencies {
+                try visit(child, platform: settings["PLATFORM_NAME"] ?? platform)
+            }
             context?.target = name
             context?.sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
             context?.stage = .embed
@@ -309,7 +311,7 @@ struct ModernProject {
             visiting.remove(name)
             built.insert(name)
         }
-        try visit(selected)
+        try visit(selected, platform: sdk)
         return result
     }
 

@@ -127,6 +127,28 @@ final class ModernConfigurationTests: XCTestCase {
         XCTAssertEqual(try settings(project, "Release")["FLAGS"], "release project target")
     }
 
+    func testConfigurationGlobsAndSDKSelectorsRetainOverridesOrReportAnError() throws {
+        let project = try fixture(
+            [["name": "Debug", "file": "Base.xcconfig"], "Release"],
+            settings: [
+                "FLAGS[config=Deb*][sdk=iphonesimulator*]": "$(inherited) inline",
+                "FLAGS[config=Releas?]": "production",
+            ],
+            contents: ["Base.xcconfig": "FLAGS[sdk=iphonesimulator*][config=D*] = base"])
+        XCTAssertEqual(try settings(project)["FLAGS"], "base inline")
+        XCTAssertEqual(try settings(project, "Release")["FLAGS"], "production")
+        for values in [
+            ["FLAGS[config=Debug,sdk=macosx*]": "invalid"],
+            ["FLAGS[sdk=iphonesimulator*,config=Debug]": "invalid"],
+            ["FLAGS[sdk=iphonesimulator*,arch=arm64]": "invalid"],
+            ["FLAGS[config=Debug][config=Debug]": "invalid"],
+            ["FLAGS[config=Deb*]": "one", "FLAGS[config=Debug]": "two"],
+        ] {
+            let invalid = try fixture(["Debug"], settings: values)
+            XCTAssertThrowsError(try settings(invalid))
+        }
+    }
+
     func testStringConfigurationsAndEmbeddedWatchReapplySettingsForDestination() throws {
         let project = try fixture(
             ["Debug", "Release"], settings: ["SDKROOT": "iphoneos"],
@@ -140,7 +162,8 @@ final class ModernConfigurationTests: XCTestCase {
                 ],
             ],
             files: [
-                ["path": "<PRODUCTS>/Watch.app", "target-membership": ["App/copy/Embed Watch Content"]]
+                ["path": "<PRODUCTS>/Watch.app", "target-membership": ["App/copy/Embed Watch Content"]],
+                ["path": "<PRODUCTS>/Tile.appex", "target-membership": ["Watch/copy/Embed Extensions"]],
             ],
             contents: [
                 "Watch.xcconfig": """
@@ -153,11 +176,18 @@ final class ModernConfigurationTests: XCTestCase {
                 [
                     "name": "Watch", "product-type": "application", "product": "Products/Watch.app",
                     "specialized-configurations": [["name": "Debug", "file": "Watch.xcconfig"]],
-                ]
+                    "build-phases": [
+                        ["kind": "copy", "name": "Embed Extensions", "bundle-base-path": "plugins-directory"]
+                    ],
+                ],
+                [
+                    "name": "Tile", "product-type": "app-extension", "product": "Products/Tile.appex",
+                    "build-settings": ["SDKROOT": "auto", "SUPPORTED_PLATFORMS": "watchos watchsimulator"],
+                ],
             ])
         let targets = try ModernProject.load(project, target: "App", configuration: "Debug", sdk: "iphonesimulator")
-        XCTAssertEqual(targets.map { $0.settings["SDKROOT"] }, ["watchsimulator", "iphonesimulator"])
-        XCTAssertEqual(targets.first?.settings["FLAGS"], "watch")
+        XCTAssertEqual(targets.map { $0.settings["SDKROOT"] }, ["watchsimulator", "watchsimulator", "iphonesimulator"])
+        XCTAssertEqual(targets[1].settings["FLAGS"], "watch")
         XCTAssertNil(targets.last?.settings["FLAGS"])
     }
 

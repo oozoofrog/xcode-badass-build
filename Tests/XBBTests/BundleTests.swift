@@ -413,8 +413,10 @@ final class BundleTests: XCTestCase {
     private func runTool(_ command: String, _ arguments: [String]) throws {
         _ = try toolOutput(command, arguments)
     }
+}
 
-    private func toolOutput(_ command: String, _ arguments: [String]) throws -> String {
+extension XCTestCase {
+    func toolOutput(_ command: String, _ arguments: [String]) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command)
         process.arguments = arguments

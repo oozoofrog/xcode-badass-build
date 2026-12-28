@@ -509,6 +509,14 @@ final class TuistPreflightTests: XCTestCase {
             let app = weak.replacingOccurrences(of: "product-type.framework", with: "product-type.application")
             let unembedded = try f.inspect(app)
             XCTAssertEqual(unembedded.checks.first?.stage, .embed, unembedded.review)
+            let args = ["inspect", "--project", f.project.path, "--target", "SampleKit", "--sdk", "iphonesimulator"]
+            let direct = try WorkspacePreflight.inspect(Options(args + ["--preflight"]))
+            XCTAssertEqual(direct.checks.first?.stage, .embed, direct.review)
+            for options in try [Options(args), f.options()] {
+                XCTAssertThrowsError(try TuningGraph(options, scratch: f.root)) {
+                    XCTAssertTrue(String(describing: $0).contains("Missing framework embed or runpath"), "\($0)")
+                }
+            }
             let invalid = try f.inspect(weak.replacingOccurrences(of: "Weak,", with: "Weak, Unknown,"))
             XCTAssertEqual(invalid.checks.first?.stage, .fileSettings, invalid.review)
         }

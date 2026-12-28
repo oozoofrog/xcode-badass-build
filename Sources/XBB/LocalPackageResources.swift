@@ -1,12 +1,19 @@
 import Foundation
 
 struct LocalPackageResources: Sendable {
+    struct Copy: Sendable {
+        let source: URL
+        let path: String
+        let directory: Bool
+    }
     let name: String
     let language: String
     let processed: [URL]
-    let copied: [URL]
+    let copied: [Copy]
+    let modelVersions: [URL: String]
 
-    var inputs: [URL] { processed + copied }
+    var inputs: [URL] { processed + copied.filter { !$0.directory }.map(\.source) }
+    var layout: [String] { copied.map { $0.path + ($0.directory ? "/" : "") } }
 }
 
 struct PackageInputs {
@@ -27,10 +34,26 @@ struct PackageInputs {
         let excluded = try Set(target.exclude.map { try input($0, under: root).path })
         var resourcePaths = Set<String>()
         var processed = [URL]()
-        var copied = [URL]()
+        var copied = [LocalPackageResources.Copy]()
         var swift = Set<URL>()
 
-        func walk(_ url: URL, resources: Bool) throws {
+        // Asset catalogs, model packages and bundles are handed to a tool
+        // intact. Check their contents without flattening or selecting files.
+        func validateContents(_ folder: URL) throws {
+            for child in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                guard !excluded.contains(child.path) else {
+                    throw BuildError("Cannot exclude part of a processed resource: \(child.path)")
+                }
+                let type = try files.attributesOfItem(atPath: child.path)[.type] as? FileAttributeType
+                switch type {
+                case .typeDirectory: try validateContents(child)
+                case .typeRegular: break
+                default: throw BuildError("Unsupported package input or symlink: \(child.path)")
+                }
+            }
+        }
+
+        func walk(_ url: URL, resources: Bool, copy: String? = nil) throws {
             let path = url.path
             if excluded.contains(path) || (!resources && resourcePaths.contains(path)) { return }
             guard path.hasPrefix(directory.path + "/") || path == directory.path,
@@ -40,16 +63,28 @@ struct PackageInputs {
             guard metadata.isSymbolicLink != true, metadata.isDirectory == true || metadata.isRegularFile == true
             else { throw BuildError("Unsupported package input: \(path)") }
             let ext = url.pathExtension.lowercased()
-            let processWhole = resources && ["xcassets", "xcdatamodeld", "xcdatamodel", "bundle"].contains(ext)
+            let process =
+                resources
+                || [
+                    "xcassets", "xcstrings", "lproj", "metal", "xcdatamodeld", "xcdatamodel", "storyboard", "xib",
+                ].contains(ext)
+            if let copy {
+                copied.append(.init(source: url, path: copy, directory: metadata.isDirectory == true))
+                if metadata.isDirectory != true { return }
+            }
+            let processWhole =
+                copy == nil && process && ["xcassets", "xcdatamodeld", "xcdatamodel", "bundle"].contains(ext)
             if metadata.isDirectory == true && !processWhole {
-                for child in try files.contentsOfDirectory(
-                    at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-                {
+                let children = try files.contentsOfDirectory(
+                    at: url, includingPropertiesForKeys: nil, options: copy == nil ? .skipsHiddenFiles : [])
+                for child in children.sorted(by: { $0.path < $1.path }) {
                     // Enumeration may return /private/var for a /var root. Keep the
                     // root spelling used by the containment and exclusion checks.
-                    try walk(url.appending(path: child.lastPathComponent), resources: resources)
+                    let name = child.lastPathComponent
+                    try walk(url.appending(path: name), resources: process, copy: copy.map { $0 + "/" + name })
                 }
-            } else if resources {
+            } else if process {
+                if processWhole && metadata.isDirectory == true { try validateContents(url) }
                 processed.append(url)
             } else if ext == "swift" {
                 if url.deletingLastPathComponent().path == directory.path,
@@ -65,12 +100,12 @@ struct PackageInputs {
 
         for resource in target.resources {
             let url = try input(resource.path, under: root)
-            guard url.path != root.path, !excluded.contains(url.path),
+            guard url.path != root.path, !excluded.contains(where: { url.path == $0 || url.path.hasPrefix($0 + "/") }),
                 url.resolvingSymlinksInPath().path == url.path, resourcePaths.insert(url.path).inserted,
                 files.fileExists(atPath: url.path)
             else { throw BuildError("Invalid package resource: \(url.path)") }
             if resource.rule.copy != nil {
-                copied.append(url)
+                try walk(url, resources: true, copy: url.lastPathComponent)
             } else if let process = resource.rule.process, process.localization == nil {
                 try walk(url, resources: true)
             } else {
@@ -85,17 +120,21 @@ struct PackageInputs {
             }
         }
         sources = swift.sorted { $0.path < $1.path }
-        guard !sources.isEmpty || !target.resources.isEmpty else {
+        guard !sources.isEmpty || !processed.isEmpty || !copied.isEmpty else {
             throw BuildError("No Swift sources or resources in package target \(name)")
         }
-        if target.resources.isEmpty {
+        if processed.isEmpty && copied.isEmpty {
             resources = nil
         } else {
             let bundle = (manifest.name + "_" + name).replacingOccurrences(
                 of: "[^a-zA-Z0-9_]", with: "_", options: .regularExpression)
+            var versions = [URL: String]()
+            for model in processed where CoreDataModel.accepts(model) {
+                versions[model] = try CoreDataModel.validate(model)
+            }
             resources = LocalPackageResources(
                 name: bundle, language: manifest.defaultLocalization ?? "en",
-                processed: processed.sorted { $0.path < $1.path }, copied: copied)
+                processed: processed.sorted { $0.path < $1.path }, copied: copied, modelVersions: versions)
         }
     }
 }
@@ -123,11 +162,11 @@ extension Compiler {
         let output = work.appending(path: "package-resources")
         let bundle = output.appending(path: resources.name + ".bundle")
         let receipt = work.appending(path: "package-resources.json")
-        let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
+        let minimum = tools.minimumOS(settings)
         let input = try fingerprint(resources.inputs)
         let key = try digest([
             tools.identity, tools.sdk.rawValue, minimum, resources.name, resources.language, input,
-            String(resources.copied.count),
+            digest(resources.layout), digest(settings),
         ])
         if Record.read(receipt)?.matches(key, [bundle]) == true { return (accessor, bundle) }
         try resetDirectory(output)
@@ -135,12 +174,21 @@ extension Compiler {
             sdk: tools.sdk.rawValue, minimumOS: minimum, product: resources.name,
             settings: [
                 "WRAPPER_EXTENSION": "bundle", "DEVELOPMENT_LANGUAGE": resources.language,
+                "SDKROOT": tools.root, "SWIFT_VERSION": settings["SWIFT_VERSION"] ?? "5",
+                "PRODUCT_MODULE_NAME": settings["PRODUCT_MODULE_NAME"] ?? target.name,
                 "PRODUCT_BUNDLE_IDENTIFIER": "org.swiftpm." + resources.name.replacingOccurrences(of: "_", with: "-"),
             ],
-            resources: resources.processed, app: bundle, work: output.appending(path: "generated"), run: runner.run)
+            resources: resources.processed, app: bundle, work: output.appending(path: "generated"), run: runner.run,
+            modelVersions: resources.modelVersions)
         try builder.prepareResources()
+        try mkdir(builder.resourceRoot)
         for file in resources.copied {
-            try builder.copyResource(file, to: builder.resourceRoot.appending(path: file.lastPathComponent))
+            let destination = builder.resourceRoot.appending(path: file.path)
+            if file.directory {
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            } else {
+                try builder.copyResource(file.source, to: destination)
+            }
         }
         try builder.finish(executable: nil)
         guard try fingerprint(resources.inputs) == input else {

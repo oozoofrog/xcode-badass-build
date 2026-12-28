@@ -1,10 +1,58 @@
 import Foundation
 
+extension Compiler {
+    static func validateStandalonePBX(
+        _ targets: [BuildTarget], options: Options, tools: Toolchain, runner: Runner, scratch: URL,
+        context: PlanContext? = nil
+    ) throws {
+        for target in targets {
+            context?.target = target.name
+            let compiler = Compiler(
+                target: target, settings: target.settings, options: options, tools: tools,
+                runner: runner, work: scratch, triple: tools.sdk.triple(tools.minimumOS(target.settings)),
+                libraries: [])
+            try compiler.validatePBXInputs(context: context)
+            context?.stage = .embed
+            try compiler.validatePBXEmbeds()
+        }
+    }
+
+    /// Standalone PBX plans and workspace jobs must enforce the same checks
+    /// before invoking any compiler or touching a script's input file lists.
+    func validatePBXInputs(context: PlanContext? = nil) throws {
+        if options.command == .inspect, !target.scripts.isEmpty {
+            context?.stage = .script
+            try validateScriptPaths()
+        }
+        context?.stage = .compiler
+        _ = try otherSwiftFlags()
+        if options.command == .inspect && !target.isResourceBundle {
+            _ = try VersionInfo.source(product: product, settings: settings)
+        }
+    }
+
+    func validatePBXEmbeds(required: Set<URL> = []) throws {
+        guard settings["WRAPPER_EXTENSION"] == "app" else { return }
+        let runtime = Set(runtimeLibraries.keys).union(target.binaryLinks.filter(\.dynamic).map(\.library))
+        guard tools.sdk != .macosx || (target.embeddedFrameworks.isEmpty && runtime.isEmpty) else {
+            throw ProjectError.unsupported("PBX macOS framework embedding in \(target.name)")
+        }
+        let embeds = Set(target.embeddedFrameworks.map(\.source))
+        guard required.union(runtime).isSubset(of: embeds),
+            try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
+                || runtime.isEmpty
+        else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
+    }
+}
+
 extension WorkspaceGraph {
+    func supportsWorkspaceRoot(_ target: PBXObject, sdk: SDK) -> Bool {
+        target.isHostTool || [.iphonesimulator, .watchsimulator].contains(sdk)
+            || (target.isApplication && sdk == .macosx)
+    }
+
     func validateWorkspaceRoot(_ target: PBXObject, sdk: SDK) throws {
-        guard
-            target.isHostTool || [.iphonesimulator, .watchsimulator].contains(sdk)
-                || (target.isApplication && sdk == .macosx)
+        guard supportsWorkspaceRoot(target, sdk: sdk)
         else { throw BuildError("Expected a macOS application or an iOS or watchOS simulator workspace") }
     }
 
@@ -358,6 +406,7 @@ extension WorkspaceGraph {
                     settings["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
                 }
             }
+            item.settings = settings
             if sdk != .macosx
                 && (target.isAppExtension
                     || (target.isApplication && !target.isWatchContainer
@@ -368,7 +417,7 @@ extension WorkspaceGraph {
             }
             let work = base.appending(
                 path: try digest([locationKey(project.file), target.id, platform.identity, sdk.rawValue]))
-            let minimum = settings[sdk.platform.deployment] ?? platform.version
+            let minimum = platform.minimumOS(settings)
             var local = options
             local.project = project.file
             local.target = item.name
@@ -392,27 +441,10 @@ extension WorkspaceGraph {
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
             compiler.pluginLibraries = pluginLibraries
-            if options.command == .inspect, !item.scripts.isEmpty {
-                context?.stage = .script
-                try compiler.validateScriptPaths()
-            }
-            context?.stage = .compiler
-            _ = try compiler.otherSwiftFlags()
-            if context != nil && !item.isResourceBundle {
-                _ = try VersionInfo.source(product: compiler.product, settings: settings)
-            }
+            try compiler.validatePBXInputs(context: context)
             if blocked { return nil }
             context?.stage = .embed
-            if target.isApplication {
-                guard sdk != .macosx || (item.embeddedFrameworks.isEmpty && runtime.isEmpty) else {
-                    throw ProjectError.unsupported("PBX macOS framework embedding in \(target.name)")
-                }
-                let embeds = Set(item.embeddedFrameworks.map(\.source))
-                guard required.union(runtime.keys).isSubset(of: embeds),
-                    try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
-                        || runtime.isEmpty
-                else { throw ProjectError.unsupported("Missing framework embed or runpath in \(target.name)") }
-            }
+            try compiler.validatePBXEmbeds(required: required)
             context?.stage = .output
             _ = try component(compiler.product)
             let wrapper =

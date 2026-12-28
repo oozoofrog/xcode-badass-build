@@ -47,16 +47,25 @@ struct ModernConfiguration {
         }
         self.names = names
 
-        let condition = "[config=\(configuration)]"
+        // Strip only the matched configuration selector. Keep any adjacent
+        // SDK selector for the destination-specific build settings pass.
+        func selectedKey(_ key: String, location: String = "") throws -> String? {
+            guard let start = key.range(of: "[config=") else { return key }
+            let suffix = key[start.upperBound...]
+            let prefix = location.isEmpty ? "" : "\(location): "
+            guard let end = suffix.firstIndex(of: "]"), end != suffix.startIndex,
+                !suffix[..<end].contains(where: { "[,=".contains($0) }),
+                !suffix[end...].contains("[config=")
+            else { throw ProjectError.unsupported("\(prefix)Build setting condition \(key)") }
+            guard BuildSettings.matches(configuration, glob: String(suffix[..<end])) else { return nil }
+            return String(key[..<start.lowerBound]) + suffix[suffix.index(after: end)...]
+        }
         if let selectedFile {
             let path = try Self.resolve(selectedFile, in: files)
             let url = root.appending(path: path).standardizedFileURL
             base = try XCConfig.load(url).compactMap { setting in
-                guard setting.key.contains("[config=") else { return setting }
-                guard setting.key.contains(condition) else { return nil }
-                return XCConfig.Setting(
-                    key: setting.key.replacingOccurrences(of: condition, with: ""),
-                    value: setting.value, location: setting.location)
+                guard let key = try selectedKey(setting.key, location: setting.location) else { return nil }
+                return XCConfig.Setting(key: key, value: setting.value, location: setting.location)
             }
         } else {
             base = []
@@ -66,7 +75,10 @@ struct ModernConfiguration {
         var overrides: [String: Any] = [:]
         for (key, value) in scope["build-settings"] as? [String: Any] ?? [:] {
             if key.contains("[config=") {
-                if key.contains(condition) { overrides[key.replacingOccurrences(of: condition, with: "")] = value }
+                guard let selected = try selectedKey(key) else { continue }
+                guard overrides.updateValue(value, forKey: selected) == nil else {
+                    throw ProjectError.unsupported("Ambiguous configuration conditions for \(selected)")
+                }
             } else {
                 plain[key] = value
             }

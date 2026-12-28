@@ -165,7 +165,15 @@ extension Compiler {
                 try builder.copyResource(source, to: destination)
             }
             if copy.sign && settings["CODE_SIGNING_ALLOWED"] != "NO" {
-                try runner.run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", destination.path])
+                switch copy.destination {
+                case .plugIn, .watch:
+                    // These bundles already carry the child's entitlements and
+                    // runtime options. Copying the sealed bundle changes no bytes.
+                    try runner.run("/usr/bin/codesign", ["--verify", "--strict", destination.path])
+                case .framework, .executable:
+                    try runner.run(
+                        "/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", destination.path])
+                }
             }
         }
     }

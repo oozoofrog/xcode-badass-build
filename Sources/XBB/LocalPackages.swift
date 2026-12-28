@@ -9,12 +9,14 @@ final class LocalPackages {
     let options: Options
     private var manifests = [URL: PackageManifest]()
     private var owners = [LocalProduct: URL]()
+    private var platforms: [SDK: Toolchain]
 
     init(tools: Toolchain, runner: Runner, scratch: URL, options: Options) {
         self.tools = tools
         self.runner = runner
         self.scratch = scratch
         self.options = options
+        self.platforms = [tools.sdk: tools]
     }
 
     static var deferred: ProjectError {
@@ -165,13 +167,17 @@ final class LocalPackages {
 
         var consumers = [BuildTarget]()
         for var target in targets {
-            let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? tools.sdk
-            if !target.packages.isEmpty {
-                context?.stage = .packages
-                context?.target = target.name
-                context?.sdk = sdk
+            guard !target.packages.isEmpty else {
+                consumers.append(target)
+                continue
             }
-            let minimum = target.settings[sdk.platform.deployment] ?? tools.version
+            let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? tools.sdk
+            context?.stage = .packages
+            context?.target = target.name
+            context?.sdk = sdk
+            if platforms[sdk] == nil { platforms[sdk] = try Toolchain(sdk, bin: tools.bin, runner: runner) }
+            guard let platform = platforms[sdk] else { throw BuildError("Missing SDK \(sdk.rawValue)") }
+            let minimum = platform.minimumOS(target.settings)
             let destination = Destination(sdk: sdk, minimumOS: minimum)
             for reference in target.packages {
                 for dependency in try resolve(reference, for: destination)
@@ -182,7 +188,9 @@ final class LocalPackages {
             target.packages = []
             consumers.append(target)
         }
-        return graph + consumers
+        let result = graph + consumers
+        _ = try BuildTarget.libraryClosures(result)
+        return result
     }
 
     private func validate(_ manifest: PackageManifest, for destination: Destination) throws {

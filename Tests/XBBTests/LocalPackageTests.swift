@@ -92,7 +92,7 @@ final class LocalPackageTests: XCTestCase {
                             .product(name: "Arithmetic", package: "First", condition: .when(platforms: [.macOS])),
                             .target(name: "Unused", condition: .when(platforms: [.iOS]))
                         ],
-                        resources: [.copy("Samples"), .process("Values")],
+                        exclude: ["Samples/Omitted.txt"], resources: [.copy("Samples"), .process("Values")],
                         swiftSettings: [.define("SELECTED", .when(configuration: .debug)), .swiftLanguageMode(.v6),
                                         .unsafeFlags(["-Xcc", "-DVALUE", "-O"], .when(configuration: .debug))],
                         linkerSettings: [.linkedFramework("Foundation"), .linkedFramework("UIKit", .when(platforms: [.iOS]))]),
@@ -117,6 +117,7 @@ final class LocalPackageTests: XCTestCase {
         let resource = "Second/Sources/Renderer/Values/Nested/value.txt"
         try f.write(resource, "A")
         try f.write("Second/Sources/Renderer/Samples/item.txt", "B")
+        try f.write("Second/Sources/Renderer/Samples/Omitted.txt", "Do not ship")
         try f.write("Second/Sources/Renderer/Samples/Excluded.swift", "#error(\"copy must not compile\")")
         try f.write("main.swift", "import Renderer\nprint(try message())")
         let graph = try f.plan()
@@ -133,6 +134,9 @@ final class LocalPackageTests: XCTestCase {
             options.trace = trace
             let app = try await build(options)
             try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            let samples = app.appending(path: "Contents/Resources/UI_Renderer.bundle/Contents/Resources/Samples")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: samples.appending(path: "Omitted.txt").path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: samples.appending(path: "Excluded.swift").path))
             let binary = app.appending(path: "Contents/MacOS/Client")
             XCTAssertEqual(try runner.execute(binary.path, [], capture: true), expected)
             return trace.snapshot().1.map(\.reason)
@@ -153,6 +157,120 @@ final class LocalPackageTests: XCTestCase {
         }
         let binary = f.root.appending(path: "out/Client.app/Contents/MacOS/Client")
         XCTAssertEqual(try runner.execute(binary.path, [], capture: true), "50CB")
+    }
+
+    @MainActor func testPlatformResourcesAndVersionedModelsUseThePackageDestination() async throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"]], directories: ["First"])
+        try f.write(
+            "First/Package.swift",
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Kit", defaultLocalization: "en",
+                products: [.library(name: "Support", targets: ["Support"])],
+                targets: [.target(name: "Support", resources: [.process("Store.xcdatamodeld")])])
+            """)
+        let sources = "First/Sources/Support/"
+        try f.write(
+            sources + "Store.xcdatamodeld/V1.xcdatamodel/contents",
+            """
+            <model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" sourceLanguage="Swift">
+              <entity name="Item" representedClassName="Item" syncable="YES">
+                <attribute name="value" optional="YES" attributeType="String"/>
+              </entity>
+            </model>
+            """)
+        try f.write(sources + "en.lproj/Localizable.strings", #""test" = "Package";"#)
+        try f.write(
+            sources + "Sample.swift",
+            """
+            import Foundation
+            public func message() -> String {
+                Bundle.module.localizedString(forKey: "test", value: nil, table: nil)
+            }
+            """)
+        try f.write("main.swift", "import Support\nprint(message())")
+        let options = try f.options("inspect", flags: ["--preflight", "--evaluate-packages"])
+        let result = try WorkspacePreflight.inspect(options)
+        XCTAssertTrue(result.ready, result.review)
+        let app = try await build(f.options())
+        let resources = app.appending(path: "Contents/Resources/Kit_Support.bundle/Contents/Resources")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: resources.appending(path: "Store.momd/V1.mom").path))
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: f.root.appending(
+                    path: sources + "Store.xcdatamodeld/.xccurrentversion"
+                ).path))
+        let binary = app.appending(path: "Contents/MacOS/Client")
+        let runner = Runner(directory: f.root, verbose: false)
+        XCTAssertEqual(try runner.execute(binary.path, [], capture: true), "Package")
+    }
+
+    @MainActor func testImplicitAssetCatalogProvidesBundleWithoutAResourceDeclaration() async throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"]], directories: ["First"])
+        try f.manifest("First", name: "Kit", product: "Support", module: "Support")
+        let catalog = "First/Sources/Support/Assets.xcassets/"
+        try f.write(catalog + "Contents.json", #"{"info":{"author":"xcode","version":1}}"#)
+        try f.write(
+            catalog + "Tint.colorset/Contents.json",
+            """
+            {"colors":[{"idiom":"universal","color":{"color-space":"srgb",
+              "components":{"red":"0.2","green":"0.3","blue":"0.4","alpha":"1.0"}}}],
+              "info":{"author":"xcode","version":1}}
+            """)
+        try f.write(
+            "First/Sources/Support/Sample.swift",
+            """
+            import Foundation
+            public func catalogName() -> String {
+                Bundle.module.url(forResource: "Assets", withExtension: "car")?.lastPathComponent ?? "missing"
+            }
+            """)
+        try f.write("main.swift", "import Support\nprint(catalogName())")
+        let app = try await build(f.options())
+        let binary = app.appending(path: "Contents/MacOS/Client")
+        let runner = Runner(directory: f.root, verbose: false)
+        XCTAssertEqual(try runner.execute(binary.path, [], capture: true), "Assets.car")
+    }
+
+    func testPreflightRejectsNestedCopySymlinksAndModuleCollisions() throws {
+        let f = try fixture()
+        try f.manifest("First", name: "Kit", product: "Support", module: "Support")
+        try f.write("main.swift", "print(1)")
+        try f.write(
+            "First/Package.swift",
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Kit", products: [.library(name: "Support", targets: ["Support"])],
+                targets: [.target(name: "Support", resources: [.copy("Samples")])])
+            """)
+        try f.write("First/Sources/Support/Samples/Sub/value.txt", "value")
+        let alias = f.root.appending(path: "First/Sources/Support/Samples/Sub/link")
+        try f.write("First/Sources/Support/Assets.xcassets/Sub/value.txt", "value")
+        let assetAlias = f.root.appending(path: "First/Sources/Support/Assets.xcassets/Sub/link")
+        let options = try f.options("inspect", flags: ["--preflight", "--evaluate-packages"])
+        for link in [alias, assetAlias, nil] {
+            let module = link == nil ? "Support" : "Client"
+            let reason = link == nil ? "Duplicate module" : "symlink"
+            if let link {
+                try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "value.txt")
+            }
+            try f.modern(
+                products: [["product-name": "Support"]], directories: ["First"],
+                overrides: ["build-settings": ["PRODUCT_MODULE_NAME": module]])
+            let result = try WorkspacePreflight.inspect(options)
+            XCTAssertFalse(result.ready)
+            XCTAssertEqual(result.checks.first?.stage, .packages)
+            XCTAssertTrue(result.checks.first?.detail?.contains(reason) == true, "\(result.checks)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: options.output.path))
+            if let link {
+                XCTAssertTrue(result.checks.first?.detail?.contains(link.path) == true)
+                try FileManager.default.removeItem(at: link)
+            }
+        }
     }
 
     func testUnqualifiedProductRequiresExactlyOneOwnerAndRespectsExplicitPackage() throws {
@@ -261,6 +379,64 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertEqual(result[3].dependencies, [result[1].name])
         XCTAssertEqual(result[0].settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"], "SWIFT_PACKAGE WATCH RELEASE_ONLY")
         XCTAssertEqual(result[1].settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"], "SWIFT_PACKAGE PHONE RELEASE_ONLY")
+        var defaults = apps
+        defaults[0].settings["WATCHOS_DEPLOYMENT_TARGET"] = ""
+        defaults[1].settings["IPHONEOS_DEPLOYMENT_TARGET"] = nil
+        let expanded = try resolver.expand(defaults)
+        let watch = try Toolchain(.watchsimulator, bin: tools.bin, runner: runner)
+        XCTAssertEqual(expanded[0].settings["WATCHOS_DEPLOYMENT_TARGET"], watch.version)
+        XCTAssertEqual(expanded[1].settings["IPHONEOS_DEPLOYMENT_TARGET"], tools.version)
+    }
+
+    func testHostToolPackageUsesTheEffectiveMacDeploymentTarget() throws {
+        let f = try fixture()
+        let workspace = f.root.appending(path: "Client.xcworkspace")
+        try f.write(
+            "Client.xcworkspace/contents.xcworkspacedata",
+            #"<Workspace><FileRef location="group:App.xcodeproj"/></Workspace>"#)
+        try f.write(
+            "First/Package.swift",
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Kit", platforms: [.macOS(.v14)],
+                products: [.library(name: "Support", targets: ["Support"])], targets: [.target(name: "Support")])
+            """)
+        try f.write("First/Sources/Support/Answer.swift", "public let answer = 42")
+        try f.write("main.swift", "import Support\nprint(answer)")
+        let args = ["inspect", "--workspace", workspace.path, "--target", "Tool", "--sdk", "macosx"]
+        for (declared, effective) in [("", "14.0"), ("12.0", "14.0"), ("15.0", "15.0")] {
+            try f.write(
+                "App.xcodeproj/project.pbxproj",
+                """
+                { rootObject = p; objects = {
+                    p = { isa = PBXProject; mainGroup = g; targets = (tool); buildConfigurationList = list;
+                        packageReferences = (local); };
+                    g = { isa = PBXGroup; };
+                    list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                    debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                        SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = "\(declared)"; }; };
+                    tool = { isa = PBXNativeTarget; name = Tool; productType = "com.apple.product-type.tool";
+                        buildConfigurationList = list; buildPhases = (src); packageProductDependencies = (support); };
+                    local = { isa = XCLocalSwiftPackageReference; relativePath = First; };
+                    support = { isa = XCSwiftPackageProductDependency; package = local; productName = Support; };
+                    src = { isa = PBXSourcesBuildPhase; files = (input); };
+                    input = { isa = PBXBuildFile; fileRef = main; };
+                    main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+                }; }
+                """)
+            let result = try WorkspacePreflight.inspect(Options(args + ["--preflight", "--evaluate-packages"]))
+            XCTAssertTrue(result.ready, result.review)
+            let graph = try TuningGraph(Options(args), scratch: f.root.appending(path: "scratch"))
+            XCTAssertEqual(graph.targets.map(\.name), ["Support", "Tool"])
+            XCTAssertEqual(
+                graph.targets.compactMap { $0.settings["MACOSX_DEPLOYMENT_TARGET"] }, [effective, effective])
+        }
+        try f.write("First/Sources/Support/en.lproj/Localizable.strings", #""value" = "Value";"#)
+        let result = try WorkspacePreflight.inspect(Options(args + ["--preflight", "--evaluate-packages"]))
+        XCTAssertFalse(result.ready)
+        XCTAssertEqual(result.checks.first?.stage, .packages)
+        XCTAssertTrue(result.checks.first?.detail?.contains("standalone host tool Tool") == true, result.review)
     }
 
     func testPreflightAndInventoryDoNotEvaluateTheLocalManifest() throws {

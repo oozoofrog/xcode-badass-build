@@ -93,6 +93,8 @@ struct TuningGraph {
                     scriptRoot: options.scriptConsent != .denied
                         ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil,
                     consent: options.scriptConsent, overrides: options.overrides)
+                try Compiler.validateStandalonePBX(
+                    raw, options: options, tools: tools, runner: runner, scratch: scratch)
                 targets = try packages.expand(raw)
             } catch let error as ProjectError where options.command == .inspect {
                 let (graph, request) = try options.workspaceFallback(after: error)
@@ -165,7 +167,7 @@ struct TuningGraph {
                 keys.append(try digest(products))
             }
             if let package = target.packageResources {
-                keys += [package.name, package.language, String(package.copied.count)]
+                keys += [package.name, package.language, try digest(package.layout)]
             }
             if workspace {
                 keys += try [

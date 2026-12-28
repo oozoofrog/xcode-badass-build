@@ -94,6 +94,11 @@ struct Toolchain {
     let bin: URL
     let identity: String
 
+    func minimumOS(_ settings: [String: String]) -> String {
+        guard let minimum = settings[sdk.platform.deployment], !minimum.isEmpty else { return version }
+        return minimum
+    }
+
     func xcodeBuildVersion() throws -> String {
         let xcode = (0..<5).reduce(bin) { url, _ in url.deletingLastPathComponent() }
         let version =

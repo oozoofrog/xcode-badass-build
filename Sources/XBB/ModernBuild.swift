@@ -34,14 +34,26 @@ func buildModern(
         if !target.isFramework && !target.isHostTool { settings["XBB_INTENTS"] = "YES" }
         settings["RH_HOST_EVIDENCE_SHA256"] = ProcessInfo.processInfo.environment["RH_HOST_EVIDENCE_SHA256"] ?? ""
         if let path = settings["CODE_SIGN_ENTITLEMENTS"], !path.isEmpty {
-            settings["XBB_SIMULATED_ENTITLEMENTS"] = "YES"
+            if sdk != .macosx { settings["XBB_SIMULATED_ENTITLEMENTS"] = "YES" }
             settings["XBB_ENTITLEMENTS_DIGEST"] = try fingerprint([
                 URL(fileURLWithPath: path, relativeTo: runner.directory)
             ])
         }
-        let minimum = settings[sdk.platform.deployment] ?? platform.version
+        let minimum = platform.minimumOS(settings)
         var visible = Set<URL>()
         let linked = libraries[target.name] ?? []
+        // A bare tool has no resource directory of its own. Its package
+        // bundles live in the host's Resources folder alongside the app's.
+        // Different deployment targets give a shared package distinct work
+        // directories. Prefer the app's bundle for the same Swift module.
+        var bundled = Set(linked.filter { $0.packageBundle != nil }.compactMap { $0.module?.lastPathComponent })
+        for copy in target.modernProducts?.copies ?? [] where copy.destination == .executable {
+            for library in libraries[copy.name] ?? [] {
+                guard let bundle = library.packageBundle else { continue }
+                if let module = library.module, !bundled.insert(module.lastPathComponent).inserted { continue }
+                target.resources.append(bundle)
+            }
+        }
         var seen = Set(linked.map(\.binary))
         var importOnly = [Artifact]()
         for link in target.modernProducts?.links ?? [] {
