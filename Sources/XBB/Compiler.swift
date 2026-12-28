@@ -52,6 +52,7 @@ struct Artifact {
     var headers: URL?
     var binaryLinks: [BinarySlice] = []
     var linkage = Linkage()
+    var packageBundle: URL?
 }
 
 struct Compiler {

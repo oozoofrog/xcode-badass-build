@@ -129,7 +129,12 @@ extension Compiler {
     static func hostLibraryName(_ name: String) -> String { "lib\(name).dylib" }
 
     var frameworkLinkFlags: [String] {
-        let image = tools.sdk == .macosx ? Self.hostLibraryName(product) : product
+        let image: String
+        if tools.sdk == .macosx {
+            image = target.modernProducts == nil ? Self.hostLibraryName(product) : "Versions/A/" + product
+        } else {
+            image = product
+        }
         var flags = ["-Xlinker", "-install_name", "-Xlinker", "@rpath/\(wrapper)/\(image)"]
         for (setting, flag) in [
             ("DYLIB_CURRENT_VERSION", "-current_version"), ("DYLIB_COMPATIBILITY_VERSION", "-compatibility_version"),

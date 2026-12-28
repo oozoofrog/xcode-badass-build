@@ -70,13 +70,21 @@ xbb inspect "${ws[@]}" --target Client --summary-only > workspace.summary.json
 - 전체 보고서에는 경로, 제품과 타깃 이름, 스크립트 단계 이름이 들어간다. 외부 검토용 `--summary-only` JSON에는 정해진 분류와 개수만 들어간다. 에러 메시지나 빌드 로그에는 경로가 남을 수 있다.
 - 집계는 선언된 전체 참조를 따라간다. 플랫폼 필터와 배포 전용 단계도 집계한다. `features`의 `targets`는 해당 항목이 있는 타깃 수이고 `occurrences`는 발생 건수다. 각 항목은 서로 겹칠 수 있다.
 
-실제 워크스페이스 빌드에서 막히는 지점은 `--preflight`로 확인한다. Xcode에서 컴파일러와 SDK 경로를 조회하고 제품을 해석한다. 컴파일, 패키지 매니페스트와 프로젝트 스크립트 실행, 산출물 생성은 생략한다. 스크립트의 입출력 선언은 검사하지만 실행 결과는 확인할 수 없다.
+`--preflight`는 워크스페이스의 빌드 계획을 검사한다. Xcode에서 컴파일러와 SDK 경로를 조회하고 제품을 해석한다. 기본 검사에서는 패키지 매니페스트와 프로젝트 스크립트를 실행하지 않는다. 스크립트의 입출력 선언은 검사한다.
 
 ```bash
 xbb inspect "${ws[@]}" --target Client --preflight > plan.local.json
 xbb inspect "${ws[@]}" --target Client --preflight --summary-only > plan.share.json
 xbb review --report plan.share.json
 ```
+
+로컬 패키지 때문에 `packages` 단계에서 멈췄다면 프로젝트와 패키지를 신뢰할 수 있는지 확인한다. `--evaluate-packages`를 추가하면 XBB가 `swift-package dump-package`로 로컬 매니페스트를 실행한다. 원격 의존성은 가져오지 않는다. 이 검사는 앱을 컴파일하거나 프로젝트 스크립트를 실행하지 않는다.
+
+```bash
+xbb inspect "${ws[@]}" --target Client --preflight --evaluate-packages
+```
+
+사전 검사 결과에는 Xcode 타깃과 SDK 조합별로 한 행이 나온다. 패키지 모듈은 일반 `xbb inspect --project`의 빌드 순서와 `xbb build --report`의 타깃 목록에서 확인한다. 빌드 보고서에서 패키지 모듈에는 `workspaceID`가 없다.
 
 첫 오류부터 외부 검토가 필요하면 `--preflight --to`로 새 폴더에 한 번에 내보낸다. 이때 `--summary-only`가 자동으로 적용된다. 컴파일이나 프로젝트 스크립트를 실행할 필요가 없다.
 

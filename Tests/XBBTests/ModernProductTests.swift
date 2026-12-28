@@ -1,0 +1,184 @@
+import Foundation
+import XCTest
+
+@testable import XBB
+
+final class ModernProductTests: XCTestCase {
+    private func project() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: "Modern Products \(UUID())")
+        let project = root.appending(path: "Client.xcodeproj")
+        try mkdir(project)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        try mkdir(root.appending(path: "Tool"))
+        for (file, source) in [
+            "Feature.swift": "public func status() -> String { \"Example\" }",
+            "main.swift": "import Feature\nprint(status())",
+            "Tool/main.swift": "import Feature\nprint(\"Tool \" + status())",
+            "Notes.txt": "Included",
+        ] {
+            try Data(source.utf8).write(to: root.appending(path: file))
+        }
+        try """
+        {"configurations":["Debug"], "build-settings":{
+            "MACOSX_DEPLOYMENT_TARGET":"14.0", "SDKROOT":"macosx", "SWIFT_VERSION":"6",
+            "PRODUCT_BUNDLE_IDENTIFIER":"org.example.$(TARGET_NAME)",
+            "LD_RUNPATH_SEARCH_PATHS":["@executable_path/../Frameworks"]},
+          "files":[
+            {"path":"main.swift","target-membership":["Client/compile-sources"]},
+            {"path":"Feature.swift","target-membership":["Feature/compile-sources"]},
+            {"path":"Tool/main.swift","target-membership":["Helper/compile-sources"]},
+            {"path":"Notes.txt","target-membership":["Client/copy/Documentation"]},
+            {"path":"<PRODUCTS>/Client.app"},
+            {"path":"<PRODUCTS>/Feature.framework","id":"FW","target-membership":[
+              "Client/frameworks","Helper/frameworks",
+              {"build-phase":"Client/copy/Embed Dependencies", "code-sign-on-copy":true,
+               "header-preservation":"remove-on-copy"}]},
+            {"path":"<PRODUCTS>/helper","target-membership":[
+              {"build-phase":"Client/copy/Copy Files","code-sign-on-copy":true}]}
+          ],
+          "targets":[
+            {"name":"Client","product":"Products/Client.app","product-type":"application",
+             "dependencies":["Helper","Feature"],"build-phases":["compile-sources","frameworks",
+                {"kind":"copy","name":"Embed Dependencies","bundle-base-path":"frameworks-directory"},
+                {"kind":"copy","name":"Documentation","bundle-base-path":"resources-directory",
+                 "relative-path":"Docs/Help"},
+                {"kind":"copy","name":"Copy Files","bundle-base-path":"executables-directory"}]},
+            {"name":"Feature","product":"id:FW","product-type":"framework",
+             "build-phases":["headers","compile-sources","frameworks","resources"]},
+            {"name":"Helper","product":"Products/helper","product-type":"tool",
+             "build-settings":{"PRODUCT_NAME":"helper"},
+             "build-phases":["compile-sources","frameworks",
+                {"kind":"copy","name":"Manpages","relative-path":"/usr/share/man/man1/","scope":"install"}]}
+          ]}
+        """.write(to: project.appending(path: "project.xcproj"), atomically: true, encoding: .utf8)
+        return project
+    }
+
+    @MainActor func testEmbeddedToolAndFrameworkLoadFromMacApp() async throws {
+        let project = try project()
+        let root = project.deletingLastPathComponent()
+        let runner = Runner(directory: root, verbose: false)
+        let options = try Options([
+            "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
+            "--build-dir", root.appending(path: "out").path,
+        ])
+        for value in ["Example", "Changed"] {
+            try Data("public func status() -> String { \"\(value)\" }".utf8)
+                .write(to: root.appending(path: "Feature.swift"))
+            let app = try await build(options)
+            let contents = app.appending(path: "Contents")
+            let framework = contents.appending(path: "Frameworks/Feature.framework")
+            let binary = contents.appending(path: "MacOS/Client")
+            let helper = contents.appending(path: "MacOS/helper")
+            let note = contents.appending(path: "Resources/Docs/Help/Notes.txt")
+            XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "Included")
+            for path in ["Headers", "Modules", "Versions/A/Headers", "Versions/A/Modules"] {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: framework.appending(path: path).path))
+            }
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            try runner.run("/usr/bin/codesign", ["--verify", "--strict", helper.path])
+            let linked = try runner.execute("/usr/bin/otool", ["-L", binary.path], capture: true)
+            XCTAssertTrue(linked.contains("@rpath/Feature.framework/Versions/A/Feature"), linked)
+            XCTAssertEqual(try runner.execute(binary.path, [], capture: true), value)
+            XCTAssertEqual(try runner.execute(helper.path, [], capture: true), "Tool " + value)
+        }
+    }
+
+    @MainActor func testResourceBundleFollowsTheFrameworkThatLinksThePackage() async throws {
+        let project = try project()
+        let root = project.deletingLastPathComponent()
+        let file = project.appending(path: "project.xcproj")
+        let text = try String(contentsOf: file, encoding: .utf8)
+            .replacingOccurrences(of: #""targets":["#, with: #""packages":[{"kind":"local","path":"Kit"}],"targets":["#)
+            .replacingOccurrences(
+                of: #""product-type":"framework""#,
+                with: #""product-type":"framework","package-product-members":[{"product-name":"Support"}]"#)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let sources = root.appending(path: "Kit/Sources/Support")
+        try mkdir(sources)
+        try Data(
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Kit", products: [.library(name: "Support", targets: ["Support"])],
+                                  targets: [.target(name: "Support", resources: [.process("Tag.txt")])])
+            """.utf8
+        ).write(to: root.appending(path: "Kit/Package.swift"))
+        try Data(
+            """
+            import Foundation
+            public func tag() -> String {
+                let file = Bundle.module.url(forResource: "Tag", withExtension: "txt")!
+                return try! String(contentsOf: file, encoding: .utf8)
+            }
+            """.utf8
+        ).write(to: sources.appending(path: "Tag.swift"))
+        try Data("import Support\npublic func status() -> String { tag() }".utf8).write(
+            to: root.appending(path: "Feature.swift"))
+        let runner = Runner(directory: root, verbose: false)
+        let options = try Options([
+            "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
+            "--build-dir", root.appending(path: "out").path,
+        ])
+        for tag in ["One", "Two"] {
+            try Data(tag.utf8).write(to: sources.appending(path: "Tag.txt"))
+            let app = try await build(options)
+            let contents = app.appending(path: "Contents")
+            let bundle = "Kit_Support.bundle"
+            XCTAssertFalse(FileManager.default.fileExists(atPath: contents.appending(path: "Resources/" + bundle).path))
+            XCTAssertTrue(
+                FileManager.default.fileExists(
+                    atPath:
+                        contents.appending(path: "Frameworks/Feature.framework/Resources/" + bundle).path))
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            XCTAssertEqual(try runner.execute(contents.appending(path: "MacOS/Client").path, [], capture: true), tag)
+            XCTAssertEqual(
+                try runner.execute(contents.appending(path: "MacOS/helper").path, [], capture: true), "Tool " + tag)
+        }
+    }
+
+    func testRejectsInvalidEmbedAttributesDestinationsAndMissingRunpaths() throws {
+        let project = try project()
+        let file = project.appending(path: "project.xcproj")
+        let original = try String(contentsOf: file, encoding: .utf8)
+        for (from, to) in [
+            ("Docs/Help", "../outside"), ("Docs/Help", "Frameworks"),
+            ("remove-on-copy", "invalid"), ("code-sign-on-copy", "unexpected"),
+            (#""code-sign-on-copy":true"#, #""code-sign-on-copy":1"#),
+            (#""code-sign-on-copy":true"#, #""code-sign-on-copy":false"#),
+            (#""Docs/Help""#, "42"),
+            (#""PRODUCT_NAME":"helper""#, #""PRODUCT_NAME":"../outside""#),
+            (#""PRODUCT_NAME":"helper""#, #""PRODUCT_NAME":"helper","LD_RUNPATH_SEARCH_PATHS":[]"#),
+            (#""SDKROOT":"macosx""#, #""SDKROOT":"macosx","WRAPPER_EXTENSION":"app/../../other""#),
+            ("@executable_path/../Frameworks", "@unsupported"),
+            ("frameworks-directory", "plugins-directory"), ("executables-directory", "frameworks-directory"),
+            ("Client/copy/Embed Dependencies", "Other/copy/Embed Dependencies"),
+        ] {
+            let modified = original.replacingOccurrences(of: from, with: to)
+            XCTAssertNotEqual(modified, original)
+            try modified.write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(
+                try ModernProject.load(project, target: nil, configuration: "Debug", sdk: "macosx"), to)
+        }
+    }
+
+    func testSDKFrameworkPathsAreNotResolvedAsProjectFiles() throws {
+        let project = try project()
+        let file = project.appending(path: "project.xcproj")
+        let original = try String(contentsOf: file, encoding: .utf8)
+        for prefix in ["", "<SDK>", "/tmp", "/System/Library/Frameworks/../.."] {
+            let path = prefix + "/System/Library/Frameworks/WidgetKit.framework"
+            let modified = original.replacingOccurrences(
+                of: #""files":["#, with: #""files":[{"path":"\#(path)","target-membership":["Client/frameworks"]},"#)
+            try modified.write(to: file, atomically: true, encoding: .utf8)
+            func plan() throws -> [BuildTarget] {
+                try ModernProject.load(project, target: nil, configuration: "Debug", sdk: "macosx")
+            }
+            if prefix == "" || prefix == "<SDK>" {
+                XCTAssertEqual(try plan().last?.frameworks, ["WidgetKit"])
+            } else {
+                XCTAssertThrowsError(try plan())
+            }
+        }
+    }
+}

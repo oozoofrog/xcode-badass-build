@@ -203,7 +203,7 @@ final class ProjectPreflightTests: XCTestCase {
         }
         let mac = try Options(["inspect", "--project", project.path, "--sdk", "macosx"])
         XCTAssertThrowsError(try TuningGraph(mac, scratch: root)) {
-            XCTAssertTrue(String(describing: $0).contains("PBXCopyFilesBuildPhase"))
+            XCTAssertTrue(String(describing: $0).contains("Incompatible SDK macosx"), "\($0)")
         }
     }
 

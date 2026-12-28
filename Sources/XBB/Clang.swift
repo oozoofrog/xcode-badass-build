@@ -78,6 +78,13 @@ extension Compiler {
                 binaries: binaries)
         }
         let scan = try overlay(previous)
+        // PackageSettings only emits self-contained flags (including -Xcc -D...).
+        // These Swift-only targets have no user header search paths or bridge.
+        if target.packageManifest != nil, maps.isEmpty, clang.isEmpty,
+            (settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? "").isEmpty
+        {
+            return ("", scan)
+        }
         let missing: (String?, ModuleMaps) = (nil, scan)
         var flags = (swiftFlags ?? []).makeIterator()
         var defines = [String]()

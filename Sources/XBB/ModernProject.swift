@@ -17,6 +17,11 @@ struct ModernProject {
     private let entries: [(file: Object, path: String)]
     var names: [String] { named.keys.sorted() }
 
+    private func producer(_ file: Object, path: String) -> String? {
+        if let id = file["id"] as? String, let target = products["id:" + id] { return target }
+        return products[(path as NSString).lastPathComponent]
+    }
+
     static func exists(at project: URL) -> Bool {
         FileManager.default.fileExists(atPath: project.appending(path: "project.xcproj").path)
     }
@@ -63,7 +68,7 @@ struct ModernProject {
         self.entries = entries
     }
 
-    private func dependencies(_ definition: Object) throws -> (targets: [String], products: [String]) {
+    private func dependencies(_ definition: Object) throws -> (targets: [String], members: [Object]) {
         guard let members = (definition["package-product-members"] ?? []) as? [Object],
             let dependencies = (definition["dependencies"] ?? []) as? [Any]
         else { throw ProjectError.invalid("Malformed modern target dependencies") }
@@ -78,13 +83,12 @@ struct ModernProject {
                 throw ProjectError.unsupported("Modern dependency in \(definition["name"] ?? "")")
             }
         }
-        let products = try packages.map { member in
+        for member in packages {
             guard let name = member["product-name"] as? String, !name.isEmpty else {
                 throw ProjectError.invalid("Missing SwiftPM product-name")
             }
-            return name
         }
-        return (targets, Set(products).sorted())
+        return (targets, packages)
     }
 
     func declaration(_ name: String) throws -> Project.DeclaredTarget {
@@ -98,7 +102,7 @@ struct ModernProject {
                     value.hasPrefix(name + "/")
                 else { continue }
                 counts[String(value.dropFirst(name.count + 1)), default: 0] += 1
-                if path.hasPrefix("<PRODUCTS>/"), let child = products[(path as NSString).lastPathComponent] {
+                if path.hasPrefix("<PRODUCTS>/"), let child = producer(file, path: path) {
                     dependencies.insert(child)
                 }
             }
@@ -116,7 +120,8 @@ struct ModernProject {
             name: name,
             productType: definition["product-type"] as? String
                 ?? definition["kind"] as? String ?? "(none)", dependencies: dependencies.sorted(),
-            packageProducts: declared.products, phases: phases)
+            packageProducts: Set(declared.members.compactMap { $0["product-name"] as? String }).sorted(), phases: phases
+        )
     }
 
     func declaredScripts(in name: String) throws -> [String] {
@@ -162,7 +167,7 @@ struct ModernProject {
         let embeddedNames = Set(
             embeddedProducts.filter {
                 !($0.file["target-membership"] as? [Any] ?? []).isEmpty
-            }.compactMap { products[($0.path as NSString).lastPathComponent] })
+            }.compactMap { producer($0.file, path: $0.path) })
         let roots = named.keys.filter {
             named[$0]?["product-type"] as? String == "application" && !embeddedNames.contains($0)
         }
@@ -192,12 +197,15 @@ struct ModernProject {
             if built.contains(name) { return }
             guard visiting.insert(name).inserted else { throw ProjectError.invalid("Dependency cycle at \(name)") }
             guard let definition = named[name], let type = definition["product-type"] as? String,
-                ["application", "app-extension"].contains(type)
+                ["application", "app-extension", "framework", "tool"].contains(type)
             else { throw ProjectError.unsupported("Target \(name)") }
             context?.stage = .packages
-            let dependencies = try targetDependencies(definition, in: name, consent: consent)
+            let (dependencies, packages) = try targetDependencies(definition, in: name, consent: consent)
             context?.stage = .script
             var phases = try phaseSettings(definition, consent: consent, context: context)
+            if !packages.isEmpty && !phases.names.contains("frameworks") {
+                throw ProjectError.invalid("Missing frameworks phase for SwiftPM products in \(name)")
+            }
             context?.stage = .settings
             let targetSettings = try ModernConfiguration(
                 definition, selecting: configuration, root: root, files: files, projectNames: projectSettings.names)
@@ -210,34 +218,37 @@ struct ModernProject {
             var inputs = Inputs()
             for (file, path) in entries {
                 context?.stage = .sources
-                let memberships = try memberships(file, target: name)
+                let entries = try (file["target-membership"] as? [Any] ?? []).compactMap {
+                    try ModernMembership($0, target: name)
+                }
+                let memberships = entries.map(\.phase)
                 let exceptions = (file["membership-exceptions"] as? [Object] ?? []).filter {
                     $0["target"] as? String == name
                 }
                 guard !memberships.isEmpty || !exceptions.isEmpty else { continue }
                 if path.hasPrefix("<PRODUCTS>/") {
                     context?.stage = .embed
-                    guard let child = products[(path as NSString).lastPathComponent] else {
+                    guard let child = producer(file, path: path) else {
                         throw ProjectError.invalid("No target produces \(path)")
                     }
-                    for membership in memberships {
-                        let expected: String
-                        switch named[child]?["product-type"] as? String {
-                        case "application": expected = "copy/Embed Watch Content"
-                        case "app-extension": expected = "copy/Embed Foundation Extensions"
-                        default: throw ProjectError.unsupported("Embedded product \(path)")
+                    for entry in entries {
+                        guard phases.names.contains(entry.phase) else {
+                            throw ProjectError.invalid("\(path) uses absent phase \(entry.phase)")
                         }
-                        guard membership == expected, phases.names.contains(expected) else {
-                            throw ProjectError.unsupported("\(path) membership in \(name)/\(membership)")
-                        }
+                        try inputs.products.add(
+                            child, type: named[child]?["product-type"] as? String, membership: entry,
+                            copy: phases.copies[entry.phase], host: name)
                     }
-                    inputs.children.append(child)
-                } else if path.hasPrefix("<SDK>/System/Library/Frameworks/") && path.hasSuffix(".framework") {
+                } else if let match = path.wholeMatch(
+                    of: #/(?:<SDK>)?/System/Library/Frameworks/([A-Za-z_][A-Za-z0-9_]*)\.framework/#
+                ) {
+                    context?.stage = .links
                     guard memberships == ["frameworks"], phases.names.contains("frameworks") else {
                         throw ProjectError.unsupported("Framework membership for \(path)")
                     }
-                    inputs.frameworks.append(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
+                    inputs.frameworks.append(String(match.1))
                 } else {
+                    guard !path.hasPrefix("/") else { throw ProjectError.unsupported("File location \(path)") }
                     let local = path.hasPrefix("<PROJECT>/") ? String(path.dropFirst(10)) : path
                     guard !local.hasPrefix("<") else { throw ProjectError.unsupported("File location \(path)") }
                     let url = root.appending(path: local).standardizedFileURL
@@ -249,11 +260,18 @@ struct ModernProject {
                             url, member: !memberships.isEmpty, exceptions: exceptions, settings: settings,
                             phases: phases.names, contents: contents)
                     } else {
-                        for membership in memberships {
-                            guard phases.names.contains(membership) else {
-                                throw ProjectError.invalid("\(path) uses absent phase \(membership)")
+                        for entry in entries {
+                            guard phases.names.contains(entry.phase) else {
+                                throw ProjectError.invalid("\(path) uses absent phase \(entry.phase)")
                             }
-                            try inputs.add(url, phase: membership, settings: settings)
+                            switch phases.copies[entry.phase] {
+                            case .install: continue
+                            case .resources(let destination) where !entry.sign && !entry.removeHeaders:
+                                context?.stage = .copy
+                                let path = BuildSettings.substitute(destination, values: settings)
+                                inputs.copies.append(try ResourceCopy(url, directory: path, target: name))
+                            default: try inputs.add(url, phase: entry.phase, settings: settings)
+                            }
                         }
                     }
                 }
@@ -266,21 +284,28 @@ struct ModernProject {
                     let aggregatePhases = try phaseSettings(aggregate, consent: consent, context: context)
                     context?.stage = .dependencies
                     guard aggregatePhases.scripts == [.lint], aggregatePhases.names.isEmpty,
-                        nested.isEmpty
+                        nested.targets.isEmpty, nested.packages.isEmpty
                     else {
                         throw ProjectError.unsupported("Aggregate dependency \(dependency)")
                     }
                     if !phases.scripts.contains(.lint) { phases.scripts.append(.lint) }
-                } else if !inputs.children.contains(dependency) {
+                } else if !inputs.products.dependencies.contains(dependency) {
                     throw ProjectError.unsupported("Non-embedded dependency \(dependency) in \(name)")
                 }
             }
-            for child in inputs.children { try visit(child) }
+            for child in inputs.products.dependencies { try visit(child) }
+            context?.target = name
+            context?.sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
+            context?.stage = .embed
+            try inputs.products.validate(
+                host: name, type: type, settings: settings, children: result, scripts: phases.scripts)
             result.append(
                 BuildTarget(
                     name: name, settings: settings, sources: inputs.sources.sorted { $0.path < $1.path },
-                    resources: inputs.resources.sorted { $0.path < $1.path }, frameworks: inputs.frameworks,
-                    modernScripts: phases.scripts, dependencies: inputs.children, packages: [], isApp: true))
+                    resources: inputs.resources.sorted { $0.path < $1.path }, copies: inputs.copies,
+                    frameworks: inputs.frameworks, modernScripts: phases.scripts, modernProducts: inputs.products,
+                    dependencies: inputs.products.dependencies, packages: packages, isApp: true,
+                    isHostTool: type == "tool"))
             visiting.remove(name)
             built.insert(name)
         }
@@ -288,36 +313,69 @@ struct ModernProject {
         return result
     }
 
-    private func targetDependencies(_ definition: Object, in name: String, consent: ScriptConsent) throws -> [String] {
-        let (targets, packages) = try dependencies(definition)
-        guard packages.isEmpty else {
-            let scripts = try declaration(name).scriptNames
-            if let script = scripts.first { try consent.checkDeclaration("Script phase \(script)", in: name) }
-            let note = scripts.isEmpty ? "" : ". Declared script phases: " + scripts.joined(separator: ", ")
-            throw ProjectError.unsupported(
-                "Unexpanded SwiftPM products in \(name) (project.xcproj): " + packages.joined(separator: ", ") + note)
+    private func targetDependencies(_ definition: Object, in name: String, consent: ScriptConsent) throws
+        -> (targets: [String], packages: [LocalProduct])
+    {
+        let (targets, members) = try dependencies(definition)
+        guard !members.isEmpty else { return (targets, []) }
+        let scripts = try declaration(name).scriptNames
+        if let script = scripts.first { try consent.checkDeclaration("Script phase \(script)", in: name) }
+        guard let declared = (document["packages"] ?? []) as? [Object] else {
+            throw ProjectError.invalid("Malformed package declarations in \(name)")
         }
-        return targets
+        let root = project.deletingLastPathComponent()
+        let local = try declared.filter { $0["kind"] as? String == "local" }.map { package -> URL in
+            guard let path = package["path"] as? String, !path.isEmpty, !path.contains("$"),
+                !path.hasPrefix("<"), !path.contains("\0")
+            else { throw ProjectError.invalid("Invalid local Swift package in \(name)") }
+            return URL(fileURLWithPath: path, isDirectory: true, relativeTo: root).standardizedFileURL
+        }
+        guard !local.isEmpty else {
+            let products = try declaration(name).packageProducts.joined(separator: ", ")
+            let note = declared.isEmpty ? "" : ". Remote Swift packages are unsupported"
+            throw ProjectError.unsupported(
+                "Unexpanded SwiftPM products in \(name) (project.xcproj): \(products)\(note)")
+        }
+        let remote = declared.compactMap { ($0["repository"] as? String).flatMap(URL.init(string:)) }
+            .map { $0.deletingPathExtension().lastPathComponent.lowercased() }
+        var packages = [LocalProduct]()
+        for member in members {
+            guard let product = member["product-name"] as? String else { throw ProjectError.invalid(name) }
+            guard member["product-type"] == nil, member["kind"] == nil,
+                Set(member.keys).isSubset(of: ["product-name", "package", "build-phase"])
+            else { throw ProjectError.unsupported("SwiftPM dependency or plugin \(product) in \(name)") }
+            if let phase = member["build-phase"] {
+                guard (phase as? [String: String]) == ["build-phase": "frameworks"] else {
+                    throw ProjectError.unsupported("SwiftPM product membership \(product) in \(name)")
+                }
+            }
+            let package = member["package"] as? String
+            if member["package"] != nil && package?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                throw ProjectError.invalid("Invalid package qualifier for \(product)")
+            }
+            if let package, remote.contains(package.lowercased()) {
+                throw ProjectError.unsupported("Remote Swift package product \(product)")
+            }
+            let reference = LocalProduct(candidates: local, product: product, package: package)
+            if !packages.contains(reference) { packages.append(reference) }
+        }
+        return (targets, packages)
     }
 
     private func resolvedSettings(
         name: String, type: String, project: URL, configuration: String,
         platform: String, embedded: Bool, language: String, layers: [ModernConfiguration]
     ) throws -> [String: String] {
-        let wrapper = type == "application" ? "app" : "appex"
         let owner = PBXObject(
             id: name,
             fields: [
                 "name": name, "isa": "PBXNativeTarget",
-                "productType": "com.apple.product-type.application",
+                "productType": "com.apple.product-type." + type,
             ])
         var resolver = BuildSettings(
             root: project.deletingLastPathComponent(), file: project,
             target: owner, configuration: configuration, sdk: platform)
-        resolver.assign(.scalar(wrapper), to: "WRAPPER_EXTENSION")
-        resolver.assign(.scalar("$(PRODUCT_NAME).$(WRAPPER_EXTENSION)"), to: "FULL_PRODUCT_NAME")
         resolver.assign(.scalar(language), to: "DEVELOPMENT_LANGUAGE")
-        if type == "app-extension" { resolver.assign(.scalar("YES"), to: "APPLICATION_EXTENSION_API_ONLY") }
         for layer in layers { try layer.apply(to: &resolver, sdk: platform) }
         let declared = try resolver.resolve()["SDKROOT"] ?? platform
         switch (declared, platform) {
@@ -335,6 +393,14 @@ struct ModernProject {
         resolver.assign(.scalar(platform), to: "SDKROOT")
         resolver.assign(.scalar(platform), to: "PLATFORM_NAME")
         var result = try resolver.resolve()
+        guard !owner.isBundle || result["WRAPPER_EXTENSION"] == owner.wrapperExtension else {
+            throw ProjectError.unsupported("Custom WRAPPER_EXTENSION in \(name)")
+        }
+        let product = try component(result["PRODUCT_NAME"] ?? name)
+        let executable = try component(result["EXECUTABLE_NAME"] ?? product)
+        if owner.isFramework && (executable != product || result["PRODUCT_MODULE_NAME"] != product) {
+            throw ProjectError.unsupported("Framework module, executable and product must match in \(name)")
+        }
         if let supported = result["SUPPORTED_PLATFORMS"], !supported.isEmpty {
             let platforms = try words(supported)
             guard platforms.contains(platform) else {
@@ -348,29 +414,15 @@ struct ModernProject {
         return result
     }
 
-    private func memberships(_ file: Object, target: String) throws -> [String] {
-        try (file["target-membership"] as? [Any] ?? []).compactMap { item in
-            let attributes = item as? Object
-            guard let membership = item as? String ?? attributes?["build-phase"] as? String else {
-                throw ProjectError.invalid("Malformed membership on \(file["path"] ?? "")")
-            }
-            let parts = membership.split(separator: "/", maxSplits: 1)
-            guard parts.first.map(String.init) == target else { return nil }
-            if let attributes, !Set(attributes.keys).isSubset(of: ["build-phase", "header-preservation"]) {
-                throw ProjectError.unsupported("Build-file attributes for \(membership)")
-            }
-            return parts.count == 2 ? String(parts[1]) : ""
-        }
-    }
-
     private func phaseSettings(_ target: Object, consent: ScriptConsent, context: PlanContext?) throws
-        -> (names: Set<String>, scripts: [Script])
+        -> (names: Set<String>, scripts: [Script], copies: [String: ModernCopyPhase])
     {
         var names: Set<String> = []
         var scripts: [Script] = []
+        var copies: [String: ModernCopyPhase] = [:]
         for raw in target["build-phases"] as? [Any] ?? [] {
-            if let phase = raw as? String, ["compile-sources", "frameworks", "resources"].contains(phase) {
-                names.insert(phase)
+            if let phase = raw as? String, ["compile-sources", "frameworks", "resources", "headers"].contains(phase) {
+                guard names.insert(phase).inserted else { throw ProjectError.invalid("Duplicate phase \(phase)") }
                 continue
             }
             guard let phase = raw as? Object else {
@@ -380,15 +432,12 @@ struct ModernProject {
             switch phase["kind"] as? String {
             case "copy":
                 context?.stage = .copy
-                let destination = phase["bundle-base-path"] as? String
-                let subpath = phase["relative-path"] as? String ?? ""
-                switch (name, destination, subpath) {
-                case ("Embed Frameworks", "frameworks-directory", ""),
-                    ("Embed Foundation Extensions", "plugins-directory", ""),
-                    ("Embed Watch Content", "build-products-directory", "$(CONTENTS_FOLDER_PATH)/Watch"):
-                    names.insert("copy/" + name)
-                default: throw ProjectError.unsupported("Copy phase \(name) to \(destination ?? "")/\(subpath)")
+                guard phase["name"] is String, !name.isEmpty else {
+                    throw ProjectError.invalid("Missing copy phase name")
                 }
+                let key = "copy/" + name
+                guard names.insert(key).inserted else { throw ProjectError.invalid("Duplicate copy phase \(name)") }
+                copies[key] = try ModernCopyPhase(phase, name: name)
             case "script":
                 context?.stage = .script
                 try consent.checkDeclaration("Script phase \(name)", in: target["name"] as? String ?? "")
@@ -410,12 +459,14 @@ struct ModernProject {
             default: throw ProjectError.unsupported("Build phase \(name)")
             }
         }
-        return (names, scripts)
+        return (names, scripts, copies)
     }
 
     private struct Inputs {
         var sources = Set<URL>(), resources = Set<URL>()
-        var frameworks: [String] = [], children: [String] = []
+        var frameworks: [String] = []
+        var products = ModernProducts()
+        var copies = [ResourceCopy]()
 
         static let sourceTypes: Set<String> = ["swift", "m", "mm", "c", "cc", "cpp", "cxx", "s", "S", "metal"]
         static let ignored: Set<String> = [

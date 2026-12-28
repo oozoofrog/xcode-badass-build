@@ -48,7 +48,7 @@ struct Runner: Sendable {
 
     func execute(
         _ command: String, _ arguments: [String], capture: Bool, environment: [String: String] = [:],
-        script: Bool = false
+        script: Bool = false, suppressDiagnostics: Bool = false
     ) throws
         -> String
     {
@@ -61,6 +61,7 @@ struct Runner: Sendable {
         process.currentDirectoryURL = directory
         let pipe = capture ? Pipe() : nil
         if let pipe { process.standardOutput = pipe }
+        if suppressDiagnostics { process.standardError = FileHandle.nullDevice }
         if verbose {
             // A child such as actool shares stdout. Write a long command as one
             // record instead of leaving a partial line in the stdio buffer.

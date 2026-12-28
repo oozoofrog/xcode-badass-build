@@ -23,7 +23,7 @@ extension Options {
     func workspaceFallback(after error: ProjectError, graph: WorkspaceGraph? = nil) throws -> (WorkspaceGraph, Options)
     {
         // Legacy projects may embed other PBX products even without an outer workspace.
-        guard !ModernProject.exists(at: project), [.iphonesimulator, .watchsimulator].contains(sdk),
+        guard !ModernProject.exists(at: project), [.iphonesimulator, .watchsimulator, .macosx].contains(sdk),
             FileManager.default.fileExists(atPath: project.appending(path: "project.pbxproj").path)
         else { throw error }
         let graph = try graph ?? WorkspaceGraph(project, overrides: overrides)
@@ -35,6 +35,8 @@ extension Options {
         guard let name = options.target, let selected = try? graph.select(name),
             (try? graph.needsWorkspacePlan(selected, options: options)) == true
         else { throw error }
+        let key = graph.nodes[selected]
+        try graph.validateWorkspaceRoot(graph.projects[key.project].object(key.id), sdk: sdk)
         return (graph, options)
     }
 }
@@ -63,60 +65,75 @@ func buildSingle(_ request: Options) async throws -> URL {
         let product = try component(app.settings["PRODUCT_NAME"] ?? app.name)
         let suffix = try component(app.settings["WRAPPER_EXTENSION"] ?? "app")
         let output = directory.appendingPathComponent(product + "." + suffix)
-        if resolved.modern {
-            return try await buildModern(options, graph: resolved, state: state, output: output)
-        }
         let root = state.appendingPathComponent(
             try digest([locationKey(options.project), app.name, options.configuration, resolved.tools.sdk.rawValue]))
-        let graph = BuildGraph(
-            targets: resolved.targets, root: root, tools: resolved.tools, runner: resolved.runner, options: options)
-        let compiler = try await graph.buildLibraries()
+        let graph = BuildGraph(graph: resolved, root: root, options: options)
+        let libraries = try await graph.buildLibraries()
+        if resolved.modern {
+            return try await buildModern(
+                options, graph: resolved, libraries: libraries, base: root, state: state, output: output)
+        }
+        let compiler = try graph.compiler(app, libraries: libraries[app.name] ?? [])
         try await compiler.assemble(product: product, output: output, state: state)
         return output
     }
 }
 
 private struct BuildGraph {
-    let targets: [BuildTarget]
+    let graph: TuningGraph
     let root: URL
-    let tools: Toolchain
-    let runner: Runner
     let options: Options
 
-    func buildLibraries() async throws -> Compiler {
+    func compiler(_ target: BuildTarget, libraries: [Artifact]) throws -> Compiler {
+        let work = root.appendingPathComponent(try digest(target.name))
+        try mkdir(work)
+        let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? options.sdk
+        guard let tools = graph.platforms[sdk] else { throw BuildError("Missing toolchain for \(sdk.rawValue)") }
+        let runner = graph.runner
+        var settings = target.settings
+        if settings["WRAPPER_EXTENSION"] == "appex" {
+            try prepareSimulatorSettings(&settings, runner: runner, buildVersion: tools.xcodeBuildVersion())
+        }
+        let minimum = settings[sdk.platform.deployment] ?? tools.version
+        var local = options
+        local.sdk = sdk
+        return Compiler(
+            target: target, settings: settings, options: local, tools: tools,
+            runner: runner.owned(by: target.name), work: work, triple: sdk.triple(minimum), libraries: libraries)
+    }
+
+    func buildLibraries() async throws -> [String: [Artifact]] {
+        let targets = graph.targets
+        let archives = targets.filter { !$0.isApp }
+        guard !archives.isEmpty else { return [:] }
+        let names = Set(archives.map(\.name))
         var built: [String: Artifact] = [:]
         var closure: [String: Set<String>] = [:]
-        var modules = Set<String>()
         for target in targets {
-            let module = target.settings["PRODUCT_MODULE_NAME"] ?? target.name
-            guard modules.insert(module).inserted else { throw BuildError("Duplicate module \(module)") }
-            var deps = Set(target.dependencies)
-            for name in target.dependencies {
+            // A nested app or extension is a packaging dependency. Its Swift
+            // libraries are not link inputs of the containing executable.
+            var deps = Set<String>()
+            for name in target.dependencies where names.contains(name) {
                 guard let transitive = closure[name] else { throw BuildError("Missing dependency \(name)") }
+                deps.insert(name)
                 deps.formUnion(transitive)
+            }
+            var modules: Set = [target.settings["PRODUCT_MODULE_NAME"] ?? target.name]
+            for library in archives where deps.contains(library.name) {
+                let module = library.settings["PRODUCT_MODULE_NAME"] ?? library.name
+                guard modules.insert(module).inserted else { throw BuildError("Duplicate module \(module)") }
             }
             closure[target.name] = deps
         }
 
-        func compiler(_ target: BuildTarget) throws -> Compiler {
-            let work = root.appendingPathComponent(try digest(target.name))
-            try mkdir(work)
+        func libraries(for target: BuildTarget) -> [Artifact] {
             let deps = closure[target.name] ?? []
-            let libraries = targets.filter { deps.contains($0.name) }.compactMap { built[$0.name] }
-            var settings = target.settings
-            if settings["WRAPPER_EXTENSION"] == "appex" {
-                try prepareSimulatorSettings(&settings, runner: runner, buildVersion: tools.xcodeBuildVersion())
-            }
-            let minimum = settings[tools.sdk.platform.deployment] ?? tools.version
-            return Compiler(
-                target: target, settings: settings, options: options, tools: tools,
-                runner: runner.owned(by: target.name),
-                work: work, triple: tools.sdk.triple(minimum), libraries: libraries)
+            return archives.filter { deps.contains($0.name) }.compactMap { built[$0.name] }
         }
 
         // Submit only ready targets. Each has its own work directory, and the
         // original topological ordering is retained when collecting link inputs.
-        var pending = Array(targets.dropLast())
+        var pending = archives
         if !pending.isEmpty {
             try await withThrowingTaskGroup(of: (String, Artifact).self) { group in
                 var running = 0
@@ -127,10 +144,10 @@ private struct BuildGraph {
                         })
                     {
                         let target = pending.remove(at: index)
-                        guard target.resources.isEmpty else {
+                        guard target.resources.isEmpty || target.packageResources != nil else {
                             throw BuildError("Static library resources require a bundle target")
                         }
-                        let task = try compiler(target)
+                        let task = try compiler(target, libraries: libraries(for: target))
                         group.addTask { (target.name, try await task.buildArchive()) }
                         running += 1
                     }
@@ -142,8 +159,7 @@ private struct BuildGraph {
                 }
             }
         }
-        guard let app = targets.last, app.isApp else { throw BuildError("No app in target graph") }
-        return try compiler(app)
+        return Dictionary(uniqueKeysWithValues: targets.filter(\.isApp).map { ($0.name, libraries(for: $0)) })
     }
 }
 
@@ -154,6 +170,7 @@ struct PreparedBundle {
 }
 
 extension Compiler {
+    private var packageBundles: [URL] { libraries.compactMap(\.packageBundle) }
     var product: String { settings["PRODUCT_NAME"] ?? target.name }
     var wrapper: String { product + "." + (settings["WRAPPER_EXTENSION"] ?? "app") }
     var template: URL { work.appendingPathComponent("resources").appendingPathComponent(wrapper) }
@@ -161,7 +178,8 @@ extension Compiler {
         BundleBuilder(
             sdk: tools.sdk.rawValue, minimumOS: settings[tools.sdk.platform.deployment] ?? tools.version,
             product: product, settings: settings,
-            resources: target.resources, app: url, work: work.appendingPathComponent("resources/generated"),
+            resources: target.resources + packageBundles, app: url,
+            work: work.appendingPathComponent("resources/generated"),
             run: runner.run, copies: target.copies, modelVersions: target.modelVersions,
             codegenModels: target.codegenModels)
     }
@@ -204,7 +222,7 @@ extension Compiler {
         let modelKey = try fingerprint(definitions)
         let key = try digest(
             [
-                tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs),
+                tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs + packageBundles),
                 digest(target.copies.map(\.directory)), modelKey,
             ] + target.modelSelections)
         let prepared: Record
@@ -306,7 +324,8 @@ extension Compiler {
             executable: built.code.binary, signProduct: standalone && !target.isStaticFramework
         ) {
             for child in target.embeddedProducts {
-                let folder = staged.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
+                let contents = tools.sdk == .macosx ? staged.appending(path: "Contents") : staged
+                let folder = contents.appending(path: child.pathExtension == "app" ? "Watch" : "PlugIns")
                 try mkdir(folder)
                 try FileManager.default.copyItem(at: child, to: folder.appending(path: child.lastPathComponent))
             }
@@ -317,7 +336,7 @@ extension Compiler {
                 try prepareIntents(in: staged, built: built, children: target.embeddedProducts)
             }
             try runScripts(product: staged)
-            if target.isFramework, tools.sdk == .macosx, !target.isStaticFramework {
+            if target.isFramework, target.modernProducts == nil, tools.sdk == .macosx, !target.isStaticFramework {
                 try files.linkItem(
                     at: staged.appending(path: product), to: staged.appending(path: Self.hostLibraryName(product)))
             }

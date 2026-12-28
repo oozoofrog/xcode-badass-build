@@ -88,6 +88,13 @@ struct ScriptPhase: Sendable {
     ) {
         func url(_ text: String, _ env: [String: String]) throws -> URL {
             let path = BuildSettings.substitute(text, values: env)
+            if path.contains("$(SWIFT_OBJC_INTERFACE_HEADER_NAME)")
+                || path.contains("${SWIFT_OBJC_INTERFACE_HEADER_NAME}")
+            {
+                throw ProjectError.unsupported(
+                    "Script \(name) requires SWIFT_OBJC_INTERFACE_HEADER_NAME. "
+                        + "XBB does not stage a generated Swift Objective-C header in DERIVED_SOURCES_DIR.")
+            }
             guard !path.isEmpty, !path.contains("$("), !path.contains("${"),
                 !path.contains(/\$[A-Za-z_]/)
             else {
@@ -125,7 +132,9 @@ extension Compiler {
 
     func buildArchive() async throws -> Artifact {
         try runScripts()
-        let artifact = try await compile(generated: [])
+        let package = try target.packageResources.map(packageBundle)
+        var artifact = try await compile(generated: package.map { [$0.accessor] } ?? [])
+        artifact.packageBundle = package?.bundle
         if hasPostScripts {
             let dir = work.appending(path: "archive-stage")
             try resetDirectory(dir)

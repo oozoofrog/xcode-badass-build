@@ -51,7 +51,9 @@ extension Compiler {
     }
 
     // Loading two SwiftSyntax implementations gives the macro protocols different identities.
-    var usesToolchainSyntax: Bool { target.isHostTool && !importsHostModule("SwiftSyntax") }
+    var usesToolchainSyntax: Bool {
+        target.isHostTool && target.modernProducts == nil && !importsHostModule("SwiftSyntax")
+    }
 
     var hostRunpaths: [String] {
         Set(runtimeLibraries.keys.map { $0.deletingLastPathComponent().path }).sorted()

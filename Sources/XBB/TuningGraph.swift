@@ -73,6 +73,7 @@ struct TuningGraph {
             workspace ? "contents.xcworkspacedata" : modern ? "project.xcproj" : "project.pbxproj")
         var plan = [WorkspaceGraph.Job]()
         let targets: [BuildTarget]
+        let packages = LocalPackages(tools: tools, runner: runner, scratch: scratch, options: options)
         if workspace, let name = options.target {
             if let workspaceJobs {
                 plan = workspaceJobs
@@ -83,7 +84,7 @@ struct TuningGraph {
             }
             targets = plan.map(\.compiler.target)
         } else if let modernTargets {
-            targets = modernTargets
+            targets = try packages.expand(modernTargets)
         } else {
             do {
                 let raw = try Project.load(
@@ -92,9 +93,6 @@ struct TuningGraph {
                     scriptRoot: options.scriptConsent != .denied
                         ? scratch.deletingLastPathComponent().appending(path: "scripts") : nil,
                     consent: options.scriptConsent, overrides: options.overrides)
-                let packages = LocalPackages(
-                    tools: tools, runner: runner, scratch: scratch, configuration: options.configuration,
-                    minimumOS: raw.last?.settings[options.sdk.platform.deployment] ?? tools.version)
                 targets = try packages.expand(raw)
             } catch let error as ProjectError where options.command == .inspect {
                 let (graph, request) = try options.workspaceFallback(after: error)
@@ -110,7 +108,10 @@ struct TuningGraph {
         }
         self.targets = targets
         var platforms = [options.sdk: tools]
-        manifests = Set(plan.map { $0.compiler.options.project.appending(path: "project.pbxproj") })
+        manifests = Set(
+            plan.filter { $0.node != nil }.map { $0.compiler.options.project.appending(path: "project.pbxproj") }
+        )
+        .union(targets.compactMap(\.packageManifest))
         let products = Set(plan.map(\.output))
         self.products = products
         let copies = Set(targets.flatMap { $0.embeddedFrameworks.map(\.source) + $0.embeddedProducts })
@@ -160,6 +161,12 @@ struct TuningGraph {
                 digest(deps),
             ]
             if !target.modernScripts.isEmpty { keys.append(try digest(target.scriptNames)) }
+            if let products = target.modernProducts, !products.dependencies.isEmpty {
+                keys.append(try digest(products))
+            }
+            if let package = target.packageResources {
+                keys += [package.name, package.language, String(package.copied.count)]
+            }
             if workspace {
                 keys += try [
                     digest(target.linkedFrameworks.map(\.lastPathComponent)),

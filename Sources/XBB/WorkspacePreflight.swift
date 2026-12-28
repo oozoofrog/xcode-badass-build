@@ -30,8 +30,8 @@ final class PlanContext {
     var settingsError: Error?
 }
 
-/// Each row is an inventory node paired with its actual build SDK. No
-/// compiler, package manifest, user script or build product is needed.
+/// Each row is an inventory node paired with its actual build SDK. Local
+/// package manifest evaluation is opt-in. No user script or product is needed.
 struct WorkspacePreflight: Codable {
     enum Format: String, Codable { case v1 = "xbb.preflight.1" }
     enum Status: String, Codable {
@@ -217,12 +217,47 @@ extension WorkspaceGraph.Summary {
 }
 
 extension WorkspaceGraph {
-    private func projectChecks(_ targets: [BuildTarget], project: Int, options: Options) throws -> WorkspacePreflight {
+    private func projectChecks(
+        _ targets: [BuildTarget], project: Int, options: Options, context: PlanContext, tools: Toolchain? = nil
+    ) throws -> WorkspacePreflight {
+        if options.evaluatePackages && targets.contains(where: { !$0.packages.isEmpty }) {
+            let runner = Runner(directory: options.project.deletingLastPathComponent(), verbose: false)
+            let platform: Toolchain
+            if let tools {
+                platform = tools
+            } else {
+                let swift = try runner.execute("/usr/bin/xcrun", ["--find", "swiftc"], capture: true)
+                platform = try Toolchain(
+                    options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
+            }
+            let packages = LocalPackages(tools: platform, runner: runner, scratch: options.output, options: options)
+            _ = try packages.expand(targets, context: context)
+        }
+        var failures = [String: Set<Destination>]()
         let checks = try targets.map { target -> WorkspacePreflight.Check in
             let key = Key(project: project, id: target.name)
             let id = try modernProjects[project] == nil ? select(target.name) : nodes.firstIndex(of: key)
             guard let id else { throw ProjectError.target(target.name) }
             let sdk = SDK(rawValue: target.settings["PLATFORM_NAME"] ?? "") ?? options.sdk
+            if !target.packages.isEmpty && !options.evaluatePackages {
+                let error = LocalPackages.deferred
+                failures[target.name] = [Destination(target: id, sdk: sdk)]
+                return .init(
+                    id: id, sdk: sdk, status: .unsupported, stage: .packages, scripts: 0,
+                    scriptNames: options.summaryOnly ? nil : target.scriptNames,
+                    name: options.summaryOnly ? nil : target.name,
+                    detail: options.summaryOnly ? nil : error.description,
+                    blockedBy: nil, origin: XBBSource(error))
+            }
+            let blockers = Set(target.dependencies.flatMap { failures[$0] ?? [] })
+            if !blockers.isEmpty {
+                failures[target.name] = blockers
+                return .init(
+                    id: id, sdk: sdk, status: .blocked, stage: nil, scripts: 0,
+                    scriptNames: options.summaryOnly ? nil : target.scriptNames,
+                    name: options.summaryOnly ? nil : target.name, detail: nil,
+                    blockedBy: blockers.sorted { $0.target < $1.target })
+            }
             return .init(
                 id: id, sdk: sdk, status: .planned, stage: nil, scripts: target.scriptNames.count,
                 scriptNames: options.summaryOnly ? nil : target.scriptNames,
@@ -265,7 +300,7 @@ extension WorkspaceGraph {
                 let targets = try modern.plan(
                     target: name, configuration: options.configuration,
                     sdk: options.sdk.rawValue, consent: .planning, context: context)
-                return try projectChecks(targets, project: key.project, options: options)
+                return try projectChecks(targets, project: key.project, options: options, context: context)
             } catch {
                 return failedTarget(error, context: context)
             }
@@ -282,22 +317,19 @@ extension WorkspaceGraph {
                     named: name, configuration: options.configuration,
                     sdk: options.sdk.rawValue, sdkRoot: tools.root, sdkVersion: tools.version,
                     scriptRoot: options.output.appending(path: "scripts"), consent: .planning, context: context)
-                guard targets.allSatisfy({ $0.packages.isEmpty }) else {
-                    throw BuildError("Project preflight cannot evaluate SwiftPM manifests. Use inspect --project.")
-                }
-                return try projectChecks(targets, project: key.project, options: options)
+                return try projectChecks(
+                    targets, project: key.project, options: options, context: context, tools: tools)
             } catch let error as ProjectError {
                 do {
                     _ = try options.workspaceFallback(after: error, graph: self)
                 } catch let failure as ProjectError {
                     return failedTarget(failure, context: context)
                 }
+            } catch {
+                return failedTarget(error, context: context)
             }
         }
-        let selected = try projects[key.project].object(key.id)
-        guard selected.isHostTool || [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
-            throw BuildError("Workspace preflight requires the iOS or watchOS simulator")
-        }
+        try validateWorkspaceRoot(projects[key.project].object(key.id), sdk: options.sdk)
         var checks = [WorkspacePreflight.Check]()
         _ = try plan(
             root: root, options: options, tools: tools, directory: options.output,

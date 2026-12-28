@@ -21,20 +21,28 @@ struct WorkspaceInputs {
 struct ResourceCopy: Hashable, Sendable {
     let source: URL
     let directory: String
+    let folder: Bool
 
-    init(_ source: URL, phase: PBXObject, target: PBXObject, settings: [String: String]) throws {
+    init(_ source: URL, phase: PBXObject, target: PBXObject, settings: [String: String], folder: Bool = false) throws {
         let path = try BuildSettings.substitute(phase.string("dstPath") ?? "", values: settings)
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard target.isBundle, try phase.string("dstSubfolderSpec") == "7",
             try (phase.string("buildActionMask") ?? "2147483647") == "2147483647",
-            try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0",
-            ["txt", "json", "dat", "data", "bin"].contains(source.pathExtension.lowercased()),
-            !path.contains("$"), !path.contains("\0"),
-            !["_codesignature", "frameworks", "plugins", "watch", "headers", "modules"].contains(
-                parts.first?.lowercased() ?? ""),
-            path.isEmpty || parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+            try (phase.string("runOnlyForDeploymentPostprocessing") ?? "0") == "0"
         else { throw ProjectError.unsupported("Copy Files membership or destination in \(target.name)") }
+        try self.init(source, directory: path, target: target.name, folder: folder)
+    }
+
+    init(_ source: URL, directory path: String, target: String, folder: Bool = false) throws {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let fileTypes = ["txt", "json", "dat", "data", "bin", "js", "html", "css"]
+        let reserved = ["_codesignature", "frameworks", "plugins", "watch", "headers", "modules"]
+        guard folder ? source.pathExtension.isEmpty : fileTypes.contains(source.pathExtension.lowercased()),
+            !path.contains("$"), !path.contains("\0"),
+            !reserved.contains(path.isEmpty ? source.lastPathComponent.lowercased() : parts.first?.lowercased() ?? ""),
+            path.isEmpty || parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+        else { throw ProjectError.unsupported("Copy Files membership or destination in \(target)") }
         self.source = source
+        self.folder = folder
         directory = path
     }
 }
@@ -44,6 +52,8 @@ struct BuildTarget: Sendable {
     let settings: [String: String]
     let sources: [URL]
     let resources: [URL]
+    var packageResources: LocalPackageResources?
+    var packageManifest: URL?
     var modelVersions: [URL: String] = [:]
     var codegenModels = Set<URL>()
     // A phase-only move changes generated sources even when the package bytes are unchanged.
@@ -63,6 +73,7 @@ struct BuildTarget: Sendable {
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
     var modernScripts: [ModernProject.Script] = []
+    var modernProducts: ModernProducts?
     var headers: [Header] = []
     var clangFlags: [String: [String]] = [:]
     var dependencies: [String]
@@ -89,8 +100,21 @@ struct BuildTarget: Sendable {
 }
 
 struct LocalProduct: Hashable, Sendable {
-    let directory: URL
+    // A PBX product without a package ID is resolved by exported product name
+    // when manifests can be evaluated, never by project reference order.
+    let candidates: [URL]
     let product: String
+    let package: String?
+
+    init(directory: URL, product: String) {
+        self.init(candidates: [directory], product: product)
+    }
+
+    init(candidates: [URL], product: String, package: String? = nil) {
+        self.candidates = Set(candidates.map(\.standardizedFileURL)).sorted { $0.path < $1.path }
+        self.product = product
+        self.package = package
+    }
 }
 
 enum ProjectError: LocalizedError, CustomStringConvertible {
@@ -268,7 +292,8 @@ struct Project {
         guard
             target.isApplication
                 || (workspace != nil
-                    && (target.isStaticLibrary || target.isHostTool || (target.isFramework && sdk == "macosx")))
+                    && (target.isStaticLibrary || target.isHostTool
+                        || ((target.isFramework || target.isAppExtension) && sdk == "macosx")))
                 || ((target.isAppExtension || target.isFramework || target.isResourceBundle)
                     && (sdk == "iphonesimulator" || sdk == "watchsimulator"))
         else {
@@ -419,9 +444,13 @@ struct Project {
         }
         for (key, value) in overrides { resolver.assign(.scalar(value), to: key) }
         if target.isApplication || target.isAppExtension {
-            let declared = try resolver.resolve()["SDKROOT"]
+            let declaredSettings = try resolver.resolve()
+            let declared = declaredSettings["SDKROOT"]
             if (sdk == "watchsimulator" && ["iphoneos", "iphonesimulator"].contains(declared))
                 || (sdk == "iphonesimulator" && ["watchos", "watchsimulator"].contains(declared))
+                || (target.isAppExtension && sdk == "macosx"
+                    && (declaredSettings["SUPPORTED_PLATFORMS"] ?? "").isEmpty
+                    && ["iphoneos", "iphonesimulator", "watchos", "watchsimulator"].contains(declared))
             {
                 throw ProjectError.unsupported("Incompatible SDK \(sdk) for \(target.name)")
             }
@@ -492,29 +521,25 @@ struct Project {
         let dependency = try object(id, kind: "XCSwiftPackageProductDependency")
         try dependency.rejectPlatformFilters()
         let product = try dependency.requiredString("productName")
-        let reference: PBXObject
+        func directory(_ reference: PBXObject) throws -> URL {
+            guard reference.isa == "XCLocalSwiftPackageReference" else {
+                throw ProjectError.unsupported("Remote Swift package product \(product)")
+            }
+            return try inputURL(reference.requiredString("relativePath"), relativeTo: root, settings: settings)
+        }
         if let package = try dependency.string("package") {
-            reference = try object(package)
-        } else {
-            let references = try project.ids("packageReferences")
-            if references.isEmpty, let directory = try wrapperPackage(settings: settings) {
-                return LocalProduct(directory: directory, product: product)
-            }
-            let localReferences =
-                try references
-                .map { try object($0) }
-                .filter { $0.isa == "XCLocalSwiftPackageReference" }
-            guard let only = localReferences.first, localReferences.count == 1 else {
-                throw ProjectError.unsupported("Cannot select one local Swift package for product \(product)")
-            }
-            reference = only
+            return try LocalProduct(directory: directory(object(package)), product: product)
         }
-        guard reference.isa == "XCLocalSwiftPackageReference" else {
-            throw ProjectError.unsupported("Remote Swift package product \(product)")
+        let references = try project.ids("packageReferences")
+        if references.isEmpty, let directory = try wrapperPackage(settings: settings) {
+            return LocalProduct(directory: directory, product: product)
         }
-        let path = try reference.requiredString("relativePath")
-        let directory = try inputURL(path, relativeTo: root, settings: settings)
-        return LocalProduct(directory: directory, product: product)
+        let candidates = try references.map { try object($0) }
+            .filter { $0.isa == "XCLocalSwiftPackageReference" }.map(directory)
+        guard !candidates.isEmpty else {
+            throw ProjectError.unsupported("No local Swift package for product \(product)")
+        }
+        return LocalProduct(candidates: candidates, product: product)
     }
 
     private func navigatorItems(ofKind kind: String) throws -> [PBXObject] {
@@ -621,10 +646,13 @@ struct Project {
                         guard resolved[id] == nil, !file.hasContent("settings"),
                             let ref = try file.string("fileRef")
                         else { throw ProjectError.unsupported("Copy Files input in \(target.name)") }
-                        let url = try fileURL(object(ref, kind: "PBXFileReference"), settings: settings)
+                        let reference = try object(ref, kind: "PBXFileReference")
+                        let url = try fileURL(reference, settings: settings)
                         if !filter.excludes(url.path) {
+                            let type = try reference.string("explicitFileType") ?? reference.string("lastKnownFileType")
                             result.copies.append(
-                                try ResourceCopy(url, phase: phase, target: target, settings: settings))
+                                try ResourceCopy(
+                                    url, phase: phase, target: target, settings: settings, folder: type == "folder"))
                         }
                     }
                     continue

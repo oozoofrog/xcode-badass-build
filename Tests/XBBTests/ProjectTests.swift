@@ -428,7 +428,7 @@ final class ProjectTests: XCTestCase {
         }
     }
 
-    func testRejectsRemoteAndAmbiguousPackageProducts() throws {
+    func testRejectsRemoteAndDefersUnqualifiedLocalProductsToManifestEvaluation() throws {
         try fixture(
             appFields: "packageProductDependencies = (dependency);",
             projectFields: "packageReferences = (remote);",
@@ -453,14 +453,11 @@ final class ProjectTests: XCTestCase {
                 second = { isa = XCLocalSwiftPackageReference; relativePath = Packages/Second; };
                 dependency = { isa = XCSwiftPackageProductDependency; productName = Ambiguous; };
                 """
-        ) { project, _ in
-            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
-                error in
-                guard case ProjectError.unsupported(let detail, _, _) = error else {
-                    return XCTFail("Unexpected error \(error)")
-                }
-                XCTAssertTrue(detail.contains("Ambiguous"))
-            }
+        ) { project, root in
+            let targets = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")
+            let product = try XCTUnwrap(targets.last?.packages.first)
+            XCTAssertEqual(product.product, "Ambiguous")
+            XCTAssertEqual(product.candidates, ["First", "Second"].map { root.appending(path: "Packages/" + $0) })
         }
     }
 

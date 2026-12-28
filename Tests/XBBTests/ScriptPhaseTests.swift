@@ -4,6 +4,27 @@ import XCTest
 @testable import XBB
 
 final class ScriptPhaseTests: XCTestCase {
+    func testUnprovidedSwiftInterfaceHeaderIsDiagnosedBeforeReadingLists() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let phase = try ScriptPhase(
+            PBXObject(
+                id: "copy",
+                fields: [
+                    "name": "Copy interface", "inputFileListPaths": ["missing.xcfilelist"],
+                    "inputPaths": ["$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)"],
+                ]), post: true)
+        var env = ["PRODUCT_MODULE_NAME": "Support"]
+        ScriptPhase.configure(&env, root: root)
+        XCTAssertThrowsError(try phase.paths(environment: &env, directory: root, expandLists: false)) {
+            XCTAssertTrue(String(describing: $0).contains("SWIFT_OBJC_INTERFACE_HEADER_NAME"), "\($0)")
+            XCTAssertTrue(String(describing: $0).contains("DERIVED_SOURCES_DIR"), "\($0)")
+        }
+        env["SWIFT_OBJC_INTERFACE_HEADER_NAME"] = "Support-Swift.h"
+        let inputs = try phase.paths(environment: &env, directory: root, expandLists: false).inputs
+        XCTAssertTrue(inputs.contains(root.appending(path: "DerivedSources/Support-Swift.h")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testPathsPreserveListEntriesAndScriptVariables() throws {
         let root = FileManager.default.temporaryDirectory.appending(
             path: "script test \(UUID())", directoryHint: .isDirectory)

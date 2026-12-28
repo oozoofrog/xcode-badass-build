@@ -46,10 +46,10 @@ struct Options {
                   [--configuration Debug] [--sdk macosx|iphonesimulator|watchsimulator|appletvsimulator|xrsimulator]
                   [--build-dir DIR] [--state-dir DIR] [--verbose] [SETTING=value ...]
         xbb build   [--no-profile] [--mode auto|whole|incremental|balanced] [--jobs N] [--allow-scripts] [--report NEW_FILE]
-        xbb inspect --project App.xcodeproj --target Name --preflight [--sdk SDK]
+        xbb inspect --project App.xcodeproj --target Name --preflight [--evaluate-packages] [--sdk SDK]
         xbb inspect --inventory [--project App.xcodeproj] [--target Name]
         xbb inspect --workspace App.xcworkspace [--target Name] [--configuration Debug] [--sdk iphonesimulator]
-                    [--summary-only] [--preflight [--to NEW_DIRECTORY]]
+                    [--summary-only] [--preflight [--evaluate-packages] [--to NEW_DIRECTORY]]
         xbb build   --workspace App.xcworkspace --target Name --sdk iphonesimulator
         xbb tune    --workspace App.xcworkspace --target Name --sdk iphonesimulator [--allow-scripts]
                     [--candidates targets-6,targets-12,whole]
@@ -68,6 +68,7 @@ struct Options {
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
         --check-load excludes whole rounds with other detected builds or unavailable samples.
         --preflight --to exports anonymized checks and an inventory without running project scripts.
+        --evaluate-packages runs trusted local SwiftPM manifests during preflight.
         Only build trusted projects. Export contains timing and anonymized graph data.
         --allow-scripts runs project shell phases with your user privileges.
         """
@@ -76,6 +77,7 @@ struct Options {
     let inventory: Bool
     let summaryOnly: Bool
     let preflight: Bool
+    let evaluatePackages: Bool
     let checkLoad: Bool
     var project: URL
     var target: String?
@@ -118,10 +120,10 @@ struct Options {
             if args.contains("--workspace") {
                 allowed = [
                     "--workspace", "--inventory", "--summary-only", "--preflight", "--target", "--sdk",
-                    "--configuration", "--to",
+                    "--configuration", "--to", "--evaluate-packages",
                 ]
             } else if args.contains("--preflight") {
-                allowed.formUnion(["--preflight", "--summary-only", "--to"])
+                allowed.formUnion(["--preflight", "--summary-only", "--to", "--evaluate-packages"])
             } else if args.contains("--inventory") {
                 allowed = ["--inventory", "--project", "--target"]
             } else {
@@ -151,7 +153,7 @@ struct Options {
             }
             if [
                 "--verbose", "--no-profile", "--inventory", "--summary-only", "--preflight", "--allow-scripts",
-                "--check-load",
+                "--check-load", "--evaluate-packages",
             ]
             .contains(key) {
                 flags[key] = "true"
@@ -174,6 +176,10 @@ struct Options {
         }
         overrides = settings
         preflight = flags["--preflight"] != nil
+        evaluatePackages = flags["--evaluate-packages"] != nil
+        if evaluatePackages && (!preflight || flags["--inventory"] != nil) {
+            throw BuildError("--evaluate-packages requires --preflight without --inventory")
+        }
         if action == .inspect, flags["--to"] != nil, !preflight {
             throw BuildError("Use --preflight when exporting workspace checks")
         }

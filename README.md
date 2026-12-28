@@ -8,7 +8,20 @@ XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로
 
 ## 빌드 전에 프로젝트 구조 확인하기
 
-기존 Xcode 프로젝트에는 `xbb inspect --inventory --project App.xcodeproj --target App`을 사용할 수 있다. 패키지 매니페스트나 빌드 스크립트를 실행하지 않고 프로젝트에 선언된 의존성과 빌드 단계를 JSON으로 출력한다. `--target`을 생략하면 전체 타깃을 표시한다. 동기화 폴더의 실제 소스 수와 빌드 가능 여부는 일반 `xbb inspect`와 빌드 결과로 확인한다. [WooCommerce 검토와 재현 절차](Benchmarks/WooCommerce.md)에 실제 프로젝트의 예가 있다.
+`xbb inspect --inventory --project App.xcodeproj --target App`은 프로젝트에 선언한 의존성과 빌드 단계를 JSON으로 출력한다. `project.pbxproj`와 `project.xcproj`를 모두 읽는다. `--target`을 생략하면 전체 타깃을 표시한다. 이 명령은 패키지 매니페스트나 빌드 스크립트를 실행하지 않는다. [WooCommerce 검토와 재현 절차](Benchmarks/WooCommerce.md)에 실제 프로젝트의 예가 있다.
+
+로컬 Swift 패키지가 필요하면 기본 `--preflight`는 해당 타깃의 `packages` 단계에서 멈춘다. **`Package.swift`는 실행 가능한 코드다.** 프로젝트와 참조한 로컬 패키지를 신뢰할 때만 다음 명령을 실행한다.
+
+```bash
+app=(--project App.xcodeproj --target App --sdk iphonesimulator)
+xbb inspect "${app[@]}" --preflight --evaluate-packages
+xbb inspect "${app[@]}"
+xbb build "${app[@]}"
+```
+
+첫 명령은 패키지 제품과 의존성을 확인한다. 두 번째 명령은 빌드 순서와 타깃별 입력 수를 출력한다. 마지막 명령은 앱을 빌드한다. 세 명령 모두 로컬 매니페스트를 평가할 수 있다. 프로젝트의 셸 스크립트 실행 권한은 빌드할 때 `--allow-scripts`로 별도 지정한다.
+
+패키지 이름을 생략한 제품은 같은 이름의 제품을 제공하는 로컬 패키지가 하나일 때만 선택한다. XBB는 선택한 제품에서 도달하는 Swift 라이브러리를 정적으로 링크한다. 다른 로컬 패키지를 참조하는 경우에도 SDK와 구성에 맞는 의존성만 따라간다. `.process`와 `.copy` 리소스는 모듈별 리소스 번들에 넣는다. 앱과 확장이 같은 모듈을 링크하면 양쪽에서 `Bundle.module`로 읽을 수 있다.
 
 ## Tuist 워크스페이스
 
@@ -99,6 +112,6 @@ XBB_USAGE="xbb-clean-$(date +%s)" Scripts/build-runners-heart.sh
 
 ## 지원 범위
 
-프로젝트 스크립트와 로컬 패키지 매니페스트를 실행하므로 신뢰하는 소스만 사용한다. Xcode 27 경로는 러너스 하트의 세 스크립트와 앱 및 확장 조합에 맞췄다. 알 수 없는 스크립트는 오류로 처리한다. 기존 `project.pbxproj` 경로에는 macOS와 시뮬레이터 예제, 로컬 Swift 패키지와 정적 라이브러리 테스트가 있다.
+`project.xcproj`에서 구성 이름과 `{name, file}` 형식을 모두 읽는다. 설정은 프로젝트의 xcconfig, 프로젝트 내부 설정, 타깃의 xcconfig, 타깃 내부 설정 순서로 적용한다. 복사 단계는 대상 폴더와 제품 종류를 확인한다. macOS 앱에는 실행 도구와 동적 프레임워크를 넣을 수 있다. XBB가 지원하지 않는 스크립트 단계가 있으면 오류를 보고한다.
 
-실기기용 프로비저닝, 배포 서명, 아카이브, 원격 패키지 해석과 임의의 Xcode 프로젝트 설정 전체는 지원 범위 밖이다. 빌드 비교는 앱 실행이나 운동 기능의 동작을 검증하지 않는다.
+원격 패키지 해석, SwiftPM 플러그인과 동적 라이브러리 제품, C 계열 소스가 있는 패키지 타깃은 지원하지 않는다. 실기기용 프로비저닝, 배포 서명과 아카이브도 지원 범위 밖이다. 빌드 비교는 앱 실행이나 운동 기능의 동작을 검증하지 않는다.

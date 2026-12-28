@@ -140,8 +140,9 @@ struct BundleBuilder {
             }
         }
         for copy in copies {
-            guard try copy.source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                throw BuildError("Expected a regular resource copy input \(copy.source.path)")
+            let info = try copy.source.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            guard info.isSymbolicLink != true, (copy.folder ? info.isDirectory : info.isRegularFile) == true else {
+                throw BuildError("Unexpected resource copy input \(copy.source.path)")
             }
             let folder = resourceRoot.appending(path: copy.directory)
             try copyResource(copy.source, to: folder.appending(path: copy.source.lastPathComponent))
@@ -374,7 +375,7 @@ struct BundleBuilder {
         return components[locale...].reduce(resourceRoot) { $0.appendingPathComponent($1) }
     }
 
-    private func copyResource(_ source: URL, to destination: URL) throws {
+    func copyResource(_ source: URL, to destination: URL) throws {
         let files = FileManager.default
         try requireFreeDestination(destination)
         try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)

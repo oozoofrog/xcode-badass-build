@@ -1,6 +1,13 @@
 import Foundation
 
 extension WorkspaceGraph {
+    func validateWorkspaceRoot(_ target: PBXObject, sdk: SDK) throws {
+        guard
+            target.isHostTool || [.iphonesimulator, .watchsimulator].contains(sdk)
+                || (target.isApplication && sdk == .macosx)
+        else { throw BuildError("Expected a macOS application or an iOS or watchOS simulator workspace") }
+    }
+
     func needsWorkspacePlan(_ root: Int, options: Options) throws -> Bool {
         let key = nodes[root]
         if modernProjects[key.project] != nil { return false }
@@ -17,9 +24,7 @@ extension WorkspaceGraph {
             return try await buildSingle(single)
         }
         let selected = try projects[nodes[root].project].object(nodes[root].id)
-        guard selected.isHostTool || [.iphonesimulator, .watchsimulator].contains(options.sdk) else {
-            throw BuildError("Workspace dependencies require the iOS or watchOS simulator")
-        }
+        try validateWorkspaceRoot(selected, sdk: options.sdk)
         try mkdir(options.output)
         let directory = options.output.resolvingSymlinksInPath()
         let runner = Runner(directory: directory, verbose: options.verbose, trace: options.trace)
@@ -47,7 +52,7 @@ extension WorkspaceGraph {
 
     struct Job {
         let id: Int
-        let node: Int
+        let node: Int?
         let dependencies: Set<Int>
         let archives: Set<Int>
         let libraryImports: Set<Int>
@@ -159,6 +164,7 @@ extension WorkspaceGraph {
         }
         let scriptRoot = options.scriptConsent != .denied ? base.appending(path: "scripts") : nil
         var jobs = [Job]()
+        var packages = WorkspacePackages(tools: tools, options: options, base: base)
         var planned = [Destination: Int]()
         var active = Set<Destination>()
         var rejected = [Destination: Set<Destination>]()
@@ -337,7 +343,7 @@ extension WorkspaceGraph {
                 sdk: sdk.rawValue, sdkRoot: platform.root, sdkVersion: platform.version, workspace: inputs,
                 scriptRoot: scriptRoot, consent: options.scriptConsent, context: context)
             context?.stage = .product
-            guard targets.count == 1, let item = targets.first, item.packages.isEmpty,
+            guard targets.count == 1, var item = targets.first,
                 item.isResourceBundle || target.isWatchContainer || !item.sources.isEmpty || !item.codegenModels.isEmpty
             else { throw ProjectError.unsupported("Expected workspace code or resources in \(target.name)") }
             if target.isStaticLibrary, !item.resources.isEmpty {
@@ -352,10 +358,11 @@ extension WorkspaceGraph {
                     settings["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
                 }
             }
-            if target.isAppExtension
-                || (target.isApplication && !target.isWatchContainer
-                    && item.sources.contains(where: { $0.pathExtension == "swift" })
-                    && (!item.embeddedProducts.isEmpty || !(settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty))
+            if sdk != .macosx
+                && (target.isAppExtension
+                    || (target.isApplication && !target.isWatchContainer
+                        && item.sources.contains(where: { $0.pathExtension == "swift" })
+                        && (!item.embeddedProducts.isEmpty || !(settings["CODE_SIGN_ENTITLEMENTS"] ?? "").isEmpty)))
             {
                 try prepareSimulatorSettings(&settings, runner: runner, buildVersion: buildVersion)
             }
@@ -366,6 +373,13 @@ extension WorkspaceGraph {
             local.project = project.file
             local.target = item.name
             local.sdk = sdk
+            if !item.packages.isEmpty {
+                context?.stage = .packages
+                let links = try packages.expand(&item, tools: platform, options: local, base: base, jobs: &jobs)
+                dependencies.formUnion(links.direct)
+                archives.formUnion(links.archives)
+                libraryImports.formUnion(links.archives)
+            }
             if options.trace != nil { runner.job = jobs.count }
             var compiler = Compiler(
                 target: item, settings: settings, options: local, tools: platform,
@@ -378,8 +392,8 @@ extension WorkspaceGraph {
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
             compiler.pluginLibraries = pluginLibraries
-            if let context, !item.scripts.isEmpty {
-                context.stage = .script
+            if options.command == .inspect, !item.scripts.isEmpty {
+                context?.stage = .script
                 try compiler.validateScriptPaths()
             }
             context?.stage = .compiler
@@ -390,6 +404,9 @@ extension WorkspaceGraph {
             if blocked { return nil }
             context?.stage = .embed
             if target.isApplication {
+                guard sdk != .macosx || (item.embeddedFrameworks.isEmpty && runtime.isEmpty) else {
+                    throw ProjectError.unsupported("PBX macOS framework embedding in \(target.name)")
+                }
                 let embeds = Set(item.embeddedFrameworks.map(\.source))
                 guard required.union(runtime.keys).isSubset(of: embeds),
                     try words(settings["LD_RUNPATH_SEARCH_PATHS"] ?? "").contains("@executable_path/Frameworks")
