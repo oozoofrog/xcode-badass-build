@@ -26,8 +26,11 @@ extension Project {
         }
         var expected = [
             "PRODUCT_BUNDLE_PACKAGE_TYPE": "FMWK",
-            "CODE_SIGN_ENTITLEMENTS": "", "BUILD_LIBRARY_FOR_DISTRIBUTION": "NO",
+            "CODE_SIGN_ENTITLEMENTS": "",
         ]
+        if let value = settings["BUILD_LIBRARY_FOR_DISTRIBUTION"], !["YES", "NO"].contains(value) {
+            throw ProjectError.unsupported("Framework setting BUILD_LIBRARY_FOR_DISTRIBUTION in \(product)")
+        }
         if settings["MACH_O_TYPE"] != "staticlib" {
             expected["MACH_O_TYPE"] = "mh_dylib"
             expected["DYLIB_INSTALL_NAME_BASE"] = "@rpath"
@@ -165,6 +168,13 @@ extension Compiler {
         }
         let base = folder.appending(path: tools.sdk.triple(""))
         try FileManager.default.copyItem(at: module, to: base.appendingPathExtension("swiftmodule"))
+        if distributesModule {
+            for ext in ["swiftinterface", "private.swiftinterface"] {
+                try FileManager.default.copyItem(
+                    at: module.deletingPathExtension().appendingPathExtension(ext),
+                    to: base.appendingPathExtension(ext))
+            }
+        }
         // The source index includes timestamps. Keep it out of private import
         // products so implementation edits don't recompile unrelated clients.
         for ext in standalone ? ["swiftdoc", "abi.json", "swiftsourceinfo"] : ["swiftdoc"] {

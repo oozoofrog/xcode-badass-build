@@ -11,7 +11,10 @@ extension Compiler {
         let builder = bundle(at: template)
         let inputs = target.resourceInputs + [builder.sourcePlist].compactMap { $0 }
         let stamp = try fingerprint(inputs)
-        let key = try digest([tools.identity, digest(settings), stamp, digest(target.copies.map(\.directory))])
+        let key = try digest(
+            [
+                tools.identity, digest(settings), stamp, digest(target.copies.map(\.directory)),
+            ] + target.modelSelections)
         let receipt = work.appendingPathComponent("product.json")
         if !hasPostScripts, !target.resources.contains(where: Metal.isSource),
             Record.read(receipt)?.matches(key, [output]) == true

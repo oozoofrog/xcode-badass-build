@@ -152,7 +152,7 @@ extension Compiler {
             sdk: tools.sdk.rawValue, minimumOS: settings[tools.sdk.platform.deployment] ?? tools.version,
             product: product, settings: settings,
             resources: target.resources, app: url, work: work.appendingPathComponent("resources/generated"),
-            run: runner.run, copies: target.copies)
+            run: runner.run, copies: target.copies, modelVersions: target.modelVersions)
     }
 
     // Each model owns a separate directory. Only the serial merge into
@@ -189,11 +189,13 @@ extension Compiler {
         let resources = work.appendingPathComponent("resources")
         let stamp = work.appendingPathComponent("resources.json")
         let models = target.intentDefinitions
-        let modelKey = try fingerprint(models)
-        let key = try digest([
-            tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs),
-            digest(target.copies.map(\.directory)), modelKey,
-        ])
+        let definitions = models + target.resources.filter(CoreDataModel.accepts)
+        let modelKey = try fingerprint(definitions)
+        let key = try digest(
+            [
+                tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs),
+                digest(target.copies.map(\.directory)), modelKey,
+            ] + target.modelSelections)
         let prepared: Record
         let code: Artifact
         let hasMetal = target.resources.contains(where: Metal.isSource)
@@ -210,8 +212,8 @@ extension Compiler {
             try builder.prepareResources()
             code = try await compilation
             // Code generation and resource compilation both read the source definition.
-            guard try fingerprint(models) == modelKey else {
-                throw BuildError("Intent definitions changed while building \(target.name)")
+            guard try fingerprint(definitions) == modelKey else {
+                throw BuildError("Model definitions changed while building \(target.name)")
             }
             prepared = try Record(input: key, output: fingerprint([resources]), generated: generated)
             try prepared.write(to: stamp)

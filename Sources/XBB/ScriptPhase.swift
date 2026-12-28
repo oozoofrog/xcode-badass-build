@@ -43,6 +43,13 @@ struct ScriptPhase: Sendable {
         for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
             settings[key] = products.path
         }
+        settings["DWARF_DSYM_FOLDER_PATH"] = settings["DWARF_DSYM_FOLDER_PATH"] ?? products.path
+        if settings["DWARF_DSYM_FILE_NAME"] == nil,
+            let full = ["FULL_PRODUCT_NAME", "WRAPPER_NAME", "EXECUTABLE_NAME"]
+                .compactMap({ settings[$0] }).first(where: { !$0.isEmpty })
+        {
+            settings["DWARF_DSYM_FILE_NAME"] = full + ".dSYM"
+        }
         let values = settings
         settings = values.mapValues { BuildSettings.substitute($0, values: values) }
     }
@@ -53,7 +60,9 @@ struct ScriptPhase: Sendable {
     ) {
         func url(_ text: String, _ env: [String: String]) throws -> URL {
             let path = BuildSettings.substitute(text, values: env)
-            guard !path.isEmpty, !path.contains("$("), !path.contains("${") else {
+            guard !path.isEmpty, !path.contains("$("), !path.contains("${"),
+                !path.contains(/\$[A-Za-z_]/)
+            else {
                 throw BuildError("Unresolved script path in \(name): \(text)")
             }
             return URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
@@ -101,7 +110,7 @@ extension Compiler {
                 signature: digest([artifact.signature, fingerprint([product])]),
                 moduleKey: artifact.moduleKey, frameworks: artifact.frameworks,
                 sdkLibraries: artifact.sdkLibraries, usesCxx: artifact.usesCxx, headers: artifact.headers,
-                binaryLinks: artifact.binaryLinks)
+                binaryLinks: artifact.binaryLinks, linkage: artifact.linkage, archiveName: artifact.archiveName)
         }
         return artifact
     }
@@ -109,6 +118,9 @@ extension Compiler {
     private func scriptEnvironment(product: URL?) -> [String: String] {
         var env = settings
         if let product {
+            if env["DWARF_DSYM_FOLDER_PATH"] == env["CONFIGURATION_BUILD_DIR"] {
+                env["DWARF_DSYM_FOLDER_PATH"] = product.deletingLastPathComponent().path
+            }
             for key in ["TARGET_BUILD_DIR", "BUILT_PRODUCTS_DIR", "CONFIGURATION_BUILD_DIR"] {
                 env[key] = product.deletingLastPathComponent().path
             }

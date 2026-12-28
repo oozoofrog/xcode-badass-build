@@ -248,7 +248,7 @@ struct WorkspaceGraph {
                     record(kind, file, path, [match].compactMap { $0 })
                 } else if try ref.string("sourceTree") == "BUILT_PRODUCTS_DIR" {
                     record(kind, file, path, byProduct[path] ?? [])
-                } else if kind == "link", ext != "xcframework", try SDKLink.resolve(ref, sdk: sdk) == nil {
+                } else if kind == "link", ext != "xcframework", try SDKLink.parse(ref, sdk: sdk) == nil {
                     row.count("unsupportedLink")
                 }
             }

@@ -214,7 +214,7 @@ final class FrameworkTests: XCTestCase {
         }
     }
 
-    func testFrameworkRejectsUnknownLinkageAndDistributionBuilds() throws {
+    func testFrameworkRejectsUnknownLinkageAndInvalidDistributionValues() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "XBB validation \(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let project = root.appending(path: "Kit.xcodeproj")
@@ -223,7 +223,7 @@ final class FrameworkTests: XCTestCase {
             (Self.project.replacingOccurrences(of: "mh_dylib", with: "mh_bundle"), "MACH_O_TYPE"),
             (
                 Self.project.replacingOccurrences(
-                    of: "MACH_O_TYPE = mh_dylib", with: "BUILD_LIBRARY_FOR_DISTRIBUTION = YES"),
+                    of: "MACH_O_TYPE = mh_dylib", with: "BUILD_LIBRARY_FOR_DISTRIBUTION = INVALID"),
                 "BUILD_LIBRARY_FOR_DISTRIBUTION"
             ),
         ] {
@@ -236,7 +236,7 @@ final class FrameworkTests: XCTestCase {
         }
     }
 
-    private static let project = """
+    static let project = """
         {rootObject = p; objects = {
             p = {isa = PBXProject; mainGroup = g; targets = (kit); buildConfigurationList = defaults; };
             g = {isa = PBXGroup; children = (source); };

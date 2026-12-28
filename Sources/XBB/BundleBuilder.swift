@@ -18,6 +18,7 @@ struct BundleBuilder {
     let run: (String, [String]) throws -> Void
     var intents: [IntentOutput] = []
     var copies: [ResourceCopy] = []
+    var modelVersions: [URL: String] = [:]
 
     private struct Platform {
         let supportedPlatform: String
@@ -89,6 +90,13 @@ struct BundleBuilder {
                 continue
             case "metal" where Metal.isSource(input):
                 shaders.append(input)
+            case "xcdatamodel", "xcdatamodeld":
+                let ext = input.pathExtension == "xcdatamodeld" ? "momd" : "mom"
+                let destination = output.appending(path: input.deletingPathExtension().lastPathComponent)
+                    .appendingPathExtension(ext)
+                try requireFreeDestination(destination)
+                try mkdir(output)
+                try processModel(input, to: destination, generate: false)
             case "storyboard", "xib":
                 try compileInterface(input, to: output)
             case "xcstrings":
@@ -207,6 +215,11 @@ struct BundleBuilder {
 
     func prepareSymbols() throws -> [URL] {
         var generated = try prepareAssetSymbols()
+        for input in resources where CoreDataModel.accepts(input) {
+            generated += try generatedSources(excluding: generated) { scratch in
+                try processModel(input, to: scratch, generate: true)
+            }
+        }
         if !intents.isEmpty { try mkdir(work) }
         for intent in intents {
             generated += try saveGeneratedSources(in: intent.swift, excluding: generated)

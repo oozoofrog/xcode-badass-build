@@ -51,6 +51,8 @@ struct Artifact {
     let usesCxx: Bool
     var headers: URL?
     var binaryLinks: [BinarySlice] = []
+    var linkage = Linkage()
+    var archiveName: String?
 }
 
 struct Compiler {
@@ -148,10 +150,13 @@ struct Compiler {
         settings["SWIFT_OPTIMIZATION_LEVEL"] ?? (options.configuration == "Debug" ? "-Onone" : "-O")
     }
 
+    var distributesModule: Bool { target.isFramework && settings["BUILD_LIBRARY_FOR_DISTRIBUTION"] == "YES" }
+
     private func swiftFlags(maps: ModuleMaps, extra: [String]) throws -> [String] {
         let version = settings["SWIFT_VERSION"] ?? "5"
         let language = version.hasSuffix(".0") ? String(version.dropLast(2)) : version
         var args = ["-swift-version", language, optimization, "-enable-bare-slash-regex"]
+        if distributesModule { args.append("-enable-library-evolution") }
         if settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" {
             // Keep DWARF in persistent objects. Passing -g to the driver would also run dsymutil.
             args += ["-Xfrontend", "-g"]
@@ -308,7 +313,7 @@ struct Compiler {
             return Artifact(
                 binary: binary, module: module, signature: output, moduleKey: moduleKey,
                 frameworks: target.frameworkNames, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
-                headers: headers, binaryLinks: binaryLinks)
+                headers: headers, binaryLinks: binaryLinks, linkage: target.linkage, archiveName: "lib\(product).a")
         }
         var link = frameworkPaths
         if !archive {
@@ -319,15 +324,18 @@ struct Compiler {
                 for path in hostRunpaths { link += ["-Xlinker", "-rpath", "-Xlinker", path] }
                 if let pluginSupport { link.append(pluginSupport.path) }
             }
-            link += libraries.reversed().map { $0.binary.path }
-            link += binaryLinks.filter { !$0.framework }.map { $0.binary.path }
             let linkTargets = [target] + linkedStaticFrameworks
+            var linkage = target.linkage
+            for dependency in linkedStaticFrameworks { linkage.merge(dependency.linkage) }
+            for library in libraries { linkage.merge(library.linkage) }
+            link += libraries.reversed().flatMap { linkage.file($0.binary, product: $0.archiveName) }
+            link += binaryLinks.filter { !$0.framework }.flatMap { linkage.file($0.binary) }
             let local = frameworkLinks.map { $0.deletingPathExtension().lastPathComponent }
             let frameworks = Set(linkTargets.flatMap(\.frameworkNames) + libraries.flatMap(\.frameworks) + local)
-            for framework in frameworks.sorted() { link += ["-framework", framework] }
+            link += frameworks.sorted().flatMap(linkage.framework)
             var sdkLibraries = Set(linkTargets.flatMap(\.sdkLibraries) + libraries.flatMap(\.sdkLibraries))
             if usesCxx { sdkLibraries.insert("c++") }
-            link += sdkLibraries.sorted().map { "-l" + $0 }
+            link += sdkLibraries.sorted().flatMap(linkage.library)
             link += try searchPaths("LIBRARY_SEARCH_PATHS", "-L")
             link += linker.arguments
             if target.isFramework {
@@ -502,6 +510,13 @@ struct Compiler {
             let partials = dir.appending(path: "partials")
             let driverModule = trackModule ? partials.appending(path: module.lastPathComponent) : module
             var args = flags + ["-emit-module", "-emit-module-path", driverModule.path]
+            if distributesModule {
+                let base = driverModule.deletingPathExtension().path
+                args += [
+                    "-emit-module-interface-path", base + ".swiftinterface",
+                    "-emit-private-module-interface-path", base + ".private.swiftinterface",
+                ]
+            }
             if let header = try swiftHeader(in: dir) {
                 args += ["-emit-objc-header", "-emit-objc-header-path", header.path]
             }

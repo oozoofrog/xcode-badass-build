@@ -19,8 +19,23 @@ final class SDKLinkTests: XCTestCase {
         }
     }
 
-    func testRejectsForeignSDKAndNonSystemPaths() throws {
-        XCTAssertNil(try resolve("DEVELOPER_DIR", prefix + security, sdk: "macosx"))
+    func testDeviceFrameworkMustExistInActiveSDK() throws {
+        XCTAssertEqual(try resolve("DEVELOPER_DIR", prefix + security, sdk: "macosx"), .framework("Security"))
+        let path = prefix + "System/Library/Frameworks/CFNetwork.framework"
+        XCTAssertEqual(try resolve("DEVELOPER_DIR", path, sdk: "watchsimulator"), .framework("CFNetwork"))
+        let missing = prefix + "System/Library/Frameworks/XBBMissing.framework"
+        XCTAssertThrowsError(try resolve("DEVELOPER_DIR", missing, sdk: "watchsimulator")) {
+            XCTAssertTrue(String(describing: $0).contains("XBBMissing.framework in active SDK watchsimulator"))
+        }
+        let ref = PBXObject(
+            id: "ref", fields: ["isa": "PBXFileReference", "sourceTree": "DEVELOPER_DIR", "path": path])
+        XCTAssertThrowsError(try SDKLink.resolve(ref, sdk: "watchsimulator", sdkRoot: "/missing-sdk"))
+    }
+
+    func testRejectsForeignLibraryStubsAndNonSystemPaths() throws {
+        XCTAssertNil(try resolve("DEVELOPER_DIR", prefix + "usr/lib/libz.tbd", sdk: "macosx"))
+        XCTAssertNil(
+            try resolve("DEVELOPER_DIR", prefix.replacingOccurrences(of: "iPhoneOS.sdk", with: "Other.sdk") + security))
         XCTAssertNil(try resolve("DEVELOPER_DIR", security))
         XCTAssertNil(try resolve("BUILT_PRODUCTS_DIR", security))
         for path in [

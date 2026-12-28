@@ -98,7 +98,7 @@ struct ToolEvent: Codable {
         "other", "script",
         "swiftc", "swift-frontend", "clang", "clang++", "actool", "ibtool", "xcstringstool", "codesign",
         "swift-package", "libtool", "derq", "appintentsmetadataprocessor", "appintentsnltrainingprocessor",
-        "metal", "metallib", "xcrun", "tapi", "intentbuilderc", "run_swiftlint.sh",
+        "metal", "metallib", "momc", "xcrun", "tapi", "intentbuilderc", "run_swiftlint.sh",
         "embed_internal_build_provenance.sh",
         "pack_mate_clips.sh",
     ]

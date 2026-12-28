@@ -44,12 +44,16 @@ struct BuildTarget: Sendable {
     let settings: [String: String]
     let sources: [URL]
     let resources: [URL]
+    var modelVersions: [URL: String] = [:]
+    // Keep PBX-only selections in resource order so cache keys remain relocatable.
+    var modelSelections: [String] { modelVersions.isEmpty ? [] : resources.map { modelVersions[$0] ?? "" } }
     var copies: [ResourceCopy] = []
     var resourceInputs: [URL] { resources + copies.map(\.source) }
     let frameworks: [String]
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
     var binaryLinks: [BinarySlice] = []
+    var linkage = Linkage()
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
@@ -340,11 +344,13 @@ struct Project {
                     settings: settings,
                     sources: unique(inputs.sources, by: \.path),
                     resources: unique(inputs.resources, by: \.path),
+                    modelVersions: inputs.modelVersions,
                     copies: inputs.copies,
                     frameworks: unique(inputs.frameworks, by: { $0 }),
                     sdkLibraries: unique(inputs.sdkLibraries, by: { $0 }),
                     linkedFrameworks: unique(inputs.linkedFrameworks, by: \.path),
                     binaryLinks: unique(inputs.binaryLinks, by: \.library),
+                    linkage: inputs.linkage,
                     embeddedFrameworks: inputs.embeddedFrameworks,
                     embeddedProducts: inputs.embeddedProducts,
                     scripts: inputs.scripts,
@@ -603,30 +609,46 @@ struct Project {
                     }
                     continue
                 }
+                let folder = try phase.string("dstSubfolderSpec")
+                let path = try phase.string("dstPath") ?? ""
+                let deploymentOnly =
+                    try phase.string("runOnlyForDeploymentPostprocessing") == "1"
+                    && phase.string("buildActionMask") == "8"
+                    && ["NO", "0", "FALSE", ""].contains(settings["DEPLOYMENT_POSTPROCESSING"]?.uppercased() ?? "NO")
                 var installOnly = Set<String>()
                 let paths: [URL] = try files.compactMap { id in
                     if let product = resolved[id] { return product }
                     let file = try object(id)
-                    guard let ref = try file.string("fileRef"),
-                        let slice = try binarySlice(object(ref), settings: settings)
+                    guard let refID = try file.string("fileRef") else { return nil }
+                    let ref = try object(refID)
+                    if let slice = try binarySlice(ref, settings: settings) {
+                        if !slice.dynamic { installOnly.insert(id) }
+                        return slice.library
+                    }
+                    guard deploymentOnly, folder == "16", ref.isa == "PBXFileReference",
+                        let name = try ref.string("path"), name.hasSuffix(".framework") || name.hasSuffix(".bundle")
                     else { return nil }
-                    if !slice.dynamic { installOnly.insert(id) }
-                    return slice.library
+                    let url = try fileURL(ref, settings: settings)
+                    guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { return nil }
+                    if url.pathExtension == "framework" {
+                        let image = url.appending(path: url.deletingPathExtension().lastPathComponent)
+                        if try !BinarySlice.isDynamic(image) { installOnly.insert(id) }
+                    }
+                    return url
                 }
-                let folder = try phase.string("dstSubfolderSpec")
-                let path = try phase.string("dstPath") ?? ""
                 guard paths.count == files.count else {
                     throw ProjectError.unsupported("Unresolved PBXCopyFilesBuildPhase in \(target.name)")
                 }
                 // Tuist uses an install-only Products Directory phase to order inputs for a normal build.
-                if try phase.string("runOnlyForDeploymentPostprocessing") == "1",
-                    try phase.string("buildActionMask") == "8", path.isEmpty,
+                if deploymentOnly,
                     (folder == "16"
                         && zip(files, paths).allSatisfy { id, url in
-                            url.pathExtension == "bundle" || workspace.staticProducts.contains(url)
-                                || installOnly.contains(id) || workspace.unresolvedInstallFiles.contains(id)
+                            url.pathExtension == "bundle" || installOnly.contains(id)
+                                || (workspace.staticProducts.contains(url)
+                                    && (path.isEmpty || url.pathExtension == "framework"))
+                                || (path.isEmpty && workspace.unresolvedInstallFiles.contains(id))
                         })
-                        || installOnly.count == files.count
+                        || (path.isEmpty && installOnly.count == files.count)
                 {
                     continue
                 }
@@ -681,9 +703,16 @@ struct Project {
             for buildFileID in files where !workspace.excluded.contains(buildFileID) {
                 let buildFile = try object(buildFileID, kind: "PBXBuildFile")
                 guard try buildFile.applies(to: settings["PLATFORM_NAME"] ?? "") else { continue }
+                let attributes = try buildFile.dictionary("settings")
+                let weak =
+                    phase.isa == "PBXFrameworksBuildPhase" && attributes.count == 1
+                    && attributes["ATTRIBUTES"] as? [String] == ["Weak"]
                 if let url = resolved[buildFileID] {
-                    guard !buildFile.hasContent("settings"), !filter.excludes(url.lastPathComponent) else {
+                    guard weak || !buildFile.hasContent("settings"), !filter.excludes(url.lastPathComponent) else {
                         throw ProjectError.unsupported("Filtered or customized workspace product in \(target.name)")
+                    }
+                    if phase.isa == "PBXFrameworksBuildPhase" {
+                        result.linkage.record(url.lastPathComponent, weak: weak)
                     }
                     switch (phase.isa, url.pathExtension) {
                     case ("PBXFrameworksBuildPhase", "framework"): result.linkedFrameworks.append(url)
@@ -700,7 +729,18 @@ struct Project {
                     if filter.excludes(url.path) { continue }
                     input = url
                 }
-                let attributes = try buildFile.dictionary("settings")
+                if let ref = reference, ref.isa == "XCVersionGroup",
+                    phase.isa == "PBXSourcesBuildPhase" || phase.isa == "PBXResourcesBuildPhase"
+                {
+                    let url = try fileURL(ref, settings: settings)
+                    if filter.excludes(url.path) { continue }
+                    let version = try modelVersion(ref, at: url)
+                    if let previous = result.modelVersions[url], previous != version {
+                        throw ProjectError.invalid("Conflicting model versions for \(url.lastPathComponent)")
+                    }
+                    result.modelVersions[url] = version
+                    input = url
+                }
                 let perFileSettings = PBXObject(id: buildFileID, fields: attributes)
                 if phase.isa == "PBXHeadersBuildPhase" {
                     guard let input, attributes.keys.allSatisfy({ $0 == "ATTRIBUTES" }) else {
@@ -715,7 +755,7 @@ struct Project {
                     let raw = try perFileSettings.string("COMPILER_FLAGS")
                 {
                     result.clangFlags[input.path] = try words(BuildSettings.substitute(raw, values: settings))
-                } else if attributes.keys.contains(where: { perFileSettings.hasContent($0) }) {
+                } else if !weak && attributes.keys.contains(where: { perFileSettings.hasContent($0) }) {
                     guard acceptsIntents, phase.isa == "PBXSourcesBuildPhase", attributes.count == 1,
                         attributes["ATTRIBUTES"] as? [String] == ["codegen"],
                         let ref = reference,
@@ -726,7 +766,7 @@ struct Project {
                 }
                 context?.stage = PlanContext.Stage(phase: phase.isa)
                 if let product = try buildFile.string("productRef") {
-                    guard phase.isa == "PBXFrameworksBuildPhase", !buildFile.hasContent("fileRef") else {
+                    guard phase.isa == "PBXFrameworksBuildPhase", !weak, !buildFile.hasContent("fileRef") else {
                         throw ProjectError.unsupported("Swift package build product in \(phase.isa) of \(target.name)")
                     }
                     result.linkedProducts.append(product)
@@ -745,7 +785,7 @@ struct Project {
                         throw ProjectError.unsupported("Source reference \(ref.isa) in \(target.name)")
                     }
                     if url.pathExtension == "docc" { continue }
-                    if Metal.isSource(url) || url.pathExtension == "xcassets" {
+                    if Metal.isSource(url) || url.pathExtension == "xcassets" || CoreDataModel.accepts(url) {
                         result.resources.append(url)
                     } else if Self.sourceExtensions.contains(url.pathExtension)
                         || (acceptsIntents && url.pathExtension == "intentdefinition")
@@ -773,13 +813,26 @@ struct Project {
                             throw ProjectError.unsupported(
                                 "Linked target \(library.name) has product type \(library.productType)")
                         }
+                        if let path = try ref.string("path") {
+                            result.linkage.record(path, weak: weak)
+                        } else if weak {
+                            throw ProjectError.unsupported("Missing archive name for weak link in \(target.name)")
+                        }
                         result.linkedTargets.append(owner)
                     } else if let slice = try binarySlice(ref, settings: settings) {
+                        let key = slice.framework ? slice.library.lastPathComponent : slice.binary.path
+                        result.linkage.record(key, weak: weak)
                         result.binaryLinks.append(slice)
                     } else {
-                        switch try SDKLink.resolve(ref, sdk: settings["PLATFORM_NAME"] ?? "") {
-                        case .framework(let name): result.frameworks.append(name)
-                        case .library(let name): result.sdkLibraries.append(name)
+                        switch try SDKLink.resolve(
+                            ref, sdk: settings["PLATFORM_NAME"] ?? "", sdkRoot: settings["SDKROOT"])
+                        {
+                        case .framework(let name):
+                            result.linkage.record(name + ".framework", weak: weak)
+                            result.frameworks.append(name)
+                        case .library(let name):
+                            result.linkage.record("-l" + name, weak: weak)
+                            result.sdkLibraries.append(name)
                         case nil:
                             let path = try ref.string("path") ?? ref.name
                             throw ProjectError.unsupported("Linked artifact \(path) in \(target.name)")
@@ -999,7 +1052,7 @@ struct Project {
                         result.copies.append(try ResourceCopy(url, phase: phase, target: target, settings: settings))
                         continue
                     case "PBXSourcesBuildPhase"
-                    where source || ["docc", "xcassets"].contains(fileExtension)
+                    where source || ["docc", "xcassets"].contains(fileExtension) || CoreDataModel.accepts(url)
                         || (acceptsIntents && fileExtension == "intentdefinition"):
                         break
                     case "PBXResourcesBuildPhase"
@@ -1126,10 +1179,12 @@ struct Project {
     private static let nonBuildExtensions: Set<String> = [
         "h", "hh", "hpp", "hxx", "pch", "xcconfig", "entitlements", "modulemap", "docc",
     ]
-    private static let resourcePackages: Set<String> = ["xcassets", "icon", "bundle", "mlmodelc"]
+    private static let resourcePackages: Set<String> = [
+        "xcassets", "icon", "bundle", "mlmodelc", "xcdatamodel", "xcdatamodeld",
+    ]
     private static let unsupportedSynchronizedExtensions: Set<String> = [
         "a", "dylib", "tbd", "framework", "xcframework", "intentdefinition", "xcmappingmodel",
-        "xcdatamodel", "xcdatamodeld", "mlmodel", "mlpackage", "atlas", "scnassets", "xcdoc", "xcodeproj",
+        "mlmodel", "mlpackage", "atlas", "scnassets", "xcdoc", "xcodeproj",
     ]
 }
 
@@ -1176,11 +1231,13 @@ struct SourceFileFilter {
 private struct BuildInputs {
     var sources: [URL] = []
     var resources: [URL] = []
+    var modelVersions: [URL: String] = [:]
     var copies: [ResourceCopy] = []
     var frameworks: [String] = []
     var sdkLibraries: [String] = []
     var linkedFrameworks: [URL] = []
     var binaryLinks: [BinarySlice] = []
+    var linkage = Linkage()
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
