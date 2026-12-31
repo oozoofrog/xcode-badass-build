@@ -82,6 +82,24 @@ final class ModernProductTests: XCTestCase {
             XCTAssertEqual(try runner.execute(binary.path, [], capture: true), value)
             XCTAssertEqual(try runner.execute(helper.path, [], capture: true), "Tool " + value)
         }
+        // Each packaging pass publishes a new bundle, so an unchanged build keeps the file number.
+        let app = root.appending(path: "out/Client.app")
+        let note = app.appending(path: "Contents/Resources/Docs/Help/Notes.txt")
+        let packaged = try number(app)
+        _ = try await build(options)
+        XCTAssertEqual(try number(app), packaged)
+        try Data("Damaged".utf8).write(to: note)
+        _ = try await build(options)
+        XCTAssertNotEqual(try number(app), packaged)
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "Included")
+        try Data("Edited".utf8).write(to: root.appending(path: "Notes.txt"))
+        _ = try await build(options)
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "Edited")
+        try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+    }
+
+    private func number(_ file: URL) throws -> NSNumber {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber)
     }
 
     @MainActor func testResourceBundleFollowsTheFrameworkThatLinksThePackage() async throws {
@@ -247,14 +265,17 @@ final class ModernProductTests: XCTestCase {
                      "ENABLE_HARDENED_RUNTIME":"YES","CODE_SIGN_ENTITLEMENTS":"Child.entitlements"}}]}
             """.utf8
         ).write(to: project.appending(path: "project.xcproj"))
-        let app = try await build(
-            Options([
-                "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
-                "--build-dir", root.appending(path: "out").path,
-            ]))
+        let options = try Options([
+            "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
+            "--build-dir", root.appending(path: "out").path,
+        ])
+        let app = try await build(options)
         let runner = Runner(directory: root, verbose: false)
         try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
         let child = app.appending(path: "Contents/PlugIns/Child.appex")
+        let packaged = try number(app)
+        _ = try await build(options)
+        XCTAssertEqual(try number(app), packaged)
         let signature = try toolOutput("/usr/bin/codesign", ["--display", "--verbose=4", child.path])
         let flags = try XCTUnwrap(signature.split(separator: "\n").first { $0.hasPrefix("CodeDirectory ") })
         XCTAssertTrue(flags.contains("runtime"), signature)
@@ -265,6 +286,14 @@ final class ModernProductTests: XCTestCase {
                 from: Data(output.utf8), format: nil) as? [String: Bool])
         XCTAssertEqual(entitlements["com.apple.security.app-sandbox"], true)
         XCTAssertEqual(entitlements["com.apple.security.network.client"], true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.network.server": true], format: .xml, options: 0
+        ).write(to: root.appending(path: "Child.entitlements"))
+        _ = try await build(options)
+        XCTAssertTrue(
+            try runner.execute(
+                "/usr/bin/codesign", ["--display", "--xml", "--entitlements", "-", child.path], capture: true
+            ).contains("network.server"))
     }
 
     func testRejectsInvalidEmbedAttributesDestinationsAndMissingRunpaths() throws {

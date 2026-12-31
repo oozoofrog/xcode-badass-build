@@ -49,7 +49,7 @@ final class JobPlanTests: XCTestCase {
         let events = Events()
         let off = LiveJobLimit(
             environment: ["XBB_GOVERNOR": "0", "XBB_JOBS": "5"],
-            host: GovernorHost(signals: Signals(.critical), events: events))
+            host: GovernorHost(read: Signals(.critical).snapshot, follow: events.subscribe))
         XCTAssertEqual(off.width(for: 8), 8)
         XCTAssertEqual(events.subscriptions, 0)
     }
@@ -58,7 +58,7 @@ final class JobPlanTests: XCTestCase {
         let events = Events()
         let signals = Signals(.critical)
         let began = Date()
-        let limit = LiveJobLimit(environment: [:], host: GovernorHost(signals: signals, events: events))
+        let limit = LiveJobLimit(environment: [:], host: GovernorHost(read: signals.snapshot, follow: events.subscribe))
         let workers = BuildWorkers(planJobs: 12, limit: limit)
         // The engine starts narrow under critical pressure. It does not wait for admission.
         XCTAssertLessThan(Date().timeIntervalSince(began), 30)
@@ -519,7 +519,7 @@ final class JobPlanTests: XCTestCase {
     }
 }
 
-private final class Signals: HostSignalSource, @unchecked Sendable {
+private final class Signals: @unchecked Sendable {
     private let lock = NSLock()
     private var pressure: PressureLevel
 
@@ -534,22 +534,18 @@ private final class Signals: HostSignalSource, @unchecked Sendable {
     }
 }
 
-private final class Events: PressureEventSource, @unchecked Sendable {
+private final class Events: @unchecked Sendable {
     private let lock = NSLock()
     private var handlers = [@Sendable (PressureEvent) -> Void]()
 
     var subscriptions: Int { lock.withLock { handlers.count } }
 
-    func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> any PressureSubscription {
+    func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> PressureSubscription {
         lock.withLock { handlers.append(handler) }
-        return Token()
+        return PressureSubscription {}
     }
 
     func send(_ event: PressureEvent) {
         for handler in lock.withLock({ handlers }) { handler(event) }
-    }
-
-    private struct Token: PressureSubscription {
-        func cancel() {}
     }
 }

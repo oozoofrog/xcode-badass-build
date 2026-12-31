@@ -52,39 +52,18 @@ public struct HostSnapshot: Sendable, Equatable {
     }
 }
 
-public protocol HostSignalSource: Sendable {
-    func snapshot() -> HostSnapshot
-}
-
-/// Thermal state and low power mode, separated so a test can replace `ProcessInfo`.
-public protocol PowerStateSource: Sendable {
-    var thermal: ThermalLevel { get }
-    var lowPowerMode: Bool { get }
-}
-
-public struct ProcessPowerState: PowerStateSource {
-    public init() {}
-    public var thermal: ThermalLevel { ThermalLevel(ProcessInfo.processInfo.thermalState) }
-    public var lowPowerMode: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
-}
-
-/// Reads the kernel directly. No subprocess, and one call per signal.
-public struct LiveHostSignals: HostSignalSource {
-    private let power: any PowerStateSource
-
-    public init(power: any PowerStateSource = ProcessPowerState()) {
-        self.power = power
-    }
-
-    public func snapshot() -> HostSnapshot {
-        let cores = Self.coreCounts()
-        let swap = Self.swapUsage()
+extension HostSnapshot {
+    /// Reads the kernel directly. No subprocess, and one call per signal.
+    public static func current() -> HostSnapshot {
+        let cores = coreCounts()
+        let swap = swapUsage()
         return HostSnapshot(
             performanceCores: cores.performance, efficiencyCores: cores.efficiency,
-            memoryBytes: Self.sysctl("hw.memsize", UInt64.self) ?? ProcessInfo.processInfo.physicalMemory,
-            pressure: Self.pressureLevel(), reclaimableBytes: Self.reclaimableBytes() ?? 0,
+            memoryBytes: sysctl("hw.memsize", UInt64.self) ?? ProcessInfo.processInfo.physicalMemory,
+            pressure: pressureLevel(), reclaimableBytes: reclaimableBytes() ?? 0,
             swapUsedBytes: swap.used, swapTotalBytes: swap.total,
-            thermal: power.thermal, lowPowerMode: power.lowPowerMode)
+            thermal: ThermalLevel(ProcessInfo.processInfo.thermalState),
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
 
     static func sysctl<T>(_ name: String, _ type: T.Type) -> T? {

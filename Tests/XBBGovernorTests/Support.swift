@@ -12,7 +12,7 @@ func idleHost() -> HostSnapshot {
         swapUsedBytes: 1 * gibibyte, swapTotalBytes: 8 * gibibyte)
 }
 
-final class StubSignals: HostSignalSource, @unchecked Sendable {
+final class StubSignals: @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [HostSnapshot]
     private var count = 0
@@ -33,7 +33,7 @@ final class StubSignals: HostSignalSource, @unchecked Sendable {
 }
 
 /// Delivers only the events a test sends.
-final class ManualPressureEvents: PressureEventSource, @unchecked Sendable {
+final class ManualPressureEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var handlers = [Int: @Sendable (PressureEvent) -> Void]()
     private var total = 0
@@ -41,13 +41,13 @@ final class ManualPressureEvents: PressureEventSource, @unchecked Sendable {
     var subscriptions: Int { lock.withLock { total } }
     var active: Int { lock.withLock { handlers.count } }
 
-    func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> any PressureSubscription {
+    func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> PressureSubscription {
         let id = lock.withLock {
             total += 1
             handlers[total] = handler
             return total
         }
-        return Token { [weak self] in self?.remove(id) }
+        return PressureSubscription { [weak self] in self?.remove(id) }
     }
 
     func send(_ event: PressureEvent) {
@@ -56,11 +56,6 @@ final class ManualPressureEvents: PressureEventSource, @unchecked Sendable {
 
     private func remove(_ id: Int) {
         lock.withLock { _ = handlers.removeValue(forKey: id) }
-    }
-
-    private struct Token: PressureSubscription {
-        let action: @Sendable () -> Void
-        func cancel() { action() }
     }
 }
 

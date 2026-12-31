@@ -7,20 +7,25 @@ public enum PressureEvent: Sendable, Equatable {
     case lowPower(Bool)
 }
 
-public protocol PressureSubscription: Sendable {
-    func cancel()
-}
+/// Delivers host changes to one handler until it is cancelled.
+public final class PressureSubscription: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stop: (@Sendable () -> Void)?
 
-/// Delivers host changes as they happen. A test replaces this with a manual source.
-public protocol PressureEventSource: Sendable {
-    func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> any PressureSubscription
-}
+    public init(cancel: @escaping @Sendable () -> Void) { stop = cancel }
 
-/// The kernel memory-pressure source and the `ProcessInfo` notifications.
-public struct SystemPressureEvents: PressureEventSource {
-    public init() {}
+    deinit { cancel() }
 
-    public func subscribe(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> any PressureSubscription {
+    public func cancel() {
+        lock.lock()
+        let action = stop
+        stop = nil
+        lock.unlock()
+        action?()
+    }
+
+    /// Follows the kernel memory-pressure source and the `ProcessInfo` notifications.
+    public static func system(_ handler: @escaping @Sendable (PressureEvent) -> Void) -> PressureSubscription {
         let queue = DispatchQueue(label: "xbb.governor.pressure")
         let memory = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: queue)
         memory.setEventHandler { [weak memory] in
@@ -37,7 +42,7 @@ public struct SystemPressureEvents: PressureEventSource {
         let center = NotificationCenter.default
         let delivery = OperationQueue()
         delivery.underlyingQueue = queue
-        let observers = [
+        nonisolated(unsafe) let observers = [
             center.addObserver(
                 forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: delivery
             ) { _ in handler(.thermal(ThermalLevel(ProcessInfo.processInfo.thermalState))) },
@@ -45,31 +50,10 @@ public struct SystemPressureEvents: PressureEventSource {
                 handler(.lowPower(ProcessInfo.processInfo.isLowPowerModeEnabled))
             },
         ]
-        return Subscription(memory: memory, observers: observers)
-    }
-
-    private final class Subscription: PressureSubscription, @unchecked Sendable {
-        private let lock = NSLock()
-        private var memory: (any DispatchSourceMemoryPressure)?
-        private var observers: [any NSObjectProtocol]
-
-        init(memory: any DispatchSourceMemoryPressure, observers: [any NSObjectProtocol]) {
-            self.memory = memory
-            self.observers = observers
+        return PressureSubscription {
+            memory.cancel()
+            observers.forEach(NotificationCenter.default.removeObserver)
         }
-
-        func cancel() {
-            lock.lock()
-            let source = memory
-            let tokens = observers
-            memory = nil
-            observers = []
-            lock.unlock()
-            source?.cancel()
-            tokens.forEach(NotificationCenter.default.removeObserver)
-        }
-
-        deinit { cancel() }
     }
 }
 
@@ -91,10 +75,12 @@ public final class PressureMonitor: @unchecked Sendable {
     private let relieved = DispatchSemaphore(value: 0)
     private var relief: PressureLevel?
     private var events = 0
-    private var subscription: (any PressureSubscription)?
+    private var subscription: PressureSubscription?
 
-    public init(events source: any PressureEventSource = SystemPressureEvents()) {
-        subscription = source.subscribe { [weak self] event in self?.receive(event) }
+    public init(
+        follow: (@escaping @Sendable (PressureEvent) -> Void) -> PressureSubscription = PressureSubscription.system
+    ) {
+        subscription = follow { [weak self] event in self?.receive(event) }
     }
 
     deinit { subscription?.cancel() }

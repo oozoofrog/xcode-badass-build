@@ -12,7 +12,7 @@ final class GovernorTests: XCTestCase {
     }
 
     private func host(_ signals: StubSignals, _ events: ManualPressureEvents, _ lines: Lines) -> GovernorHost {
-        GovernorHost(signals: signals, events: events, log: { lines.append($0) })
+        GovernorHost(read: signals.snapshot, follow: events.subscribe, log: { lines.append($0) })
     }
 
     /// Runs the blocking call on its own thread. `done` is signalled when it returns.
@@ -205,7 +205,7 @@ final class GovernorTests: XCTestCase {
 
     func testMonitorCountsOneWakeupPerWait() {
         let events = ManualPressureEvents()
-        let monitor = PressureMonitor(events: events)
+        let monitor = PressureMonitor(follow: events.subscribe)
         XCTAssertEqual(monitor.waitForRelief(timeout: 0), AdmissionWait(relief: nil, wakeups: 0, events: 0))
         // Relief that arrives before the wait is kept, so the wait returns at once.
         events.send(.memory(.warning))
@@ -219,7 +219,7 @@ final class GovernorTests: XCTestCase {
 
     func testSystemEventSourceSubscribesAndCancels() {
         // No event can be forced here. This only proves that the real sources start and stop cleanly.
-        let subscription = SystemPressureEvents().subscribe { _ in }
+        let subscription = PressureSubscription.system { _ in }
         subscription.cancel()
         subscription.cancel()
     }

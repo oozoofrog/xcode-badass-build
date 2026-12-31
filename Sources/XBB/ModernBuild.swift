@@ -109,6 +109,8 @@ func buildModern(
         case provenance([String: URL])
     }
     var transitive = [String: [URL]]()
+    /// The new app and the key of its receipt. It stays empty when the product is up to date.
+    var packaged: (app: URL, key: String, receipt: URL)?
     let bundleCompilers = compilers
     try await withThrowingTaskGroup(of: Ready.self) { group in
         group.addTask { .clips(try packClips(bundleCompilers, base: base)) }
@@ -139,6 +141,14 @@ func buildModern(
                     return url
                 }
                 let all = children + dependencies.flatMap { transitive[$0] ?? [] }
+                let product =
+                    name == root.name ? output : compiler.work.appending(path: "bundle/" + compiler.wrapper)
+                let receipt = compiler.work.appending(path: "product.json")
+                let extras = (compiler.target.modernScripts.contains(.clips) ? [pack] : []) + [records?[name]]
+                let key = try compiler.bundleKey(built, products: products, inputs: all + extras.compactMap { $0 })
+                products[name] = product
+                transitive[name] = all
+                if Record.read(receipt)?.matches(key, [product], links: true) == true { continue }
                 let app = stage.appendingPathComponent(compiler.wrapper)
                 try FileManager.default.copyItem(at: compiler.template, to: app)
                 try compiler.installModernProducts(products, in: app)
@@ -152,15 +162,24 @@ func buildModern(
                 try compiler.bundle(at: app).finish(executable: built.code.binary) {
                     try compiler.prepareIntents(in: app, built: built, children: all)
                 }
-                products[name] = app
-                transitive[name] = all
+                if name == root.name {
+                    packaged = (app, key, receipt)
+                } else {
+                    try resetDirectory(product.deletingLastPathComponent())
+                    try FileManager.default.moveItem(at: app, to: product)
+                    try Record(input: key, output: fingerprint([product], links: true)).write(to: receipt)
+                }
             }
         }
     }
-    guard let staged = products[root.name] else { throw BuildError("Missing packaged app") }
     try await check
+    guard let packaged else {
+        print("[up to date] \(root.name)")
+        return output
+    }
     let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
-    try publish(staged, as: output, owner: owner)
+    try publish(packaged.app, as: output, owner: owner)
+    try Record(input: packaged.key, output: fingerprint([output], links: true)).write(to: packaged.receipt)
     print("[packaged] \(root.name) (\(compilers.count) bundles)")
     return output
 }

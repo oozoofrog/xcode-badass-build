@@ -61,6 +61,25 @@ final class LocalPackages {
             let file = directory.appending(path: "Package.swift")
             guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
             else { throw BuildError("Package.swift missing in \(directory.path)") }
+            // SwiftPM starts slowly. A manifest that only describes its package gives the same answer until its text,
+            // its place or the tools change. Any other import, and `Context`, can read something else.
+            let texts = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix("Package") && $0.pathExtension == "swift" }
+                .sorted { $0.path < $1.path }.map { try String(contentsOf: $0, encoding: .utf8) }
+            let plain = texts.allSatisfy { text in
+                !text.contains("Context")
+                    && text.components(separatedBy: "import ").dropFirst().allSatisfy {
+                        $0.hasPrefix("PackageDescription")
+                    }
+            }
+            let name = try digest([tools.identity, directory.path] + texts)
+            let saved = scratch.appending(path: name + ".manifest.json")
+            if plain, let data = try? Data(contentsOf: saved),
+                let value = try? JSONDecoder().decode(PackageManifest.self, from: data)
+            {
+                manifests[directory] = value
+                return value
+            }
             let args = [
                 "--package-path", directory.path, "--scratch-path", scratch.path, "dump-package",
             ]
@@ -68,6 +87,10 @@ final class LocalPackages {
                 tools.bin.appendingPathComponent("swift-package").path, args, capture: true,
                 suppressDiagnostics: options.preflight && options.summaryOnly)
             let value = try JSONDecoder().decode(PackageManifest.self, from: Data(json.utf8))
+            if plain {
+                try mkdir(scratch)
+                try Data(json.utf8).write(to: saved, options: .atomic)
+            }
             manifests[directory] = value
             return value
         }

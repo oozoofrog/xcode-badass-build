@@ -164,12 +164,6 @@ extension Compiler {
         let receipt = work.appending(path: "package-resources.json")
         let minimum = tools.minimumOS(settings)
         let input = try fingerprint(resources.inputs)
-        let key = try digest([
-            tools.identity, tools.sdk.rawValue, minimum, resources.name, resources.language, input,
-            digest(resources.layout), digest(settings),
-        ])
-        if Record.read(receipt)?.matches(key, [bundle]) == true { return (accessor, bundle) }
-        try resetDirectory(output)
         let builder = BundleBuilder(
             sdk: tools.sdk.rawValue, minimumOS: minimum, product: resources.name,
             settings: [
@@ -179,7 +173,18 @@ extension Compiler {
                 "PRODUCT_BUNDLE_IDENTIFIER": "org.swiftpm." + resources.name.replacingOccurrences(of: "_", with: "-"),
             ],
             resources: resources.processed, app: bundle, work: output.appending(path: "generated"), run: runner.run,
-            modelVersions: resources.modelVersions)
+            modelVersions: resources.modelVersions, toolIdentity: tools.identity,
+            shaderWork: work.appending(path: "package-metal"))
+        func key() throws -> String {
+            try digest([
+                tools.identity, tools.sdk.rawValue, minimum, resources.name, resources.language, input,
+                digest(resources.layout), digest(settings), builder.metal?.signature() ?? "",
+            ])
+        }
+        if let current = try? key(), Record.read(receipt)?.matches(current, [bundle]) == true {
+            return (accessor, bundle)
+        }
+        try resetDirectory(output)
         try builder.prepareResources()
         try mkdir(builder.resourceRoot)
         for file in resources.copied {
@@ -194,7 +199,7 @@ extension Compiler {
         guard try fingerprint(resources.inputs) == input else {
             throw BuildError("Package resources changed while building \(resources.name)")
         }
-        try Record(input: key, output: fingerprint([bundle])).write(to: receipt)
+        try Record(input: key(), output: fingerprint([bundle])).write(to: receipt)
         return (accessor, bundle)
     }
 }

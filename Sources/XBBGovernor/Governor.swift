@@ -22,20 +22,22 @@ public struct JobBudget: Sendable, Equatable {
     }
 }
 
-/// Where the governor reads the host. The live value reads the kernel; a test injects every part.
+/// Where the governor reads the host. The live value reads the kernel; a test gives its own readings and events.
 public struct GovernorHost: Sendable {
-    public var signals: any HostSignalSource
-    public var events: any PressureEventSource
+    public var read: @Sendable () -> HostSnapshot
+    public var follow: @Sendable (@escaping @Sendable (PressureEvent) -> Void) -> PressureSubscription
     public var constants: BudgetConstants
     /// Receives the one line that announces an admission wait.
     public var log: @Sendable (String) -> Void
 
     public init(
-        signals: any HostSignalSource = LiveHostSignals(), events: any PressureEventSource = SystemPressureEvents(),
+        read: @escaping @Sendable () -> HostSnapshot = HostSnapshot.current,
+        follow: @escaping @Sendable (@escaping @Sendable (PressureEvent) -> Void) -> PressureSubscription =
+            PressureSubscription.system,
         constants: BudgetConstants = .default, log: @escaping @Sendable (String) -> Void = GovernorHost.standardError
     ) {
-        self.signals = signals
-        self.events = events
+        self.read = read
+        self.follow = follow
         self.constants = constants
         self.log = log
     }
@@ -72,19 +74,19 @@ public enum Governor {
             Budget.compute(
                 host: snapshot, otherLeaseJobs: request.otherLeaseJobs, settings: settings, constants: host.constants)
         }
-        var snapshot = host.signals.snapshot()
+        var snapshot = host.read()
         guard admit, settings.enabled, snapshot.pressure == .critical, settings.pressureWaitMax > 0 else {
             return BudgetDecision(budget: budget(snapshot), admission: nil)
         }
         // Subscribe before the second reading, so relief between the two is not missed.
-        let monitor = PressureMonitor(events: host.events)
+        let monitor = PressureMonitor(follow: host.follow)
         defer { monitor.cancel() }
-        snapshot = host.signals.snapshot()
+        snapshot = host.read()
         guard snapshot.pressure == .critical else { return BudgetDecision(budget: budget(snapshot), admission: nil) }
         host.log(
             "memory pressure is critical; waiting up to \(Self.seconds(settings.pressureWaitMax)) s before starting")
         let wait = monitor.waitForRelief(timeout: settings.pressureWaitMax)
-        snapshot = host.signals.snapshot()
+        snapshot = host.read()
         // The event that ended the wait is newer than a reading taken while it was delivered.
         if let relief = wait.relief { snapshot.pressure = relief }
         return BudgetDecision(budget: budget(snapshot), admission: wait)
@@ -103,7 +105,7 @@ public final class LiveGovernor: @unchecked Sendable {
     private let host: GovernorHost
     private let onChange: @Sendable (JobBudget) -> Void
     private var budget: JobBudget
-    private var subscription: (any PressureSubscription)?
+    private var subscription: PressureSubscription?
 
     public init(
         request: BudgetRequest = BudgetRequest(), host: GovernorHost = .live,
@@ -114,7 +116,7 @@ public final class LiveGovernor: @unchecked Sendable {
         self.onChange = onChange
         budget = Governor.decide(request, host: host, admit: false).budget
         guard GovernorSettings(environment: request.environment).enabled else { return }
-        subscription = host.events.subscribe { [weak self] event in self?.receive(event) }
+        subscription = host.follow { [weak self] event in self?.receive(event) }
     }
 
     deinit { subscription?.cancel() }
@@ -134,7 +136,7 @@ public final class LiveGovernor: @unchecked Sendable {
     }
 
     private func receive(_ event: PressureEvent) {
-        var snapshot = host.signals.snapshot()
+        var snapshot = host.read()
         switch event {
         case .memory(let level): snapshot.pressure = level
         case .thermal(let level): snapshot.thermal = level

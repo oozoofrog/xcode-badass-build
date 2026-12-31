@@ -11,14 +11,15 @@ extension Compiler {
         let builder = bundle(at: template)
         let inputs = target.resourceInputs + [builder.sourcePlist].compactMap { $0 }
         let stamp = try fingerprint(inputs)
-        let key = try digest(
-            [
-                tools.identity, digest(settings), stamp, digest(target.copies.map(\.directory)),
-            ] + target.modelSelections)
+        func key() throws -> String {
+            try digest(
+                [
+                    tools.identity, digest(settings), stamp, digest(target.copies.map(\.directory)),
+                    builder.metal?.signature() ?? "",
+                ] + target.modelSelections)
+        }
         let receipt = work.appendingPathComponent("product.json")
-        if !hasPostScripts, !target.resources.contains(where: Metal.isSource),
-            Record.read(receipt)?.matches(key, [output]) == true
-        {
+        if !hasPostScripts, let current = try? key(), Record.read(receipt)?.matches(current, [output]) == true {
             print("[up to date] \(product)")
             return
         }
@@ -33,7 +34,7 @@ extension Compiler {
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")
         try publish(template, as: output, owner: owner)
-        try Record(input: key, output: fingerprint([output])).write(to: receipt)
+        try Record(input: key(), output: fingerprint([output])).write(to: receipt)
         print("[packaged] \(product)")
     }
 }

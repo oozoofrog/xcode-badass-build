@@ -25,7 +25,9 @@ func rawDigest<T: Encodable>(_ value: T) throws -> String {
     return hex(SHA256.hash(data: try encoder.encode(value)))
 }
 
-func fingerprint(_ files: [URL], relativeTo base: URL? = nil) throws -> String {
+/// An input must not hide behind a symbolic link. A packaged Mac framework contains links to its current version:
+/// `links` compares where they point.
+func fingerprint(_ files: [URL], relativeTo base: URL? = nil, links: Bool = false) throws -> String {
     let cache = NativeCache.current
     let root = cache?.sourceRoot
     var portable: SHA256?
@@ -47,6 +49,9 @@ func fingerprint(_ files: [URL], relativeTo base: URL? = nil) throws -> String {
             portable?.update(data: Data("\(relative)\0\(mode)\0".utf8))
         }
         switch info[.type] as? FileAttributeType {
+        case .typeSymbolicLink where links:
+            update(Data([2]))
+            update(Data(try FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8))
         case .typeDirectory:
             update(Data([0]))
             let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
@@ -135,8 +140,8 @@ struct Record: Codable {
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
     }
 
-    func matches(_ key: String, _ files: [URL]) -> Bool {
-        if input == key && (try? fingerprint(files)) == output { return true }
+    func matches(_ key: String, _ files: [URL], links: Bool = false) -> Bool {
+        if input == key && (try? fingerprint(files, links: links)) == output { return true }
         return action?.restore(key, files: files) == true
     }
 }

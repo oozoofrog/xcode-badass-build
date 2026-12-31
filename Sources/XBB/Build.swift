@@ -192,7 +192,8 @@ extension Compiler {
             resources: target.resources + packageBundles, app: url,
             work: work.appendingPathComponent("resources/generated"),
             run: runner.run, copies: target.copies, modelVersions: target.modelVersions,
-            codegenModels: target.codegenModels)
+            codegenModels: target.codegenModels, toolIdentity: tools.identity,
+            shaderWork: work.appending(path: "metal"))
     }
 
     // Each model owns a separate directory. Only the serial merge into
@@ -231,17 +232,24 @@ extension Compiler {
         let models = target.intentDefinitions
         let definitions = models + target.resources.filter(CoreDataModel.accepts)
         let modelKey = try fingerprint(definitions)
-        let key = try digest(
+        let inputs = try digest(
             [
                 tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs + packageBundles),
                 digest(target.copies.map(\.directory)), modelKey,
             ] + target.modelSelections)
+        let metal = bundle(at: template).metal
+        // The headers of a shader are known only after it was compiled once.
+        func resourceKey() throws -> String {
+            guard let metal else { return inputs }
+            return try digest([inputs, metal.signature()])
+        }
+        let key: String
         let prepared: Record
         let code: Artifact
-        let hasMetal = target.resources.contains(where: Metal.isSource)
-        if !hasMetal, let record = Record.read(stamp), record.matches(key, [resources]) {
+        if let current = try? resourceKey(), let record = Record.read(stamp), record.matches(current, [resources]) {
             code = try await self.compile(generated: record.generated)
             prepared = record
+            key = current
         } else {
             print("[resources] \(target.resourceInputs.count + models.count) inputs")
             try resetDirectory(resources)
@@ -255,6 +263,7 @@ extension Compiler {
             guard try fingerprint(definitions) == modelKey else {
                 throw BuildError("Model definitions changed while building \(target.name)")
             }
+            key = try resourceKey()
             prepared = try Record(input: key, output: fingerprint([resources]), generated: generated)
             try prepared.write(to: stamp)
         }

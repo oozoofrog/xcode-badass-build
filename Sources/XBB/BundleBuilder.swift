@@ -20,6 +20,8 @@ struct BundleBuilder {
     var copies: [ResourceCopy] = []
     var modelVersions: [URL: String] = [:]
     var codegenModels = Set<URL>()
+    var toolIdentity = ""
+    var shaderWork: URL?
 
     private struct Platform {
         let supportedPlatform: String
@@ -98,6 +100,15 @@ struct BundleBuilder {
         return devices.flatMap { ["--target-device", $0] }
     }
 
+    var metal: Metal? {
+        var seen: Set<URL> = []
+        let shaders = resources.map(\.standardizedFileURL).filter { Metal.isSource($0) && seen.insert($0).inserted }
+        guard !shaders.isEmpty else { return nil }
+        return Metal(
+            sources: shaders, sdk: sdk, minimumOS: minimumOS, settings: settings, identity: toolIdentity,
+            root: sourceRoot, work: shaderWork ?? work.appending(path: "metal"))
+    }
+
     func prepareResources() throws {
         let files = FileManager.default
         try files.createDirectory(at: resourceRoot, withIntermediateDirectories: true)
@@ -109,14 +120,13 @@ struct BundleBuilder {
         let inputs = resources.map(\.standardizedFileURL).filter {
             $0 != infoPlist && seen.insert($0).inserted
         }
-        var shaders: [URL] = []
         for input in inputs {
             let output = localizedResourceDirectory(for: input)
             switch input.pathExtension.lowercased() {
             case "xcassets", "icon":
                 continue
             case "metal" where Metal.isSource(input):
-                shaders.append(input)
+                continue
             case "xcdatamodel", "xcdatamodeld":
                 let ext = input.pathExtension == "xcdatamodeld" ? "momd" : "mom"
                 let destination = output.appending(path: input.deletingPathExtension().lastPathComponent)
@@ -147,11 +157,9 @@ struct BundleBuilder {
             let folder = resourceRoot.appending(path: copy.directory)
             try copyResource(copy.source, to: folder.appending(path: copy.source.lastPathComponent))
         }
-        if !shaders.isEmpty {
-            let destination = resourceRoot.appendingPathComponent("default.metallib")
-            try requireFreeDestination(destination)
-            try Metal.compile(
-                shaders, sdk: sdk, minimumOS: minimumOS, settings: settings, destination: destination, run: run)
+        if let metal {
+            try metal.build(run: run)
+            try copyResource(metal.library, to: resourceRoot.appending(path: metal.library.lastPathComponent))
         }
         if !catalogs.isEmpty { try compileAssetCatalogs() }
     }

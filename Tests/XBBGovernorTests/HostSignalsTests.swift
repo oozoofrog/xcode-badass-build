@@ -5,11 +5,6 @@ import XCTest
 
 /// HOST-DEPENDENT: these cases read the machine that runs them. Every other governor test injects its signals.
 final class HostSignalsTests: XCTestCase {
-    private struct FixedPower: PowerStateSource {
-        let thermal: ThermalLevel
-        let lowPowerMode: Bool
-    }
-
     /// An independent reader: the `sysctl` command instead of `sysctlbyname`.
     private func sysctl(_ name: String) throws -> String {
         let process = Process()
@@ -24,7 +19,7 @@ final class HostSignalsTests: XCTestCase {
     }
 
     func testLiveReaderAgreesWithSysctlAndIsPlausible_hostDependent() throws {
-        let host = LiveHostSignals().snapshot()
+        let host = HostSnapshot.current()
         XCTAssertEqual(String(host.memoryBytes), try sysctl("hw.memsize"))
         XCTAssertEqual(host.memoryBytes, ProcessInfo.processInfo.physicalMemory)
         if let performance = Int(try sysctl("hw.perflevel0.physicalcpu")) {
@@ -46,11 +41,11 @@ final class HostSignalsTests: XCTestCase {
     }
 
     func testReclaimableCountsSpeculativePagesOnce_hostDependent() throws {
-        let (statistics, pageSize) = try XCTUnwrap(LiveHostSignals.virtualMemory())
+        let (statistics, pageSize) = try XCTUnwrap(HostSnapshot.virtualMemory())
         XCTAssertEqual(String(pageSize), try sysctl("hw.pagesize"))
         // The kernel reports speculative pages inside free_count.
         XCTAssertGreaterThanOrEqual(statistics.free_count, statistics.speculative_count)
-        let reclaimable = try XCTUnwrap(LiveHostSignals.reclaimableBytes())
+        let reclaimable = try XCTUnwrap(HostSnapshot.reclaimableBytes())
         XCTAssertEqual(reclaimable % pageSize, 0)
         XCTAssertLessThanOrEqual(reclaimable, ProcessInfo.processInfo.physicalMemory)
     }
@@ -61,20 +56,19 @@ final class HostSignalsTests: XCTestCase {
         try XCTSkipUnless(model == "Mac16,11", "Reference values belong to Mac16,11, this is \(model)")
         try XCTSkipUnless(
             ProcessInfo.processInfo.physicalMemory == 25_769_803_776, "Reference values belong to the 24 GiB model")
-        let host = LiveHostSignals().snapshot()
+        let host = HostSnapshot.current()
         XCTAssertEqual(host.performanceCores, 8)
         XCTAssertEqual(host.efficiencyCores, 4)
         XCTAssertEqual(host.memoryBytes, 25_769_803_776)
         XCTAssertEqual(
-            Budget.compute(host: HostSnapshot(
-                performanceCores: host.performanceCores, efficiencyCores: host.efficiencyCores,
-                memoryBytes: host.memoryBytes, reclaimableBytes: host.memoryBytes)).cap, 12)
+            Budget.compute(
+                host: HostSnapshot(
+                    performanceCores: host.performanceCores, efficiencyCores: host.efficiencyCores,
+                    memoryBytes: host.memoryBytes, reclaimableBytes: host.memoryBytes)
+            ).cap, 12)
     }
 
-    func testPowerStateIsInjectable() {
-        let host = LiveHostSignals(power: FixedPower(thermal: .critical, lowPowerMode: true)).snapshot()
-        XCTAssertEqual(host.thermal, .critical)
-        XCTAssertTrue(host.lowPowerMode)
+    func testThermalStatesKeepTheirOrder() {
         XCTAssertEqual(ThermalLevel(.nominal), .nominal)
         XCTAssertEqual(ThermalLevel(.fair), .fair)
         XCTAssertEqual(ThermalLevel(.serious), .serious)
@@ -82,8 +76,8 @@ final class HostSignalsTests: XCTestCase {
     }
 
     func testUnknownSysctlIsAbsent() {
-        XCTAssertNil(LiveHostSignals.sysctl("xbb.no.such.name", Int32.self))
+        XCTAssertNil(HostSnapshot.sysctl("xbb.no.such.name", Int32.self))
         // A size that does not match the kernel's value is rejected instead of being reinterpreted.
-        XCTAssertNil(LiveHostSignals.sysctl("hw.memsize", Int32.self))
+        XCTAssertNil(HostSnapshot.sysctl("hw.memsize", Int32.self))
     }
 }

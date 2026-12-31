@@ -145,6 +145,16 @@ struct ModernProducts: Sendable, Encodable {
 }
 
 extension Compiler {
+    /// Everything that decides the bytes of a packaged bundle. The settings are part of the resource key.
+    func bundleKey(_ built: PreparedBundle, products: [String: URL], inputs: [URL]) throws -> String {
+        let copies = target.modernProducts?.copies ?? []
+        let plist = [bundle(at: template).sourcePlist].compactMap { $0 }
+        return try digest([
+            built.code.signature, built.resourceKey, built.resources.output, String(describing: copies),
+            fingerprint(copies.compactMap { products[$0.name] } + inputs + plist, links: true),
+        ])
+    }
+
     func installModernProducts(_ products: [String: URL], in app: URL) throws {
         let mac = tools.sdk == .macosx
         let contents = mac ? app.appending(path: "Contents") : app

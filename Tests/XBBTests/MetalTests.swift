@@ -74,17 +74,44 @@ final class MetalTests: XCTestCase {
                     """, to: source)
                 return source
             }
-            let destination = root.appending(path: "default.metallib")
-            try XBB.Metal.compile(
-                sources, sdk: sdk, minimumOS: minimumOS,
-                settings: [
-                    "MTL_HEADER_SEARCH_PATHS": "\"\(headerDirectory.path)\"",
-                    "MTL_PREPROCESSOR_DEFINITIONS": "ADJUSTMENT=4",
-                    "MTL_COMPILER_FLAGS": "-DEXTRA=1",
-                    "MTL_LANGUAGE_REVISION": "Metal31",
-                ],
-                destination: destination, run: runner.run
-            )
+            func metal(_ adjustment: Int) -> XBB.Metal {
+                XBB.Metal(
+                    sources: sources, sdk: sdk, minimumOS: minimumOS,
+                    settings: [
+                        "MTL_HEADER_SEARCH_PATHS": "\"\(headerDirectory.path)\"",
+                        "MTL_PREPROCESSOR_DEFINITIONS": "ADJUSTMENT=\(adjustment)",
+                        "MTL_COMPILER_FLAGS": "-DEXTRA=1",
+                        "MTL_LANGUAGE_REVISION": "Metal31",
+                    ], identity: "tools", root: root, work: root.appending(path: "work"))
+            }
+            var commands = 0
+            func build(_ metal: XBB.Metal) throws -> Int {
+                commands = 0
+                try metal.build {
+                    commands += 1
+                    try runner.run($0, $1)
+                }
+                return commands
+            }
+            let destination = metal(4).library
+            XCTAssertThrowsError(try metal(4).signature())
+            XCTAssertEqual(try build(metal(4)), 3)
+            let first = try metal(4).signature()
+            XCTAssertEqual(try build(metal(4)), 0)
+            // A header is not an input of the target. Only the compiler knows that the shaders read it.
+            try write("#define OFFSET 8", to: headerDirectory.appending(path: "Constants.h"))
+            XCTAssertNotEqual(try metal(4).signature(), first)
+            XCTAssertEqual(try build(metal(4)), 3)
+            XCTAssertEqual(try build(metal(5)), 3)
+            try Data().write(to: destination)
+            XCTAssertEqual(try build(metal(5)), 3)
+            XCTAssertThrowsError(
+                try metal(6).build { tool, arguments in
+                    try runner.run(tool, arguments)
+                    try self.write("#define OFFSET 9", to: headerDirectory.appending(path: "Constants.h"))
+                }
+            ) { XCTAssertEqual("\($0)", "Constants.h changed while building shaders") }
+            XCTAssertEqual(try build(metal(6)), 3)
             try runner.run("/usr/bin/xcrun", ["--sdk", sdk, "metallib", "--app-store-validate", destination.path])
             let bytes = try Data(contentsOf: destination)
             XCTAssertEqual(bytes.prefix(4), Data("MTLB".utf8))

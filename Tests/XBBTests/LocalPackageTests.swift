@@ -449,6 +449,32 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertTrue(result.checks.first?.detail?.contains("standalone host tool Tool") == true, result.review)
     }
 
+    func testOnlyASelfContainedManifestIsReused() throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"]], directories: ["First"])
+        try f.manifest("First", name: "Kit", product: "Support", module: "Utilities")
+        try f.write("main.swift", "print(1)")
+        XCTAssertEqual(try evaluations { XCTAssertEqual(try f.plan().targets[0].name, "Utilities") }, 1)
+        XCTAssertEqual(try evaluations { XCTAssertEqual(try f.plan().targets[0].name, "Utilities") }, 0)
+        try f.manifest("First", name: "Kit", product: "Support", module: "Renamed")
+        XCTAssertEqual(try evaluations { XCTAssertEqual(try f.plan().targets[0].name, "Renamed") }, 1)
+        // The environment is not part of the text, so this manifest is read again for every build.
+        let text = try String(contentsOf: f.root.appending(path: "First/Package.swift"), encoding: .utf8)
+        try f.write("First/Package.swift", text + "\n_ = Context.environment[\"EXAMPLE\"]")
+        for _ in 0..<2 { XCTAssertEqual(try evaluations { _ = try f.plan() }, 1) }
+        try f.write(
+            "First/Package.swift",
+            text.replacingOccurrences(
+                of: "import PackageDescription", with: "import PackageDescription\nimport Foundation"))
+        for _ in 0..<2 { XCTAssertEqual(try evaluations { _ = try f.plan() }, 1) }
+    }
+
+    private func evaluations(_ body: () throws -> Void) throws -> Int {
+        let trace = BuildTrace([])
+        try Runner.$fallbackTrace.withValue(trace) { try body() }
+        return trace.snapshot().0.filter { $0.tool == "swift-package" }.count
+    }
+
     func testPreflightAndInventoryDoNotEvaluateTheLocalManifest() throws {
         let f = try fixture()
         try f.modern(products: [["product-name": "Support"]], directories: ["First"])
