@@ -41,7 +41,9 @@ func buildModern(
         }
         let minimum = platform.minimumOS(settings)
         var visible = Set<URL>()
-        let linked = libraries[target.name] ?? []
+        let linked = (libraries[target.name] ?? []).filter { library in
+            !target.importedPackages.contains { library.binary.lastPathComponent == "lib\($0).a" }
+        }
         // A bare tool has no resource directory of its own. Its package
         // bundles live in the host's Resources folder alongside the app's.
         // Different deployment targets give a shared package distinct work

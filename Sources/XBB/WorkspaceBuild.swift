@@ -69,6 +69,7 @@ extension WorkspaceGraph {
         if try !needsWorkspacePlan(root, options: options) {
             var single = options
             single.project = try project(for: name)
+            single.packageContainer = options.project
             return try await buildSingle(single)
         }
         let selected = try projects[nodes[root].project].object(nodes[root].id)
@@ -104,7 +105,7 @@ extension WorkspaceGraph {
         let dependencies: Set<Int>
         let archives: Set<Int>
         let libraryImports: Set<Int>
-        let compiler: Compiler
+        var compiler: Compiler
         let output: URL
     }
 
@@ -292,6 +293,7 @@ extension WorkspaceGraph {
             var libraryImports = Set<Int>()
             var imports = Set<URL>()
             var runtime = [URL: URL]()
+            var linkedFrameworks = Set<Int>()
             var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
             var plugins = [String: URL]()
@@ -370,6 +372,7 @@ extension WorkspaceGraph {
                         archives.formUnion(child.archives)
                     } else if product.isFramework {
                         let name = child.compiler.product
+                        linkedFrameworks.insert(child.id)
                         runtime[child.output] = child.output.appending(
                             path: sdk == .macosx ? Compiler.hostLibraryName(name) : name)
                     }
@@ -429,6 +432,28 @@ extension WorkspaceGraph {
                 archives.formUnion(links.archives)
                 libraryImports.formUnion(links.archives)
             }
+            func packageModules(in archives: Set<Int>) -> [String: Int] {
+                var result = [String: Int]()
+                for id in archives where jobs[id].node == nil {
+                    result[jobs[id].compiler.settings["PRODUCT_MODULE_NAME"] ?? jobs[id].compiler.target.name] = id
+                }
+                return result
+            }
+            let own = packageModules(in: archives)
+            for id in linkedFrameworks {
+                for (module, provided) in packageModules(in: jobs[id].archives) {
+                    guard let copy = own[module],
+                        jobs[copy].compiler.target.packageManifest == jobs[provided].compiler.target.packageManifest
+                    else { continue }
+                    archives.remove(copy)
+                    jobs[id].compiler.target.sharedPackages.insert(module)
+                }
+            }
+            try LocalPackages.requireSingleCopies(
+                [(target.name, Set(packageModules(in: archives).keys))]
+                    + jobs.filter { runtime[$0.output] != nil }.map {
+                        ($0.compiler.target.name, Set(packageModules(in: $0.archives).keys))
+                    })
             if options.trace != nil { runner.job = jobs.count }
             var compiler = Compiler(
                 target: item, settings: settings, options: local, tools: platform,

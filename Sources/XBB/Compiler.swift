@@ -109,7 +109,7 @@ struct Compiler {
         return true
     }
 
-    let target: BuildTarget
+    var target: BuildTarget
     let settings: [String: String]
     let options: Options
     let tools: Toolchain
@@ -161,7 +161,7 @@ struct Compiler {
             // Keep DWARF in persistent objects. Passing -g to the driver would also run dsymutil.
             args += ["-Xfrontend", "-g"]
         }
-        if let package = settings["XBB_PACKAGE_NAME"] { args += ["-package-name", package] }
+        if let package = settings["SWIFT_PACKAGE_NAME"], !package.isEmpty { args += ["-package-name", package] }
         if settings["ENABLE_TESTABILITY"] == "YES" { args.append("-enable-testing") }
         if settings["SWIFT_TREAT_WARNINGS_AS_ERRORS"] == "YES" { args.append("-warnings-as-errors") }
         if settings["SWIFT_DEFAULT_ACTOR_ISOLATION"] == "MainActor" { args += ["-default-isolation", "MainActor"] }
@@ -328,7 +328,10 @@ struct Compiler {
             var linkage = target.linkage
             for dependency in linkedStaticFrameworks { linkage.merge(dependency.linkage) }
             for library in libraries { linkage.merge(library.linkage) }
-            link += libraries.reversed().map(\.binary.path)
+            for path in libraries.reversed().map(\.binary.path) {
+                let shared = target.sharedPackages.contains { path.hasSuffix("/lib\($0).a") }
+                link += shared ? ["-Xlinker", "-force_load", "-Xlinker", path] : [path]
+            }
             link += binaryLinks.filter { !$0.framework }.flatMap { linkage.file($0.binary) }
             let local = frameworkLinks.map { $0.deletingPathExtension().lastPathComponent }
             let frameworks = Set(linkTargets.flatMap(\.frameworkNames) + libraries.flatMap(\.frameworks) + local)

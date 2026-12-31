@@ -54,6 +54,10 @@ struct BuildTarget: Sendable {
     var resources: [URL]
     var packageResources: LocalPackageResources?
     var packageManifest: URL?
+    /// Package modules that a linked framework already contains. This image only imports them.
+    var importedPackages = Set<String>()
+    /// Package modules that this framework loads completely because its clients use this copy.
+    var sharedPackages = Set<String>()
     var modelVersions: [URL: String] = [:]
     var codegenModels = Set<URL>()
     // A phase-only move changes generated sources even when the package bytes are unchanged.
@@ -103,6 +107,7 @@ struct LocalProduct: Hashable, Sendable {
     // A PBX product without a package ID is resolved by exported product name
     // when manifests can be evaluated, never by project reference order.
     let candidates: [URL]
+    let remotes: [RemotePackage]
     let product: String
     let package: String?
 
@@ -110,8 +115,9 @@ struct LocalProduct: Hashable, Sendable {
         self.init(candidates: [directory], product: product)
     }
 
-    init(candidates: [URL], product: String, package: String? = nil) {
+    init(candidates: [URL] = [], remotes: [RemotePackage] = [], product: String, package: String? = nil) {
         self.candidates = Set(candidates.map(\.standardizedFileURL)).sorted { $0.path < $1.path }
+        self.remotes = remotes
         self.product = product
         self.package = package
     }
@@ -523,12 +529,22 @@ struct Project {
         let product = try dependency.requiredString("productName")
         func directory(_ reference: PBXObject) throws -> URL {
             guard reference.isa == "XCLocalSwiftPackageReference" else {
-                throw ProjectError.unsupported("Remote Swift package product \(product)")
+                throw ProjectError.unsupported("\(reference.isa) for Swift package product \(product)")
             }
             return try inputURL(reference.requiredString("relativePath"), relativeTo: root, settings: settings)
         }
         if let package = try dependency.string("package") {
-            return try LocalProduct(directory: directory(object(package)), product: product)
+            let reference = try object(package)
+            if reference.isa == "XCRemoteSwiftPackageReference" {
+                let location = try reference.requiredString("repositoryURL")
+                guard let fields = reference.fields["requirement"] as? [String: String] else {
+                    throw ProjectError.invalid("Missing version requirement of \(location)")
+                }
+                let requirement = try RemotePackage.requirement(fields, of: location)
+                return LocalProduct(
+                    remotes: [RemotePackage(location: location, requirement: requirement)], product: product)
+            }
+            return try LocalProduct(directory: directory(reference), product: product)
         }
         let references = try project.ids("packageReferences")
         var candidates = try references.map { try object($0) }

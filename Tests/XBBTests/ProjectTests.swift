@@ -428,22 +428,21 @@ final class ProjectTests: XCTestCase {
         }
     }
 
-    func testRejectsRemoteAndDefersUnqualifiedLocalProductsToManifestEvaluation() throws {
+    func testReadsRemoteAndDefersUnqualifiedLocalProductsToManifestEvaluation() throws {
         try fixture(
             appFields: "packageProductDependencies = (dependency);",
             projectFields: "packageReferences = (remote);",
             extraObjects: """
-                remote = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://example.com/remote.git"; };
+                remote = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://example.com/Remote.git";
+                    requirement = { kind = upToNextMinorVersion; minimumVersion = 1.2.0; }; };
                 dependency = { isa = XCSwiftPackageProductDependency; productName = External; package = remote; };
                 """
         ) { project, _ in
-            XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
-                error in
-                guard case ProjectError.unsupported(let detail, _, _) = error else {
-                    return XCTFail("Unexpected error \(error)")
-                }
-                XCTAssertTrue(detail.contains("Remote Swift package product External"))
-            }
+            let app = try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx").last
+            let remote = RemotePackage(
+                location: "https://example.com/Remote.git", requirement: .range("1.2.0", below: "1.3.0"))
+            XCTAssertEqual(remote.identity, "remote")
+            XCTAssertEqual(app?.packages, [LocalProduct(remotes: [remote], product: "External")])
         }
         try fixture(
             appFields: "packageProductDependencies = (dependency);",

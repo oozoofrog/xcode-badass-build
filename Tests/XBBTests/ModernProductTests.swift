@@ -135,6 +135,26 @@ final class ModernProductTests: XCTestCase {
             XCTAssertEqual(
                 try runner.execute(contents.appending(path: "MacOS/helper").path, [], capture: true), "Tool " + tag)
         }
+
+        // The app uses the copy in its framework, even for code that the framework itself does not call.
+        try text.replacingOccurrences(
+            of: #""dependencies":["Helper","Feature"]"#,
+            with: #""dependencies":["Helper","Feature"],"package-product-members":[{"product-name":"Support"}]"#
+        ).write(to: file, atomically: true, encoding: .utf8)
+        try Data("public final class Extra { public init() {}; public let text = \"Extra\" }".utf8).write(
+            to: sources.appending(path: "Extra.swift"))
+        try Data("import Feature\nimport Support\nprint(status() + tag() + Extra().text)".utf8).write(
+            to: root.appending(path: "main.swift"))
+        let app = try await build(options)
+        let contents = app.appending(path: "Contents")
+        let binary = contents.appending(path: "MacOS/Client")
+        XCTAssertEqual(try runner.execute(binary.path, [], capture: true), "TwoTwoExtra")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: contents.appending(path: "Resources/Kit_Support.bundle").path))
+        let descriptor = "_$s7Support5ExtraCMn"
+        let framework = contents.appending(path: "Frameworks/Feature.framework/Feature")
+        XCTAssertTrue(try runner.execute("/usr/bin/nm", ["-U", framework.path], capture: true).contains(descriptor))
+        XCTAssertFalse(try runner.execute("/usr/bin/nm", ["-U", binary.path], capture: true).contains(descriptor))
     }
 
     @MainActor func testToolPackageLivesInHostResourcesAndMayBeSharedWithTheApp() async throws {

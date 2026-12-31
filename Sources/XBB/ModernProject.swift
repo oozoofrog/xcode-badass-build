@@ -332,14 +332,11 @@ struct ModernProject {
             else { throw ProjectError.invalid("Invalid local Swift package in \(name)") }
             return URL(fileURLWithPath: path, isDirectory: true, relativeTo: root).standardizedFileURL
         }
-        guard !local.isEmpty else {
+        let remote = declared.filter { $0["kind"] as? String == "remote" }
+        guard !local.isEmpty || !remote.isEmpty else {
             let products = try declaration(name).packageProducts.joined(separator: ", ")
-            let note = declared.isEmpty ? "" : ". Remote Swift packages are unsupported"
-            throw ProjectError.unsupported(
-                "Unexpanded SwiftPM products in \(name) (project.xcproj): \(products)\(note)")
+            throw ProjectError.unsupported("Unexpanded SwiftPM products in \(name) (project.xcproj): \(products)")
         }
-        let remote = declared.compactMap { ($0["repository"] as? String).flatMap(URL.init(string:)) }
-            .map { $0.deletingPathExtension().lastPathComponent.lowercased() }
         var packages = [LocalProduct]()
         for member in members {
             guard let product = member["product-name"] as? String else { throw ProjectError.invalid(name) }
@@ -355,10 +352,21 @@ struct ModernProject {
             if member["package"] != nil && package?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 throw ProjectError.invalid("Invalid package qualifier for \(product)")
             }
-            if let package, remote.contains(package.lowercased()) {
-                throw ProjectError.unsupported("Remote Swift package product \(product)")
+            let source = remote.first {
+                guard let package, let location = $0["repository"] as? String else { return false }
+                return RemotePackage(location: location).identity == package.lowercased()
             }
-            let reference = LocalProduct(candidates: local, product: product, package: package)
+            let reference: LocalProduct
+            if let source, let location = source["repository"] as? String {
+                guard let fields = source["version"] as? [String: String] else {
+                    throw ProjectError.invalid("Missing version requirement of \(location)")
+                }
+                let requirement = try RemotePackage.requirement(fields, of: location)
+                reference = LocalProduct(
+                    remotes: [RemotePackage(location: location, requirement: requirement)], product: product)
+            } else {
+                reference = LocalProduct(candidates: local, product: product, package: package)
+            }
             if !packages.contains(reference) { packages.append(reference) }
         }
         return (targets, packages)
@@ -472,7 +480,7 @@ struct ModernProject {
 
         static let sourceTypes: Set<String> = ["swift", "m", "mm", "c", "cc", "cpp", "cxx", "s", "S", "metal"]
         static let ignored: Set<String> = [
-            "h", "hh", "hpp", "hxx", "pch", "entitlements", "xcconfig", "md", "docc", "modulemap",
+            "h", "hh", "hpp", "hxx", "pch", "entitlements", "xcconfig", "docc", "modulemap",
         ]
         static let packages: Set<String> = ["xcassets", "icon", "bundle", "mlmodelc"]
 

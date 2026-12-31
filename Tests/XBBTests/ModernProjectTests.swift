@@ -17,13 +17,14 @@ final class ModernProjectTests: XCTestCase {
         XCTAssertEqual(targets[0].settings["PRODUCT_MODULE_NAME"], "Watch_Widget")
         XCTAssertEqual(targets[1].sources.map(\.lastPathComponent), ["Included.swift", "Watch.swift"])
         XCTAssertEqual(targets[2].settings["PRODUCT_BUNDLE_IDENTIFIER"], "example.Phone.debug")
-        XCTAssertEqual(targets[2].resources.map(\.lastPathComponent), ["Assets.xcassets", "sample.jpg"])
+        XCTAssertEqual(
+            targets[2].resources.map(\.lastPathComponent).sorted(), ["Assets.xcassets", "NOTICE.md", "sample.jpg"])
         let added = project.deletingLastPathComponent().appending(path: "Watch/New.swift")
         try Data().write(to: added)
         let release = try ModernProject.load(project, target: "Phone", configuration: "Release", sdk: "iphonesimulator")
         XCTAssertEqual(release[0].sources.map(\.lastPathComponent), ["Included.swift", "New.swift"])
         XCTAssertEqual(release[1].sources.map(\.lastPathComponent), ["Included.swift", "New.swift", "Watch.swift"])
-        XCTAssertEqual(release.last?.resources.map(\.lastPathComponent), ["Assets.xcassets"])
+        XCTAssertEqual(release.last?.resources.map(\.lastPathComponent).sorted(), ["Assets.xcassets", "NOTICE.md"])
     }
 
     func testRejectsUnrecognizedScriptEvenWithKnownName() throws {
@@ -43,7 +44,7 @@ final class ModernProjectTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         for path in [
             "Watch/Watch.swift", "Watch/Included.swift", "Phone/Assets.xcassets/Contents.json",
-            "Phone/Readme.docc/Article.md", "Phone/sample.jpg",
+            "Phone/Readme.docc/Article.md", "Phone/NOTICE.md", "Phone/sample.jpg",
         ] {
             let file = root.appending(path: path)
             try FileManager.default.createDirectory(

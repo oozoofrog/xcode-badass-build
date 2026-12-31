@@ -235,6 +235,16 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertEqual(try runner.execute(binary.path, [], capture: true), "Assets.car")
     }
 
+    @MainActor func testAppTargetUsesItsSwiftPackageName() async throws {
+        let f = try fixture()
+        try f.modern(products: [], directories: [], overrides: ["build-settings": ["SWIFT_PACKAGE_NAME": "Example"]])
+        try f.write("main.swift", "package func answer() -> Int { 42 }\nprint(answer())")
+        let app = try await build(f.options())
+        let runner = Runner(directory: f.root, verbose: false)
+        XCTAssertEqual(
+            try runner.execute(app.appending(path: "Contents/MacOS/Client").path, [], capture: true), "42")
+    }
+
     func testPreflightRejectsNestedCopySymlinksAndModuleCollisions() throws {
         let f = try fixture()
         try f.manifest("First", name: "Kit", product: "Support", module: "Support")
@@ -466,6 +476,82 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertThrowsError(try f.options("build", flags: ["--evaluate-packages"]))
         XCTAssertThrowsError(try f.options("inspect", flags: ["--evaluate-packages"]))
         XCTAssertThrowsError(try Options(["inspect", "--workspace", "A.xcworkspace", "--evaluate-packages"]))
+    }
+
+    @MainActor func testAnAppUsesThePackageCopyInItsFramework() async throws {
+        let f = try fixture()
+        try f.write(
+            "Client.xcworkspace/contents.xcworkspacedata",
+            #"<Workspace><FileRef location="group:App.xcodeproj"/></Workspace>"#)
+        try f.write("main.swift", "import Kit\nimport Model\nprint(value, Sample().value)")
+        try f.write("Kit.swift", "public let value = 1")
+        try f.manifest("First", name: "Shared", product: "Support", module: "Model")
+        try f.write(
+            "First/Sources/Model/Sample.swift", "public final class Sample { public init() {}; public let value = 2 }")
+        func project(second: String = "") throws {
+            try f.write(
+                "App.xcodeproj/project.pbxproj",
+                """
+                { rootObject = p; objects = {
+                    p = { isa = PBXProject; mainGroup = g; targets = (app,kit,twin,shim); buildConfigurationList = list;
+                        packageReferences = (local); };
+                    g = { isa = PBXGroup; };
+                    list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                    debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                        SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 6;
+                        LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+                        PRODUCT_BUNDLE_IDENTIFIER = "org.example.$(TARGET_NAME)"; }; };
+                    app = { isa = PBXNativeTarget; name = Client; productType = "com.apple.product-type.application";
+                        buildConfigurationList = list; buildPhases = (appSrc, link, embed);
+                        packageProductDependencies = (support); };
+                    kit = { isa = PBXNativeTarget; name = Kit; productType = "com.apple.product-type.framework";
+                        buildConfigurationList = list; buildPhases = (kitSrc, kitLink); productReference = product; };
+                    twin = { isa = PBXNativeTarget; name = Twin; productType = "com.apple.product-type.framework";
+                        buildConfigurationList = list; buildPhases = (kitSrc, kitLink); productReference = other; };
+                    shim = { isa = PBXNativeTarget; name = Shim; productType = "com.apple.product-type.library.static";
+                        buildConfigurationList = list; buildPhases = (kitSrc); productReference = archive;
+                        packageProductDependencies = (support); };
+                    local = { isa = XCLocalSwiftPackageReference; relativePath = First; };
+                    support = { isa = XCSwiftPackageProductDependency; productName = Support; };
+                    appSrc = { isa = PBXSourcesBuildPhase; files = (appInput); };
+                    kitSrc = { isa = PBXSourcesBuildPhase; files = (kitInput); };
+                    appInput = { isa = PBXBuildFile; fileRef = main; };
+                    kitInput = { isa = PBXBuildFile; fileRef = source; };
+                    main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+                    source = { isa = PBXFileReference; path = Kit.swift; sourceTree = SOURCE_ROOT; };
+                    product = { isa = PBXFileReference; path = Kit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                    archive = { isa = PBXFileReference; path = libShim.a; sourceTree = BUILT_PRODUCTS_DIR; };
+                    other = { isa = PBXFileReference; path = Twin.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+                    link = { isa = PBXFrameworksBuildPhase; files = (linked\(second)); };
+                    linked = { isa = PBXBuildFile; fileRef = product; };
+                    linkedTwin = { isa = PBXBuildFile; fileRef = other; };
+                    kitLink = { isa = PBXFrameworksBuildPhase; files = (nested); };
+                    nested = { isa = PBXBuildFile; fileRef = archive; };
+                    embed = { isa = PBXCopyFilesBuildPhase; files = (copied, copiedTwin); dstSubfolderSpec = 10; };
+                    copied = { isa = PBXBuildFile; fileRef = product; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
+                    copiedTwin = { isa = PBXBuildFile; fileRef = other; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
+                }; }
+                """)
+        }
+        let runner = Runner(directory: f.root, verbose: false)
+        for (flag, path) in [("--project", "App.xcodeproj"), ("--workspace", "Client.xcworkspace")] {
+            let input = [flag, f.root.appending(path: path).path, "--target", "Client", "--sdk", "iphonesimulator"]
+            try project()
+            let app = try await build(
+                Options(["build"] + input + ["--no-profile", "--build-dir", f.root.appending(path: "out").path]))
+            let copies = try ["Client", "Frameworks/Kit.framework/Kit"].filter {
+                try runner.execute("/usr/bin/nm", ["-U", app.appending(path: $0).path], capture: true)
+                    .contains("_$s5Model6SampleCMn")
+            }
+            XCTAssertEqual(copies, ["Frameworks/Kit.framework/Kit"])
+
+            // The app cannot share one copy if two of its frameworks each have their own.
+            try project(second: ", linkedTwin")
+            let result = try WorkspacePreflight.inspect(
+                Options(["inspect"] + input + ["--preflight", "--evaluate-packages"]))
+            XCTAssertTrue(
+                result.checks.contains { $0.detail?.contains("module Model in both ") == true }, "\(result.checks)")
+        }
     }
 
     @MainActor func testWorkspaceSharesArchivesButInstallsResourcesInBothMacBundles() async throws {

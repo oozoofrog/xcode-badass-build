@@ -44,7 +44,7 @@ struct TrialWorkspace: Sendable {
 
     private enum Revisions: Sendable {
         case files(URL, original: Data, clean: Data, edited: Data)
-        case git(TrialGit, clean: String, edited: String)
+        case git(Git, clean: String, edited: String)
     }
 
     private static let excluded = [".git", ".build", ".xbb", ".xbb-state", "deriveddata"]
@@ -68,7 +68,7 @@ struct TrialWorkspace: Sendable {
         try Self.requireFile([original.lastPathComponent], in: projectRoot, type: .typeDirectory)
 
         let cloneRoot: URL
-        let originalGit = TrialGit(directory: projectRoot)
+        let originalGit = Git(directory: projectRoot)
         var head: String?
         var useSparseCheckout = false
         if requiresGit {
@@ -119,10 +119,10 @@ struct TrialWorkspace: Sendable {
         probe = TrialProbe(kind: kind)
 
         if let head {
-            _ = try TrialGit(directory: scratch).run([
+            _ = try Git(directory: scratch).run([
                 "clone", "--shared", "--local", "--no-checkout", "--quiet", "--", cloneRoot.path, checkout.path,
             ])
-            let git = TrialGit(directory: checkout)
+            let git = Git(directory: checkout)
             try Self.requireIsolatedCheckout(git)
             if useSparseCheckout {
                 let patterns = ["/*"] + [".build", ".xbb", ".xbb-state", "DerivedData"].map { "!**/\($0)/" }
@@ -228,7 +228,7 @@ struct TrialWorkspace: Sendable {
         }
     }
 
-    private static func requireIsolatedCheckout(_ git: TrialGit) throws {
+    private static func requireIsolatedCheckout(_ git: Git) throws {
         let root = git.directory
         guard root.path == root.resolvingSymlinksInPath().path,
             try fileType(root.appendingPathComponent(".git")) == .typeDirectory,
@@ -256,42 +256,5 @@ struct TrialWorkspace: Sendable {
         var data = (try? Data(contentsOf: exclude)) ?? Data()
         data.append(Data("\n.tools/swiftlint/\n".utf8))
         try data.write(to: exclude, options: .atomic)
-    }
-}
-
-private struct TrialGit: Sendable {
-    let directory: URL
-
-    func checkout(_ revision: String) throws {
-        _ = try run(["checkout", "--quiet", "--detach", revision])
-    }
-
-    func requireClean() throws {
-        let status = try run(["status", "--porcelain=v1", "--untracked-files=normal"])
-        guard status.isEmpty else { throw BuildError("Trial requires a clean Git worktree at \(directory.path).") }
-    }
-
-    func run(_ arguments: [String]) throws -> String {
-        let command = Process()
-        command.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        command.currentDirectoryURL = directory
-        var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-        environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
-        environment["GIT_CONFIG_NOSYSTEM"] = "1"
-        environment["GIT_OPTIONAL_LOCKS"] = "0"
-        environment["GIT_TERMINAL_PROMPT"] = "0"
-        command.environment = environment
-        command.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] + arguments
-        let output = Pipe()
-        command.standardOutput = output
-        command.standardError = output
-        try command.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        command.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard command.terminationStatus == 0 else {
-            throw BuildError("Git trial command failed in \(directory.path). \(text)")
-        }
-        return text
     }
 }

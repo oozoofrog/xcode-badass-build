@@ -12,13 +12,28 @@ struct PackageManifest: Decodable {
 
     struct Entry: Decodable {}
     struct Dependency: Decodable {
-        struct Local: Decodable {
-            let identity, path: String
+        struct Source: Decodable {
+            let identity: String
+            /// Nil for a package from source control.
+            let path: String?
             let nameForTargetDependencyResolutionOnly: String?
             struct Trait: Decodable { let name: String }
             let traits: [Trait]?
+            let requirement: Requirement?
         }
-        let fileSystem: [Local]?
+        struct Requirement: Decodable {
+            struct Range: Decodable { let lowerBound, upperBound: String }
+            let range: [Range]?
+            let exact: [String]?
+
+            /// The project may override a branch or commit, so only versions are binding.
+            var versions: RemotePackage.Requirement? {
+                if let range = range?.first { return .range(range.lowerBound, below: range.upperBound) }
+                return exact?.first.map { .exact($0) }
+            }
+        }
+        let fileSystem, sourceControl: [Source]?
+        var sources: [Source] { (fileSystem ?? []) + (sourceControl ?? []) }
     }
     struct Condition: Decodable {
         let platformNames: [String]?
@@ -131,7 +146,7 @@ struct PackageSettings {
             "PLATFORM_NAME": sdk.rawValue, sdk.platform.deployment: minimumOS,
         ]
         if target.packageAccess != false {
-            values["XBB_PACKAGE_NAME"] = directory.lastPathComponent.replacingOccurrences(
+            values["SWIFT_PACKAGE_NAME"] = directory.lastPathComponent.replacingOccurrences(
                 of: "[^a-zA-Z0-9_]", with: "_", options: .regularExpression)
         }
         var conditions = ["SWIFT_PACKAGE"] + (debug ? ["DEBUG"] : [])

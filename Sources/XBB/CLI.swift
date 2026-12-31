@@ -68,7 +68,8 @@ struct Options {
         (--rounds 1 or 2) is diagnostic only. Manual build options bypass stored tuning.
         --check-load excludes whole rounds with other detected builds or unavailable samples.
         --preflight --to exports anonymized checks and an inventory without running project scripts.
-        --evaluate-packages runs trusted local SwiftPM manifests during preflight.
+        --evaluate-packages runs trusted SwiftPM manifests during preflight.
+        Remote packages use the commits in Xcode's Package.resolved. XBB never selects a version.
         Only build trusted projects. Export contains timing and anonymized graph data.
         --allow-scripts runs project shell phases with your user privileges.
         """
@@ -80,6 +81,8 @@ struct Options {
     let evaluatePackages: Bool
     let checkLoad: Bool
     var project: URL
+    /// The workspace that owns Package.resolved when its project is built alone.
+    var packageContainer: URL?
     var target: String?
     let configuration: String
     let overrides: [String: String]

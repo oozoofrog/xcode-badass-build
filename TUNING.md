@@ -78,7 +78,7 @@ xbb inspect "${ws[@]}" --target Client --preflight --summary-only > plan.share.j
 xbb review --report plan.share.json
 ```
 
-로컬 패키지 때문에 `packages` 단계에서 멈췄다면 프로젝트와 패키지를 신뢰할 수 있는지 확인한다. `--evaluate-packages`를 추가하면 XBB가 `swift-package dump-package`로 로컬 매니페스트를 실행한다. 원격 의존성은 가져오지 않는다. 이 검사는 앱을 컴파일하거나 프로젝트 스크립트를 실행하지 않는다.
+패키지 때문에 `packages` 단계에서 멈췄다면 프로젝트와 패키지를 신뢰할 수 있는지 확인한다. `--evaluate-packages`를 추가하면 XBB가 `swift-package dump-package`로 매니페스트를 실행한다. 원격 패키지는 `Package.resolved`의 커밋을 임시 폴더에 받아 검사하고, 검사가 끝나면 지운다. 이 검사는 앱을 컴파일하거나 프로젝트 스크립트를 실행하지 않는다.
 
 ```bash
 xbb inspect "${ws[@]}" --target Client --preflight --evaluate-packages

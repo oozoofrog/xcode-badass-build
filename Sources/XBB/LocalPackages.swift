@@ -1,12 +1,14 @@
 import Foundation
 
-/// SwiftPM evaluates local manifests only. Only reachable, static Swift products
-/// enter the same dependency graph as the Xcode targets that consume them.
+/// SwiftPM evaluates manifests only. Remote packages come from the commits in Package.resolved.
+/// Only reachable, static Swift products enter the same dependency graph as the Xcode targets
+/// that consume them.
 final class LocalPackages {
     let tools: Toolchain
     let runner: Runner
     let scratch: URL
     let options: Options
+    private let remotes: RemotePackages
     private var manifests = [URL: PackageManifest]()
     private var owners = [LocalProduct: URL]()
     private var platforms: [SDK: Toolchain]
@@ -14,15 +16,23 @@ final class LocalPackages {
     init(tools: Toolchain, runner: Runner, scratch: URL, options: Options) {
         self.tools = tools
         self.runner = runner
-        self.scratch = scratch
+        // Preflight leaves nothing behind. Keep its checkouts while the planner reads them.
+        self.scratch =
+            options.preflight ? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) : scratch
         self.options = options
+        self.remotes = RemotePackages(
+            project: options.packageContainer ?? options.project, directory: self.scratch.appending(path: "checkouts"))
         self.platforms = [tools.sdk: tools]
+    }
+
+    deinit {
+        if options.preflight { try? FileManager.default.removeItem(at: scratch) }
     }
 
     static var deferred: ProjectError {
         .unsupported(
             "Preflight does not evaluate SwiftPM manifests by default. "
-                + "Use --evaluate-packages for trusted local packages or inspect --project to expand products.")
+                + "Use --evaluate-packages for trusted packages or inspect --project to expand products.")
     }
 
     private struct Destination: Hashable {
@@ -39,9 +49,6 @@ final class LocalPackages {
     func expand(_ targets: [BuildTarget], context: PlanContext? = nil) throws -> [BuildTarget] {
         guard targets.contains(where: { !$0.packages.isEmpty }) else { return targets }
         if options.preflight && !options.evaluatePackages { throw Self.deferred }
-        let temporary =
-            options.preflight ? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) : nil
-        defer { if let temporary { try? FileManager.default.removeItem(at: temporary) } }
         var graph = [BuildTarget]()
         var names = Set(targets.map(\.name))
         var origins = [String: Module]()
@@ -55,7 +62,7 @@ final class LocalPackages {
             guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
             else { throw BuildError("Package.swift missing in \(directory.path)") }
             let args = [
-                "--package-path", directory.path, "--scratch-path", (temporary ?? scratch).path, "dump-package",
+                "--package-path", directory.path, "--scratch-path", scratch.path, "dump-package",
             ]
             let json = try runner.execute(
                 tools.bin.appendingPathComponent("swift-package").path, args, capture: true,
@@ -67,16 +74,21 @@ final class LocalPackages {
 
         func owner(of reference: LocalProduct) throws -> URL {
             if let cached = owners[reference] { return cached }
-            let candidates = Set(reference.candidates.map { $0.resolvingSymlinksInPath().standardizedFileURL })
-            let matches = try candidates.sorted { $0.path < $1.path }.filter { directory in
-                let value = try manifest(at: directory)
-                if let qualifier = reference.package?.lowercased(),
-                    ![directory.lastPathComponent.lowercased(), value.name.lowercased()].contains(qualifier)
-                {
-                    return false
+            func packages(in directories: [URL]) throws -> [URL] {
+                let candidates = Set(directories.map { $0.resolvingSymlinksInPath().standardizedFileURL })
+                return try candidates.sorted { $0.path < $1.path }.filter { directory in
+                    let value = try manifest(at: directory)
+                    if let qualifier = reference.package?.lowercased(),
+                        ![directory.lastPathComponent.lowercased(), value.name.lowercased()].contains(qualifier)
+                    {
+                        return false
+                    }
+                    return value.products.contains { $0.name == reference.product }
                 }
-                return value.products.contains { $0.name == reference.product }
             }
+            // An unused remote dependency of a local package needs no pin.
+            var matches = try packages(in: reference.candidates)
+            if matches.isEmpty { matches = try packages(in: reference.remotes.map(remotes.checkout)) }
             guard let directory = matches.first, matches.count == 1 else {
                 let reason = matches.isEmpty ? "No local owner" : "Ambiguous local owners"
                 let paths = matches.map(\.path).joined(separator: ", ")
@@ -121,21 +133,24 @@ final class LocalPackages {
                 {
                     resolved = [try visit(Module(directory: directory, name: edge.name, destination: destination))]
                 } else {
-                    let local = manifest.dependencies.flatMap { $0.fileSystem ?? [] }.filter { package in
+                    let sources = manifest.dependencies.flatMap(\.sources).filter { package in
                         guard let qualifier = edge.package?.lowercased() else { return true }
                         return (package.nameForTargetDependencyResolutionOnly ?? package.identity).lowercased()
                             == qualifier
                     }
-                    guard !local.isEmpty else {
-                        throw BuildError("Remote or unresolved Swift package product \(edge.name) in \(name)")
+                    guard !sources.isEmpty else {
+                        throw BuildError("Unresolved Swift package product \(edge.name) in \(name)")
                     }
-                    let directories = try local.map { package -> URL in
-                        guard package.traits?.contains(where: { $0.name != "default" }) != true else {
-                            throw BuildError("Unsupported dependency traits for \(edge.name)")
-                        }
-                        return URL(fileURLWithPath: package.path, isDirectory: true, relativeTo: directory)
+                    guard !sources.contains(where: { $0.traits?.contains { $0.name != "default" } == true }) else {
+                        throw BuildError("Unsupported dependency traits for \(edge.name)")
                     }
-                    resolved = try resolve(LocalProduct(candidates: directories, product: edge.name), for: destination)
+                    let reference = LocalProduct(
+                        candidates: sources.compactMap(\.path).map {
+                            URL(fileURLWithPath: $0, isDirectory: true, relativeTo: directory)
+                        },
+                        remotes: sources.filter { $0.path == nil }.map { RemotePackage($0) },
+                        product: edge.name)
+                    resolved = try resolve(reference, for: destination)
                 }
                 for dependency in resolved where !dependencies.contains(dependency) { dependencies.append(dependency) }
             }
@@ -188,9 +203,45 @@ final class LocalPackages {
             target.packages = []
             consumers.append(target)
         }
-        let result = graph + consumers
-        _ = try BuildTarget.libraryClosures(result)
-        return result
+        let closures = try BuildTarget.libraryClosures(graph + consumers)
+        let modules = Dictionary(uniqueKeysWithValues: graph.map { ($0.name, $0.settings["PRODUCT_MODULE_NAME"]) })
+        var contents = [String: Set<String>]()
+        for index in consumers.indices {
+            let consumer = consumers[index]
+            let own = Set((closures[consumer.name] ?? []).compactMap { modules[$0] ?? nil })
+            let links = Set(consumer.modernProducts?.links ?? [])
+            for other in consumers.indices where links.contains(consumers[other].name) {
+                let shared = own.intersection(contents[consumers[other].name] ?? [])
+                consumers[other].sharedPackages.formUnion(shared)
+                consumers[index].importedPackages.formUnion(shared)
+            }
+            contents[consumer.name] = own.subtracting(consumers[index].importedPackages)
+        }
+        for consumer in consumers {
+            var images = [consumer.name]
+            var pending = consumer.modernProducts?.links ?? []
+            while let name = pending.popLast() {
+                guard !images.contains(name) else { continue }
+                images.append(name)
+                pending += consumers.first { $0.name == name }?.modernProducts?.links ?? []
+            }
+            try Self.requireSingleCopies(images.map { ($0, contents[$0] ?? []) })
+        }
+        return graph + consumers
+    }
+
+    /// One process must not load a package twice. Each copy would have its own types and static state.
+    /// Xcode makes a dynamic framework of a shared package. XBB lets an image use the copy in a framework
+    /// that it links. It refuses the images that still have a copy each.
+    static func requireSingleCopies(_ images: [(name: String, modules: Set<String>)]) throws {
+        var owners = [String: String]()
+        for image in images {
+            for module in image.modules.sorted() {
+                guard let other = owners.updateValue(image.name, forKey: module) else { continue }
+                throw ProjectError.unsupported(
+                    "Swift package module \(module) in both \(other) and \(image.name) in one process")
+            }
+        }
     }
 
     private func validate(_ manifest: PackageManifest, for destination: Destination) throws {
