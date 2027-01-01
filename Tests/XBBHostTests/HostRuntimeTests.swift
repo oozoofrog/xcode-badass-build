@@ -507,7 +507,14 @@ final class HostRuntimeTests: RuntimeTestCase {
     }
 
     func testStall4SessionAllowsSameSeatSwiftBuildAndReportsStatus() throws {
-        try script("xcodebuild", "echo ready; exec /bin/sleep 1.5")
+        // Keep the session alive until the assertions finish, even on a busy host.
+        let hold = path("xcodebuild.hold")
+        try script("xcodebuild", """
+        parent=$PPID
+        : > "$0.hold" || exit 1
+        echo ready
+        while [ -f "$0.hold" ] && kill -0 "$parent" 2>/dev/null; do sleep 0.02; done
+        """)
         try script("swift", "echo swift")
         let first = try session("p")
         defer { first.stop() }
@@ -520,12 +527,15 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(decoded.sessions.first?.destination, "Y")
         let swift = try start(["--seat", "lane", "swift", "s", "--", "build"])
         XCTAssertEqual(swift.finish(), 0, swift.stderr)
+        XCTAssertEqual(swift.stdout, Data("swift\n".utf8))
         XCTAssertTrue(first.process.isRunning)
+        try FileManager.default.removeItem(atPath: hold)
         XCTAssertEqual(first.finish(), 0)
         let optOut = try session("p", env: ["XBB_SESSION_LOCK": "seat"])
         defer { optOut.stop() }
         try waitUntil { !optOut.stdout.isEmpty }
         XCTAssertTrue(LockManager.isSeatLockHeld(config: config, seat: "lane").held)
+        try FileManager.default.removeItem(atPath: hold)
         XCTAssertEqual(optOut.finish(), 0)
     }
 
