@@ -457,7 +457,8 @@ struct ModernProject {
                     supported.isEmpty || supported.contains(Substring($0.rawValue))
                 } ?? false
             throw ProjectError.unsupported(
-                "SDK \(declared) for destination \(platform)", request: !embedded && alternative ? .destination : nil)
+                "SDK \(declared) for destination \(platform)",
+                request: !embedded && alternative && !supported.contains(Substring(platform)) ? .destination : nil)
         }
         resolver.assign(.scalar(platform), to: "SDKROOT")
         resolver.assign(.scalar(platform), to: "PLATFORM_NAME")

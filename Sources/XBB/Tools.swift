@@ -91,6 +91,9 @@ struct Runner: Sendable {
 }
 
 struct Toolchain {
+    static let searchEnvironment = [
+        "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "LIBRARY_PATH",
+    ]
     let sdk: SDK
     let root: String
     let version: String
@@ -145,9 +148,7 @@ struct Toolchain {
             return "\(url.path):\(attrs[.modificationDate] ?? ""):\(attrs[.size] ?? "")"
         }
         let env = ProcessInfo.processInfo.environment
-        let keys = [
-            "DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "CPATH", "LIBRARY_PATH", "SWIFT_EXEC", "CPLUS_INCLUDE_PATH",
-        ]
+        let keys = ["DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "SWIFT_EXEC"] + Self.searchEnvironment
         guard let executable = Bundle.main.executableURL else { throw BuildError("Cannot locate xbb executable") }
         identity = try digest(
             stamps + [fingerprint([settings, executable.resolvingSymlinksInPath()])] + keys.map { env[$0] ?? "" })

@@ -5,6 +5,19 @@ import XCTest
 @testable import XBB
 
 final class SwiftArchiveTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        // xcrun injects CPATH and LIBRARY_PATH into the XCTest host. Exercise
+        // a directly invoked xbb and test explicit search paths separately.
+        let environment = ProcessInfo.processInfo.environment
+        for key in Toolchain.searchEnvironment {
+            if let value = environment[key] {
+                unsetenv(key)
+                addTeardownBlock { setenv(key, value, 1) }
+            }
+        }
+    }
+
     private func fixture() throws -> URL {
         let files = FileManager.default
         let parent = URL(fileURLWithPath: Paths.realpathOrStandardized(files.temporaryDirectory.path))
@@ -26,6 +39,10 @@ final class SwiftArchiveTests: XCTestCase {
             return try SwiftArchive(settings: settings.merging(overrides) { _, new in new }, flags: flags)
         }
         let first = try XCTUnwrap(snapshot())
+        for name in ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "LIBRARY_PATH"] {
+            let settings = ["SWIFT_INCLUDE_PATHS": path, "LIBRARY_SEARCH_PATHS": path]
+            XCTAssertNil(try SwiftArchive(settings: settings, flags: ["-lSupport"], environment: [name: "/extra"]))
+        }
         XCTAssertEqual(try snapshot(["-lSupport", "-Wl,-export_dynamic"]), first)
         for flags in [[], ["-l"], ["-lOther"], ["-l../Support"], ["-lSupport", "-ObjC"], ["-lSupport", "-lSupport"]] {
             XCTAssertNil(try snapshot(flags))
@@ -74,6 +91,36 @@ final class SwiftArchiveTests: XCTestCase {
         XCTAssertNotEqual(before.key, try snapshot()?.key)
         try Data("!<thin>\n".utf8).write(to: first.binary)
         XCTAssertNil(try snapshot())
+    }
+
+    func testLinkerRuntimeNamesRequireLoadedSDKStubs() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sdk = root.appending(path: "Platform.sdk")
+        try mkdir(sdk)
+        let stub = sdk.appending(path: "Shared.tbd")
+        let outside = root.appending(path: "Elsewhere.tbd")
+        let system = "/usr/lib/system/libSample.dylib"
+        let framework = "/System/Library/PrivateFrameworks/Kit.framework/Kit"
+        let header = "--- !tapi-tbd\ntbd-version:     4\n"
+        let data = Data("\(header)install-name:    '\(system)'\n\(header)install-name: '\(framework)'\n...\n".utf8)
+        try data.write(to: stub)
+        try data.write(to: outside)
+        func matches(_ names: Set<String>, _ path: URL) throws -> Bool {
+            try SwiftArchive.sdkInstallNames(names, linked: [path.path], sdk: sdk.path)
+        }
+        XCTAssertTrue(try matches([system, framework], stub))
+        XCTAssertFalse(try matches([system, "/usr/lib/system/libUnknown.dylib"], stub))
+        XCTAssertFalse(try matches([framework], outside))
+        let link = sdk.appending(path: "Link.tbd")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        XCTAssertFalse(try matches([framework], link))
+        for line in [
+            "libraries: [ '\(framework)' ]", "install-name: '\(framework)More'", "install-name: \(framework)",
+        ] {
+            try Data("\(header)\(line)\n".utf8).write(to: stub)
+            XCTAssertFalse(try matches([framework], stub))
+        }
     }
 
     func testBothCompilerAndLinkerMustAccountForEveryExternalInput() throws {
@@ -179,6 +226,8 @@ final class SwiftArchiveTests: XCTestCase {
         """.write(to: project.appending(path: "project.xcproj"), atomically: true, encoding: .utf8)
         let out = root.appending(path: "out")
         var options = try Options(["build", "--project", project.path, "--build-dir", out.path, "--no-profile"])
+        let graph = try TuningGraph(options, scratch: root.appending(path: "scratch"))
+        let baseline = try graph.inputDigest()
         func run(_ expected: Int, reuse: Bool, line: UInt = #line) async throws {
             let trace = BuildTrace(["Client"])
             options.trace = trace
@@ -198,6 +247,7 @@ final class SwiftArchiveTests: XCTestCase {
         try Data("damaged".utf8).write(to: out.appending(path: object))
         try await run(13, reuse: false)
         try library(23, emitModule: false)
+        XCTAssertNotEqual(try graph.inputDigest(), baseline)
         try await run(24, reuse: false)
         try await run(24, reuse: true)
         try Data("func offset() -> Int { 3 }".utf8).write(to: other)

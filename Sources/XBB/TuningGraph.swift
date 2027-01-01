@@ -258,6 +258,16 @@ struct TuningGraph {
             }
             inputs.formUnion(target.headers.map(\.source))
             inputs.formUnion(target.binaryLinks.map(\.container))
+            // An isolated tuning copy must contain the same prebuilt modules.
+            // relative(_:) below rejects archives outside the project root.
+            if let includes = target.settings["SWIFT_INCLUDE_PATHS"], !includes.isEmpty,
+                let libraries = target.settings["LIBRARY_SEARCH_PATHS"], !libraries.isEmpty
+            {
+                let shared = try Set(words(includes)).intersection(words(libraries))
+                for path in shared where path.hasPrefix("/") {
+                    inputs.insert(URL(fileURLWithPath: path, isDirectory: true))
+                }
+            }
             for key in ["OTHER_SWIFT_FLAGS", "OTHER_CFLAGS", "OTHER_CPLUSPLUSFLAGS"] {
                 for flag in try words(target.settings[key] ?? "") where flag.hasPrefix(ModuleMaps.prefix) {
                     inputs.insert(ModuleMaps.file(flag, relativeTo: base))

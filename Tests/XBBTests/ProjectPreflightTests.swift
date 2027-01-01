@@ -276,6 +276,7 @@ final class ProjectPreflightTests: XCTestCase {
         for (settings, actionable) in [
             (["SDKROOT": "macosx"], true),
             (["SDKROOT": "auto", "SUPPORTED_PLATFORMS": "macosx"], true),
+            (["SDKROOT": "macosx", "SUPPORTED_PLATFORMS": "macosx iphonesimulator"], false),
             (["SDKROOT": "auto", "SUPPORTED_PLATFORMS": "iphoneos"], false),
             (["SDKROOT": "driverkit"], false),
         ] {
@@ -327,6 +328,19 @@ final class ProjectPreflightTests: XCTestCase {
                 XCTAssertTrue(report.checks.contains { $0.detail?.contains("Incompatible SDK") == true }, report.review)
                 XCTAssertEqual(NativeResult(preflight: report).code, 64, report.review)
                 XCTAssertTrue(NativeResult(preflight: report).line.hasSuffix("reason=destination"))
+            }
+            if sdk == "iphoneos" {
+                let multiple = pbx.replacingOccurrences(
+                    of: "SDKROOT = iphoneos;",
+                    with:
+                        #"SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator watchos watchsimulator";"#
+                )
+                try Data(multiple.utf8).write(to: project.appending(path: "project.pbxproj"))
+                for url in [project, workspace] {
+                    let args = arguments(url).map { $0 == "iphonesimulator" ? "watchsimulator" : $0 }
+                    let report = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + args))
+                    XCTAssertEqual(NativeResult(preflight: report), .unsupported, report.review)
+                }
             }
             if sdk == "macosx" {
                 for fix in ["SDKROOT = auto;", #"SDKROOT = macosx; SUPPORTED_PLATFORMS = "macosx iphonesimulator";"#] {

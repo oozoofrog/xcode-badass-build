@@ -493,7 +493,8 @@ struct Project {
                 let alternative =
                     destination.map { supported.isEmpty || supported.contains(Substring($0.rawValue)) } ?? false
                 throw ProjectError.unsupported(
-                    "Incompatible SDK \(sdk) for \(target.name)", request: selected && alternative ? .destination : nil)
+                    "Incompatible SDK \(sdk) for \(target.name)",
+                    request: selected && alternative && !supported.contains(Substring(sdk)) ? .destination : nil)
             }
         }
         resolver.assign(.scalar(sdkRoot ?? sdk), to: "SDKROOT")

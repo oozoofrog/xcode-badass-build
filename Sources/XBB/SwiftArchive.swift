@@ -11,9 +11,15 @@ struct SwiftArchive: Equatable {
     let key: String
     private let platformMacros: Set<String>
 
-    init?(settings: [String: String], flags: [String], sdkRoot: String? = nil) throws {
+    init?(
+        settings: [String: String], flags: [String], sdkRoot: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws {
         guard flags.count == 1 || (flags.count == 2 && flags[1] == "-Wl,-export_dynamic"),
             let flag = flags.first, flag.wholeMatch(of: /-l[A-Za-z_][A-Za-z0-9_]*/) != nil,
+            Toolchain.searchEnvironment.allSatisfy({
+                (environment[$0] ?? "").isEmpty
+            }),
             (settings["HEADER_SEARCH_PATHS"] ?? "").isEmpty,
             (settings["SWIFT_OBJC_BRIDGING_HEADER"] ?? "").isEmpty,
             let path = settings["SWIFT_INCLUDE_PATHS"], let link = settings["LIBRARY_SEARCH_PATHS"]
@@ -146,6 +152,39 @@ struct SwiftArchive: Equatable {
         let known =
             objectPaths
             .union([binary.path, module.path]).union(libraries.map { $0.binary.path })
-        return linked.allSatisfy { known.contains($0) || system($0) }
+        let unresolved = Set(linked.filter { !known.contains($0) && !system($0) })
+        return try Self.sdkInstallNames(unresolved, linked: linked, sdk: tools.root)
+    }
+
+    // ld records the install names of sublibraries contained in SDK stubs
+    // as absolute runtime paths. Require a declaration in a stub ld loaded.
+    static func sdkInstallNames(_ paths: Set<String>, linked: [String], sdk: String) throws -> Bool {
+        if paths.isEmpty { return true }
+        guard
+            paths.allSatisfy({
+                ($0.hasPrefix("/usr/lib/system/") || $0.hasPrefix("/System/Library/")) && !$0.contains("/../")
+            })
+        else { return false }
+        var missing = paths
+        let canonicalSDK = Paths.realpathOrStandardized(sdk) + "/"
+        let marker = Data("\ninstall-name:".utf8)
+        for path in linked where path.hasPrefix(sdk + "/") && path.hasSuffix(".tbd") && !path.contains("/../") {
+            let file = URL(fileURLWithPath: path)
+            guard Paths.realpathOrStandardized(path).hasPrefix(canonicalSDK) else { continue }
+            let data = try Data(contentsOf: file, options: .mappedIfSafe)
+            guard data.starts(with: "--- !tapi-tbd\n".utf8) else { continue }
+            var start = data.startIndex
+            while let match = data.range(of: marker, in: start..<data.endIndex) {
+                let line = data[match.upperBound...].prefix(1024)
+                guard let end = line.firstIndex(of: 10) else { break }
+                let value = String(decoding: line[..<end], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                if value.hasPrefix("'"), value.hasSuffix("'") {
+                    missing.remove(String(value.dropFirst().dropLast()))
+                    if missing.isEmpty { return true }
+                }
+                start = end
+            }
+        }
+        return false
     }
 }
