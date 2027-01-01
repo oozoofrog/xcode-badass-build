@@ -596,6 +596,47 @@ final class LocalPackageTests: XCTestCase {
         return trace.snapshot().0.filter { $0.tool == "swift-package" }.count
     }
 
+    func testRestoringAManifestDuringEvaluationDoesNotPublishTheWrongAnswer() throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"]], directories: ["First"])
+        try f.manifest("First", name: "Kit", product: "Support", module: "Utilities")
+        try f.write("main.swift", "print(1)")
+        let tools = try f.plan().tools
+        let bin = f.root.appending(path: "bin")
+        try f.write(
+            "bin/swift-package",
+            #"""
+            #!/bin/sh
+            set -eu
+            [ "$1" = "--package-path" ]
+            mv "$2/Package.swift" "$2/old"
+            sed 's/Support/Other/g' "$2/old" > "$2/Package.swift"
+            /usr/bin/xcrun swift-package "$@"
+            mv "$2/old" "$2/Package.swift"
+            """#)
+        let files = FileManager.default
+        let command = bin.appending(path: "swift-package")
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: command.path)
+        for name in ["swift-frontend", "clang", "ld"] {
+            try files.createSymbolicLink(
+                at: bin.appending(path: name), withDestinationURL: tools.bin.appending(path: name))
+        }
+        let runner = Runner(directory: f.root, verbose: false)
+        let scratch = f.root.appending(path: "output")
+        let resolver = LocalPackages(
+            tools: try Toolchain(.macosx, bin: bin, runner: runner), runner: runner, scratch: scratch,
+            options: try f.options())
+        let client = BuildTarget(
+            name: "Client", settings: ["MACOSX_DEPLOYMENT_TARGET": "14.0"], sources: [], resources: [],
+            frameworks: [], dependencies: [],
+            packages: [LocalProduct(candidates: [f.root.appending(path: "First")], product: "Support")], isApp: true)
+        XCTAssertThrowsError(try resolver.expand([client])) { error in
+            XCTAssertTrue(String(describing: error).contains("manifest changed during evaluation"), "\(error)")
+        }
+        let names = (try? files.contentsOfDirectory(atPath: scratch.path)) ?? []
+        XCTAssertFalse(names.contains { $0.hasSuffix(".manifest.json") })
+    }
+
     @MainActor func testTrustedPreflightOnlyReadsAnIdleBuildsMatchingManifest() async throws {
         let f = try fixture()
         try f.modern(products: [["product-name": "Support"]], directories: ["First"])
@@ -627,6 +668,24 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
         XCTAssertEqual(try count(), 1)
         XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertEqual(try count(), 0)
+        let purpose = open(request.output.appending(path: ".eyebuild.lock").path, O_RDWR | O_CREAT | O_EXCL, 0o600)
+        XCTAssertGreaterThanOrEqual(purpose, 0)
+        defer { close(purpose) }
+        XCTAssertEqual(flock(purpose, LOCK_EX | LOCK_NB), 0)
+        XCTAssertEqual(try count(), 1)
+        XCTAssertEqual(flock(purpose, LOCK_UN), 0)
+        do {
+            let packages = LocalPackages(
+                tools: try f.plan().tools, runner: Runner(directory: f.root, verbose: false),
+                scratch: manifests, options: request)
+            withExtendedLifetime(packages) {
+                XCTAssertEqual(flock(purpose, LOCK_EX | LOCK_NB), -1)
+                XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), -1)
+            }
+        }
+        XCTAssertEqual(flock(purpose, LOCK_EX | LOCK_NB), 0)
+        XCTAssertEqual(flock(purpose, LOCK_UN), 0)
         XCTAssertEqual(try count(), 0)
         try f.manifest("First", name: "Kit", product: "Support", module: "Renamed")
         XCTAssertEqual(try count(), 1)

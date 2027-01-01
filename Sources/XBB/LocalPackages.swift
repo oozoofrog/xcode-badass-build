@@ -10,7 +10,7 @@ final class LocalPackages {
     let scratch: URL
     let options: Options
     private let remotes: RemotePackages
-    private let prior: (folder: URL, lock: Int32)?
+    private let prior: (folder: URL, locks: [FileHandle])?
     private var manifests = [URL: PackageManifest]()
     private var owners = [LocalProduct: URL]()
     private var platforms: [SDK: Toolchain]
@@ -30,25 +30,32 @@ final class LocalPackages {
     }
 
     // A trusted preflight can read an idle build, but never waits for one or
-    // creates its state. Keep withWorkspace's directory lock until planning ends.
-    private static func borrow(_ folder: URL, for options: Options) -> (URL, Int32)? {
+    // creates its state. Lock in withWorkspace's order so cleanup also sees us.
+    private static func borrow(_ folder: URL, for options: Options) -> (URL, [FileHandle])? {
         guard options.preflight, options.evaluatePackages else { return nil }
         let state = stateDirectory(for: options.output)
         guard folder.path.hasPrefix(state.path + "/"), folder.lastPathComponent == "manifests" else { return nil }
-        let fd = open(state.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-        guard fd >= 0 else { return nil }
-        var opened = stat()
+        var locks = [FileHandle]()
+        let purpose = options.output.appending(path: ".eyebuild.lock")
+        for path in [purpose, state] {
+            let directory = path == state
+            let fd = open(path.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (directory ? O_DIRECTORY : 0))
+            if fd < 0, !directory, errno == ENOENT { continue }  // Custom output.
+            guard fd >= 0 else { return nil }
+            locks.append(FileHandle(fileDescriptor: fd, closeOnDealloc: true))
+            var opened = stat()
+            var current = stat()
+            guard fstat(fd, &opened) == 0, opened.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
+                flock(fd, LOCK_SH | LOCK_NB) == 0, lstat(path.path, &current) == 0,
+                opened.st_dev == current.st_dev, opened.st_ino == current.st_ino
+            else { return nil }
+        }
         var current = stat()
         let expected = state.resolvingSymlinksInPath().path + folder.path.dropFirst(state.path.count)
-        guard flock(fd, LOCK_SH | LOCK_NB) == 0, fstat(fd, &opened) == 0, lstat(state.path, &current) == 0,
-            opened.st_dev == current.st_dev, opened.st_ino == current.st_ino,
-            lstat(folder.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
+        guard lstat(folder.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
             folder.resolvingSymlinksInPath().path == expected
-        else {
-            close(fd)
-            return nil
-        }
-        return (URL(fileURLWithPath: expected, isDirectory: true), fd)
+        else { return nil }
+        return (URL(fileURLWithPath: expected, isDirectory: true), locks)
     }
 
     init(tools: Toolchain, runner: Runner, scratch: URL, options: Options, modernTargets: [BuildTarget]? = nil) {
@@ -78,7 +85,6 @@ final class LocalPackages {
     }
 
     deinit {
-        if let prior { close(prior.lock) }
         if options.preflight { try? FileManager.default.removeItem(at: scratch) }
     }
 
@@ -111,7 +117,7 @@ final class LocalPackages {
         var binaryTargets = [Module: BinarySlice]()
         let debug = options.configuration == "Debug"
 
-        func manifestKey(at directory: URL) throws -> String? {
+        func manifestInput(at directory: URL) throws -> (key: String, stamps: [String])? {
             let file = directory.appending(path: "Package.swift")
             guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
             else { throw BuildError("Package.swift missing in \(directory.path)", result: .project) }
@@ -121,16 +127,19 @@ final class LocalPackages {
                 .filter { $0.lastPathComponent.hasPrefix("Package") && $0.pathExtension == "swift" }
                 .sorted { $0.path < $1.path }
             var inputs = [tools.identity, directory.path]
+            var stamps = [String]()
             for source in files {
                 var info = stat()
                 guard lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+                let changed = info.st_ctimespec
+                stamps.append("\(info.st_dev):\(info.st_ino):\(changed.tv_sec):\(changed.tv_nsec)")
                 let text = try String(contentsOf: source, encoding: .utf8)
                 guard !text.contains("Context"), !text.contains("CommandLine"),
                     !text.replacing(/\bimport\s+PackageDescription\b/, with: "").contains(/\bimport\b/)
                 else { return nil }
                 inputs += [source.lastPathComponent, text]
             }
-            return try digest(inputs) + ".manifest.json"
+            return (try digest(inputs) + ".manifest.json", stamps)
         }
 
         func cached(_ key: String, at directory: URL, remote: Bool = false) -> PackageManifest? {
@@ -148,8 +157,8 @@ final class LocalPackages {
 
         func manifest(at directory: URL) throws -> PackageManifest {
             if let value = manifests[directory] { return value }
-            let key = try manifestKey(at: directory)
-            if let key, let value = cached(key, at: directory) { return value }
+            let input = try manifestInput(at: directory)
+            if let input, let value = cached(input.key, at: directory) { return value }
             let args = [
                 "--package-path", directory.path, "--scratch-path", scratch.path, "dump-package",
             ]
@@ -157,9 +166,17 @@ final class LocalPackages {
                 tools.bin.appendingPathComponent("swift-package").path, args, capture: true,
                 suppressDiagnostics: options.preflight && options.summaryOnly)
             let value = try JSONDecoder().decode(PackageManifest.self, from: Data(json.utf8))
-            if let key, !options.preflight {
-                try mkdir(scratch)
-                try Data(json.utf8).write(to: scratch.appending(path: key), options: .atomic)
+            if let input {
+                // Include file identity and change time in this comparison only.
+                // A change and restoration during dump-package can invalidate its answer.
+                guard let current = try manifestInput(at: directory), current == input else {
+                    throw BuildError(
+                        "Package manifest changed during evaluation at \(directory.path). Retry the build.")
+                }
+                if !options.preflight {
+                    try mkdir(scratch)
+                    try Data(json.utf8).write(to: scratch.appending(path: input.key), options: .atomic)
+                }
             }
             manifests[directory] = value
             return value
@@ -191,8 +208,8 @@ final class LocalPackages {
                 let checkouts = try reference.remotes.map { package in
                     try remotes.checkout(package, borrowing: prior?.folder.appending(path: "checkouts")) { path in
                         // Never run a manifest inside a borrowed checkout.
-                        guard let key = try? manifestKey(at: path) else { return false }
-                        return cached(key, at: path, remote: true) != nil
+                        guard let input = try? manifestInput(at: path) else { return false }
+                        return cached(input.key, at: path, remote: true) != nil
                     }
                 }
                 matches += try packages(in: checkouts)
