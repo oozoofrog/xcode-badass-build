@@ -94,7 +94,8 @@ final class LocalPackageTests: XCTestCase {
                         ],
                         exclude: ["Samples/Omitted.txt"], resources: [.copy("Samples"), .process("Values")],
                         swiftSettings: [.define("SELECTED", .when(configuration: .debug)), .swiftLanguageMode(.v6),
-                                        .unsafeFlags(["-Xcc", "-DVALUE", "-O"], .when(configuration: .debug))],
+                                        .unsafeFlags(["-Xcc", "-DVALUE", "-O", "-warnings-as-errors"],
+                                                     .when(configuration: .debug))],
                         linkerSettings: [.linkedFramework("Foundation"), .linkedFramework("UIKit", .when(platforms: [.iOS]))]),
                     .target(name: "Unused")
                 ])
@@ -125,6 +126,7 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertEqual(graph.targets[1].frameworks, ["Foundation"])
         XCTAssertEqual(graph.targets[1].dependencies, ["Model"])
         XCTAssertEqual(graph.targets[1].settings["SWIFT_OPTIMIZATION_LEVEL"], "-O")
+        XCTAssertEqual(graph.targets[1].settings["SWIFT_TREAT_WARNINGS_AS_ERRORS"], "YES")
         XCTAssertEqual(graph.targets[1].settings["OTHER_SWIFT_FLAGS"], "-Xcc -DVALUE")
         XCTAssertEqual(graph.targets[2].dependencies, ["Renderer", "Model"])
         let runner = Runner(directory: f.root, verbose: false)
@@ -546,7 +548,9 @@ final class LocalPackageTests: XCTestCase {
         try f.manifest("First", name: "Shared", product: "Support", module: "Model")
         try f.write(
             "First/Sources/Model/Sample.swift", "public final class Sample { public init() {}; public let value = 2 }")
-        func project(second: String = "") throws {
+        func project(second: String = "", transitive: Bool = false) throws {
+            let direct = transitive ? "" : "linked" + second
+            let imports = transitive ? "linkedTwin" : "nested"
             try f.write(
                 "App.xcodeproj/project.pbxproj",
                 """
@@ -565,7 +569,7 @@ final class LocalPackageTests: XCTestCase {
                     kit = { isa = PBXNativeTarget; name = Kit; productType = "com.apple.product-type.framework";
                         buildConfigurationList = list; buildPhases = (kitSrc, kitLink); productReference = product; };
                     twin = { isa = PBXNativeTarget; name = Twin; productType = "com.apple.product-type.framework";
-                        buildConfigurationList = list; buildPhases = (kitSrc, kitLink); productReference = other; };
+                        buildConfigurationList = list; buildPhases = (kitSrc, twinLink); productReference = other; };
                     shim = { isa = PBXNativeTarget; name = Shim; productType = "com.apple.product-type.library.static";
                         buildConfigurationList = list; buildPhases = (kitSrc); productReference = archive;
                         packageProductDependencies = (support); };
@@ -580,10 +584,11 @@ final class LocalPackageTests: XCTestCase {
                     product = { isa = PBXFileReference; path = Kit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
                     archive = { isa = PBXFileReference; path = libShim.a; sourceTree = BUILT_PRODUCTS_DIR; };
                     other = { isa = PBXFileReference; path = Twin.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-                    link = { isa = PBXFrameworksBuildPhase; files = (linked\(second)); };
+                    link = { isa = PBXFrameworksBuildPhase; files = (\(direct)); };
                     linked = { isa = PBXBuildFile; fileRef = product; };
                     linkedTwin = { isa = PBXBuildFile; fileRef = other; };
-                    kitLink = { isa = PBXFrameworksBuildPhase; files = (nested); };
+                    kitLink = { isa = PBXFrameworksBuildPhase; files = (\(imports)); };
+                    twinLink = { isa = PBXFrameworksBuildPhase; files = (nested); };
                     nested = { isa = PBXBuildFile; fileRef = archive; };
                     embed = { isa = PBXCopyFilesBuildPhase; files = (copied, copiedTwin); dstSubfolderSpec = 10; };
                     copied = { isa = PBXBuildFile; fileRef = product; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
@@ -623,6 +628,27 @@ final class LocalPackageTests: XCTestCase {
                 Options(["inspect"] + input + ["--preflight", "--evaluate-packages"]))
             XCTAssertTrue(
                 result.checks.contains { $0.detail?.contains("module Model in both ") == true }, "\(result.checks)")
+        }
+
+        // Client embeds both images and links Model. Loading Kit implicitly
+        // loads Twin, which links the second copy through the static shim.
+        try project(transitive: true)
+        let options = try Options([
+            "build", "--project", f.root.appending(path: "App.xcodeproj").path, "--target", "Client",
+            "--sdk", "iphonesimulator", "--no-profile", "--build-dir", f.root.appending(path: "out").path,
+        ])
+        try f.write("main.swift", "import Model\nprint(Sample().value)")
+        let unused = try await build(options)
+        let kit = unused.appending(path: "Frameworks/Kit.framework/Kit")
+        XCTAssertTrue(try runner.execute("/usr/bin/otool", ["-L", kit.path], capture: true).contains("Twin.framework"))
+        try f.write("main.swift", "import Kit\nimport Model\nprint(Kit.value, Sample().value)")
+        for _ in 0...1 {
+            do {
+                _ = try await build(options)
+                XCTFail("An indirect load of Twin would duplicate Model")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains("module Model in both "), "\(error)")
+            }
         }
     }
 

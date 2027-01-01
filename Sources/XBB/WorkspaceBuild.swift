@@ -482,18 +482,28 @@ extension WorkspaceGraph {
             // introduce a second copy of one of its package modules.
             let embedded = Set(item.embeddedFrameworks.map(\.source)).subtracting(runtime.keys)
             if !embedded.isEmpty {
+                // The app's dependency_info only lists direct autolinks. A
+                // loaded framework also brings its own runtime closure into
+                // the process. Count a shared transitive image only once.
+                var loaders = [URL: Set<String>]()
+                for job in jobs where embedded.contains(job.output) && !job.compiler.target.emitsArchive {
+                    let name = job.output.lastPathComponent.lowercased()
+                    for image in [job.output] + job.compiler.runtimeLibraries.keys where runtime[image] == nil {
+                        loaders[image, default: []].insert(name)
+                    }
+                }
                 var seen = Set(images.flatMap(\.1))
                 var conflict = false
-                for job in jobs where embedded.contains(job.output) && !job.compiler.target.emitsArchive {
+                for job in jobs {
+                    guard let sources = loaders[job.output] else { continue }
                     let modules = Set(packageModules(in: job.archives).keys)
                     if modules.isEmpty { continue }
                     if !seen.isDisjoint(with: modules) { conflict = true }
                     seen.formUnion(modules)
-                    compiler.packageImages.append(
-                        (job.output.lastPathComponent.lowercased(), job.compiler.target.name, modules))
+                    compiler.packageImages.append((sources, job.compiler.target.name, modules))
                 }
                 if conflict {
-                    compiler.packageImages += images.map { (nil, $0.0, $0.1) }
+                    compiler.packageImages += images.map { ([], $0.0, $0.1) }
                 } else {
                     compiler.packageImages.removeAll()
                 }

@@ -97,6 +97,19 @@ struct Toolchain {
     let bin: URL
     let identity: String
 
+    static func xcodeExtensionInputs(bin: URL) throws -> (framework: URL, archive: URL) {
+        let developer = (0..<4).reduce(bin) { url, _ in url.deletingLastPathComponent() }
+        let kit = developer.appending(path: "Library/Frameworks/XcodeKit.framework")
+        let entry = developer.appending(path: "usr/lib/libXcodeExtension.a")
+        for input in [kit.appending(path: "XcodeKit"), entry] {
+            let file = input.resolvingSymlinksInPath()
+            guard FileManager.default.isReadableFile(atPath: file.path),
+                (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            else { throw ProjectError.unsupported("Missing source editor extension input \(file.path)") }
+        }
+        return (kit, entry)
+    }
+
     func minimumOS(_ settings: [String: String]) -> String {
         guard let minimum = settings[sdk.platform.deployment], !minimum.isEmpty else { return version }
         return minimum

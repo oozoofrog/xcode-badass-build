@@ -352,9 +352,18 @@ struct ModernProject {
         var packages = [LocalProduct]()
         for member in members {
             guard let product = member["product-name"] as? String else { throw ProjectError.invalid(name) }
-            guard member["product-type"] == nil, member["kind"] == nil,
-                Set(member.keys).isSubset(of: ["product-name", "package", "build-phase"])
-            else { throw ProjectError.unsupported("SwiftPM dependency or plugin \(product) in \(name)") }
+            let plugin = member["product-type"] as? String == "build-tool-plugin"
+            if plugin {
+                guard product == SwiftLintPlugin.product, member["kind"] as? String == "package",
+                    (member["package"] as? String)?.lowercased() == SwiftLintPlugin.identity,
+                    member.count == 4
+                else { throw ProjectError.unsupported("SwiftPM plugin \(product) in \(name)") }
+                try consent.checkDeclaration(product, in: name)
+            } else {
+                guard member["product-type"] == nil, member["kind"] == nil,
+                    Set(member.keys).isSubset(of: ["product-name", "package", "build-phase"])
+                else { throw ProjectError.unsupported("SwiftPM dependency or plugin \(product) in \(name)") }
+            }
             if let phase = member["build-phase"] {
                 guard (phase as? [String: String]) == ["build-phase": "frameworks"] else {
                     throw ProjectError.unsupported("SwiftPM product membership \(product) in \(name)")
@@ -368,7 +377,7 @@ struct ModernProject {
                 guard let package, let location = $0["repository"] as? String else { return false }
                 return RemotePackage(location: location).identity == package.lowercased()
             }
-            let reference: LocalProduct
+            var reference: LocalProduct
             if let source, let location = source["repository"] as? String {
                 guard let fields = source["version"] as? [String: String] else {
                     throw ProjectError.invalid("Missing version requirement of \(location)")
@@ -376,7 +385,9 @@ struct ModernProject {
                 let requirement = try RemotePackage.requirement(fields, of: location)
                 reference = LocalProduct(
                     remotes: [RemotePackage(location: location, requirement: requirement)], product: product)
+                reference.buildTool = plugin
             } else {
+                guard !plugin else { throw ProjectError.unsupported("Expected a remote SwiftLint plugin") }
                 reference = LocalProduct(candidates: local, product: product, package: package)
             }
             if !packages.contains(reference) { packages.append(reference) }

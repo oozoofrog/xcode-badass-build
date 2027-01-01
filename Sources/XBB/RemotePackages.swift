@@ -169,7 +169,7 @@ final class RemotePackages {
         return lines.contains(Substring("# branch.oid " + revision)) && lines.allSatisfy { $0.hasPrefix("# ") }
     }
 
-    private func pin(_ package: RemotePackage) throws -> (revision: String, location: String) {
+    func pin(_ package: RemotePackage) throws -> (revision: String, location: String) {
         let name = package.identity
         let advice = "Resolve packages in Xcode or with xcodebuild -resolvePackageDependencies first"
         guard let resolved = try resolved?.get() else {

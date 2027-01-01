@@ -239,6 +239,61 @@ final class ModernProductTests: XCTestCase {
         }
     }
 
+    @MainActor func testMacAppShortcutTrainsInsideSignedResourcesAndSurvivesReuse() async throws {
+        let folder = try project().deletingLastPathComponent()
+        let project = folder.appending(path: "Shortcut.xcodeproj")
+        try ProjectCommand.run(["init", project.path, "--sdk", "macosx"])
+        let shortcut = #"""
+            import AppIntents
+            struct ExampleIntent: AppIntent {
+                static var title: LocalizedStringResource = "Show the example"
+                func perform() async throws -> some IntentResult { .result() }
+            }
+            struct Shortcuts: AppShortcutsProvider {
+                static var appShortcuts: [AppShortcut] {
+                    AppShortcut(intent: ExampleIntent(), phrases: ["Show an example in \(.applicationName)"],
+                                shortTitle: "Show example", systemImageName: "star")
+                }
+            }
+            """#
+        try Data(shortcut.utf8).write(to: folder.appending(path: "Shortcut/Shortcut.swift"))
+        let runner = Runner(directory: folder, verbose: false)
+        let args = try Options([
+            "build", "--project", project.path, "--sdk", "macosx", "--target", "Shortcut",
+            "--no-profile", "--build-dir", folder.appending(path: "out").path,
+        ])
+        for _ in 0...1 {
+            let app = try await build(args)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: app.path), ["Contents"])
+            let metadata = app.appending(path: "Contents/Resources/Metadata.appintents")
+            let training = metadata.appending(path: "nlu")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: metadata.appending(path: "extract.actionsdata").path))
+            XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: training.path).isEmpty)
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            try FileManager.default.removeItem(at: app)
+        }
+    }
+
+    func testSourceEditorExtensionRequiresTheSelectedToolchainsFrameworkAndEntryArchive() throws {
+        let developer = try project().deletingLastPathComponent().appending(path: "Developer")
+        let bin = developer.appending(path: "Toolchains/Custom.xctoolchain/usr/bin")
+        let kit = developer.appending(path: "Library/Frameworks/XcodeKit.framework")
+        let archive = developer.appending(path: "usr/lib/libXcodeExtension.a")
+        try mkdir(kit)
+        try mkdir(archive.deletingLastPathComponent())
+        XCTAssertThrowsError(try Toolchain.xcodeExtensionInputs(bin: bin)) {
+            XCTAssertTrue(String(describing: $0).contains("XcodeKit.framework"))
+        }
+        try Data("framework".utf8).write(to: kit.appending(path: "XcodeKit"))
+        XCTAssertThrowsError(try Toolchain.xcodeExtensionInputs(bin: bin)) {
+            XCTAssertTrue(String(describing: $0).contains("libXcodeExtension.a"))
+        }
+        try Data("archive".utf8).write(to: archive)
+        let inputs = try Toolchain.xcodeExtensionInputs(bin: bin)
+        XCTAssertEqual(inputs.framework.path, kit.path)
+        XCTAssertEqual(inputs.archive.path, archive.path)
+    }
+
     @MainActor func testSourceEditorExtensionLinksTheXcodeEntryPoint() async throws {
         let project = try project()
         let root = project.deletingLastPathComponent()

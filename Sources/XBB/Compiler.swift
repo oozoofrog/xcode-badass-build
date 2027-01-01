@@ -132,7 +132,7 @@ struct Compiler {
     var inheritedBinaries: [BinarySlice] = []
     var plugins = [String: URL]()
     var scriptProducts = Set<URL>()
-    var packageImages: [(framework: String?, name: String, modules: Set<String>)] = []
+    var packageImages: [(loaders: Set<String>, name: String, modules: Set<String>)] = []
     var pluginLibraries = Set<URL>()
     var pluginSupport: URL?
 
@@ -206,6 +206,9 @@ struct Compiler {
     }
 
     func compile(generated: [URL]) async throws -> Artifact {
+        // The build tool is a prebuild check. It must also run on a code
+        // cache hit and before the product can be published.
+        try target.swiftLint?.run(in: work, runner: runner, consent: options.scriptConsent)
         let sources = target.sources.filter { $0.pathExtension != "intentdefinition" } + generated
         if settings["XBB_WATCH_CONTAINER"] == "YES" {
             guard tools.sdk == .watchsimulator, sources.isEmpty, !target.embeddedProducts.isEmpty else {
@@ -267,14 +270,10 @@ struct Compiler {
         var extensionFlags: [String] = []
         var extensionInputs: [URL] = []
         if target.isXcodeExtension {
-            let developer = (0..<4).reduce(tools.bin) { url, _ in url.deletingLastPathComponent() }
-            let frameworks = developer.appending(path: "Library/Frameworks")
-            let libraries = developer.appending(path: "usr/lib")
-            frameworkPaths += ["-F", frameworks.path]
-            extensionFlags = ["-L", libraries.path, "-lXcodeExtension"]
-            extensionInputs = [
-                frameworks.appending(path: "XcodeKit.framework"), libraries.appending(path: "libXcodeExtension.a"),
-            ]
+            let inputs = try Toolchain.xcodeExtensionInputs(bin: tools.bin)
+            frameworkPaths += ["-F", inputs.framework.deletingLastPathComponent().path]
+            extensionFlags = ["-L", inputs.archive.deletingLastPathComponent().path, "-lXcodeExtension"]
+            extensionInputs = [inputs.framework, inputs.archive]
         }
         let extraSwift = try swift.isEmpty ? [] : swiftImportFlags()
         func importPlan() throws -> (key: String?, maps: ModuleMaps) {
@@ -329,7 +328,7 @@ struct Compiler {
                 let loaded = (try? Data(contentsOf: dependencies)).flatMap { Self.loadedFrameworks($0, output: binary) }
                 try LocalPackages.requireSingleCopies(
                     packageImages.compactMap { image in
-                        if let name = image.framework, loaded?.contains(name) == false { return nil }
+                        if !image.loaders.isEmpty, let loaded, image.loaders.isDisjoint(with: loaded) { return nil }
                         return (image.name, image.modules)
                     })
             }

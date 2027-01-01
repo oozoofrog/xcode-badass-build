@@ -225,7 +225,10 @@ extension WorkspaceGraph {
     private func projectChecks(
         _ targets: [BuildTarget], project: Int, options: Options, context: PlanContext, tools: Toolchain? = nil
     ) throws -> WorkspacePreflight {
-        if options.evaluatePackages && targets.contains(where: { !$0.packages.isEmpty }) {
+        var planned = targets
+        let evaluate = options.evaluatePackages && targets.contains(where: { !$0.packages.isEmpty })
+        let editor = targets.first(where: \.isXcodeExtension)
+        if evaluate || editor != nil {
             let runner = Runner(directory: options.project.deletingLastPathComponent(), verbose: false)
             let platform: Toolchain
             if let tools {
@@ -235,11 +238,18 @@ extension WorkspaceGraph {
                 platform = try Toolchain(
                     options.sdk, bin: URL(fileURLWithPath: swift).deletingLastPathComponent(), runner: runner)
             }
-            let packages = LocalPackages(tools: platform, runner: runner, scratch: options.output, options: options)
-            _ = try packages.expand(targets, context: context)
+            if let editor {
+                context.target = editor.name
+                context.stage = .links
+                _ = try Toolchain.xcodeExtensionInputs(bin: platform.bin)
+            }
+            if evaluate {
+                let packages = LocalPackages(tools: platform, runner: runner, scratch: options.output, options: options)
+                planned = try Array(packages.expand(targets, context: context).suffix(targets.count))
+            }
         }
         var failures = [String: Set<Destination>]()
-        let checks = try targets.map { target -> WorkspacePreflight.Check in
+        let checks = try planned.map { target -> WorkspacePreflight.Check in
             let key = Key(project: project, id: target.name)
             let id = try modernProjects[project] == nil ? select(target.name) : nodes.firstIndex(of: key)
             guard let id else { throw ProjectError.target(target.name) }
@@ -358,7 +368,7 @@ extension WorkspaceGraph {
             checks.append(
                 .init(
                     id: id, sdk: destination.sdk, status: status, stage: error == nil ? nil : context.stage,
-                    scripts: job?.compiler.target.scripts.count ?? 0,
+                    scripts: job?.compiler.target.scriptNames.count ?? 0,
                     scriptNames: options.summaryOnly ? nil : (job?.compiler.target.scriptNames ?? context.scriptNames),
                     name: local, detail: options.summaryOnly ? nil : error.map { String(describing: $0) },
                     blockedBy: status != .blocked

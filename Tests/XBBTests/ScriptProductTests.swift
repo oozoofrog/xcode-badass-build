@@ -30,13 +30,14 @@ final class ScriptProductTests: XCTestCase {
               list = {isa = XCConfigurationList; buildConfigurations = (conf); };
               conf = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
                 SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0;
+                SWIFT_OBJC_INTERFACE_HEADER_NAME = "Generated.h"; SWIFT_INSTALL_OBJC_HEADER = YES;
                 LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
                 PRODUCT_BUNDLE_IDENTIFIER = "org.example.$(TARGET_NAME)";
               }; };
               a = {isa = PBXNativeTarget; name = Client; buildConfigurationList = list;
                 productType = "com.apple.product-type.application"; buildPhases = (asrc,embed); };
               k = {isa = PBXNativeTarget; name = Kit; productReference = kit; buildConfigurationList = list;
-                productType = "com.apple.product-type.framework"; buildPhases = (ksrc,link,copy);
+                productType = "com.apple.product-type.framework"; buildPhases = (ksrc,link,copy,interface);
                 packageProductDependencies = (support); };
               local = {isa = XCLocalSwiftPackageReference; relativePath = Fixed; };
               support = {isa = XCSwiftPackageProductDependency; productName = Fixed; package = local; };
@@ -51,6 +52,9 @@ final class ScriptProductTests: XCTestCase {
               dep = {isa = PBXBuildFile; productRef = support; };
               embed = {isa = PBXCopyFilesBuildPhase; files = (copied); dstSubfolderSpec = 10; };
               copied = {isa = PBXBuildFile; fileRef = kit; settings = { ATTRIBUTES = (CodeSignOnCopy); }; };
+              interface = {isa = PBXShellScriptBuildPhase; name = "Check generated header";
+                inputPaths = ("$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)");
+                shellScript = "test -s \"$SCRIPT_INPUT_FILE_0\""; };
               copy = {isa = PBXShellScriptBuildPhase; name = "Copy resources";
                 inputPaths = ("$(BUILT_PRODUCTS_DIR)/Fixed_Fixed.bundle");
                 outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Fixed_Fixed.bundle");
@@ -83,6 +87,10 @@ final class ScriptProductTests: XCTestCase {
             try Data(source.utf8).write(to: root.appending(path: "main.swift"))
             try Data(message.utf8).write(to: sources.appending(path: "message.txt"))
             if message == "first" {
+                let denied = try WorkspacePreflight.inspect(
+                    Options(["inspect", "--preflight", "--evaluate-packages", "SWIFT_INSTALL_OBJC_HEADER=NO"] + args))
+                XCTAssertTrue(
+                    denied.checks.contains { $0.stage == .script && $0.status == .unsupported }, denied.review)
                 let check = try WorkspacePreflight.inspect(
                     Options(["inspect", "--preflight", "--evaluate-packages"] + args))
                 XCTAssertTrue(check.ready, check.review)
@@ -109,7 +117,7 @@ final class ScriptProductTests: XCTestCase {
                 PRODUCT_BUNDLE_IDENTIFIER = org.example.Client;
               }; };
               a = {isa = PBXNativeTarget; name = Client; productReference = app; buildConfigurationList = list;
-                productType = "com.apple.product-type.application"; buildPhases = (asrc,link,embed); dependencies = (dep); };
+                productType = "com.apple.product-type.application"; buildPhases = (asrc,link,stage,embed); dependencies = (dep); };
               dep = {isa = PBXTargetDependency; target = t; };
               t = {isa = PBXNativeTarget; name = Helper; productReference = helper; buildConfigurationList = list;
                 productType = "com.apple.product-type.tool"; buildPhases = (tsrc); };
@@ -141,8 +149,12 @@ final class ScriptProductTests: XCTestCase {
                 inputPaths = ("$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)");
                 outputPaths = ("$(SRCROOT)/Checked.h");
                 shellScript = "cp \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\""; };
-              embed = {isa = PBXShellScriptBuildPhase; name = "Install helper";
+              stage = {isa = PBXShellScriptBuildPhase; name = "Stage helper";
                 inputPaths = ("$(BUILT_PRODUCTS_DIR)/Helper");
+                outputPaths = ("$(BUILT_PRODUCTS_DIR)/StagedHelper");
+                shellScript = "cp \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\""; };
+              embed = {isa = PBXShellScriptBuildPhase; name = "Install helper";
+                inputPaths = ("$(BUILT_PRODUCTS_DIR)/StagedHelper");
                 outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/Helper");
                 shellScript = "set -eu\nmkdir -p \"$(dirname \"$SCRIPT_OUTPUT_FILE_0\")\"\n/usr/bin/install -m 755 \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\""; };
             }; }

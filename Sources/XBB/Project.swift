@@ -76,6 +76,8 @@ struct BuildTarget: Sendable {
     var embeddedFrameworks: [EmbeddedFramework] = []
     var embeddedProducts: [URL] = []
     var scripts: [ScriptPhase] = []
+    var swiftLint: SwiftLintPlugin?
+    var packageScripts = [String]()
     var modernScripts: [ModernProject.Script] = []
     var modernProducts: ModernProducts?
     var headers: [Header] = []
@@ -111,6 +113,7 @@ struct LocalProduct: Hashable, Sendable {
     let remotes: [RemotePackage]
     let product: String
     let package: String?
+    var buildTool = false
 
     init(directory: URL, product: String) {
         self.init(candidates: [directory], product: product)

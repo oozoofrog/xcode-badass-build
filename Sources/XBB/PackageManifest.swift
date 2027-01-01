@@ -99,7 +99,16 @@ struct PackageManifest: Decodable {
         let exclude: [String]
         let dependencies: [Edge]
         let resources: [Resource]
-        let pluginUsages: [Entry]?
+        struct Usage: Decodable {
+            let plugin: [String?]?
+            enum CodingKeys: CodingKey { case plugin }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                plugin = try? fields.decode([String?].self, forKey: .plugin)
+            }
+        }
+        let pluginUsages: [Usage]?
         let settings: [Setting]
         let packageAccess: Bool?
     }
@@ -190,6 +199,8 @@ struct PackageSettings {
                     while let flag = tokens.next() {
                         if ["-O", "-Onone", "-Osize"].contains(flag) {
                             values["SWIFT_OPTIMIZATION_LEVEL"] = flag
+                        } else if flag == "-warnings-as-errors" {
+                            values["SWIFT_TREAT_WARNINGS_AS_ERRORS"] = "YES"
                         } else if flag == "-Xcc", let argument = tokens.next(), argument.hasPrefix("-D") {
                             flags += ["-Xcc", "-D" + (try identifier(String(argument.dropFirst(2))))]
                         } else {

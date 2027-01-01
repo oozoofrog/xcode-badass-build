@@ -12,6 +12,20 @@ final class LocalPackages {
     private var manifests = [URL: PackageManifest]()
     private var owners = [LocalProduct: URL]()
     private var platforms: [SDK: Toolchain]
+    private var lintTool: URL?
+
+    private func lint(
+        _ package: RemotePackage, in name: String, root: URL, target: URL? = nil, sources: [URL]
+    ) throws -> SwiftLintPlugin {
+        try options.scriptConsent.checkDeclaration(SwiftLintPlugin.product, in: name)
+        let pin = try remotes.pin(package)
+        try SwiftLintPlugin.validate(location: pin.location, revision: pin.revision)
+        let tool =
+            try lintTool
+            ?? SwiftLintPlugin.tool(in: scratch, runner: runner, planning: options.command == .inspect)
+        lintTool = tool
+        return try SwiftLintPlugin(executable: tool, root: root, targetDirectory: target, sources: sources)
+    }
 
     init(tools: Toolchain, runner: Runner, scratch: URL, options: Options) {
         self.tools = tools
@@ -155,10 +169,9 @@ final class LocalPackages {
             defer { visiting.remove(module) }
             let manifest = try manifest(at: directory)
             try validate(manifest, for: destination)
-            guard let target = manifest.targets.first(where: { $0.name == name }), target.type == "regular",
-                target.pluginUsages?.isEmpty != false
+            guard let target = manifest.targets.first(where: { $0.name == name }), target.type == "regular"
             else {
-                throw BuildError("Expected a local Swift library target without plugins: \(name)", result: .unsupported)
+                throw BuildError("Expected a regular Swift library target: \(name)", result: .unsupported)
             }
             var dependencies = [String]()
             for edge in target.dependencies {
@@ -204,6 +217,20 @@ final class LocalPackages {
             let id = previous == nil ? name : "\(name) [\(sdk.rawValue) \(destination.minimumOS)]"
             guard names.insert(id).inserted else { throw BuildError("Duplicate target \(id)", result: .project) }
             let inputs = try PackageInputs(target, in: directory, manifest: manifest)
+            var plugin: SwiftLintPlugin?
+            if let usages = target.pluginUsages, !usages.isEmpty {
+                let sources = manifest.dependencies.flatMap(\.sources).filter {
+                    ($0.nameForTargetDependencyResolutionOnly ?? $0.identity).lowercased() == SwiftLintPlugin.identity
+                }
+                guard usages.count == 1, let parts = usages[0].plugin, parts.count == 2,
+                    parts[0] == SwiftLintPlugin.product, parts[1]?.lowercased() == SwiftLintPlugin.identity,
+                    sources.count == 1, let source = sources.first, source.path == nil,
+                    source.identity.lowercased() == SwiftLintPlugin.identity
+                else { throw ProjectError.unsupported("SwiftPM build tool plugin in \(name)") }
+                let folder = directory.appending(path: target.path ?? "Sources/\(name)")
+                plugin = try lint(
+                    RemotePackage(source), in: name, root: directory, target: folder, sources: inputs.sources)
+            }
             var linkage = Linkage()
             for framework in settings.frameworks { linkage.record(framework + ".framework", weak: false) }
             for library in settings.libraries { linkage.record("-l" + library, weak: false) }
@@ -213,7 +240,7 @@ final class LocalPackages {
                     resources: inputs.resources?.inputs ?? [],
                     packageResources: inputs.resources, packageManifest: directory.appending(path: "Package.swift"),
                     frameworks: settings.frameworks, sdkLibraries: settings.libraries, linkage: linkage,
-                    dependencies: dependencies, packages: [], isApp: false))
+                    swiftLint: plugin, dependencies: dependencies, packages: [], isApp: false))
             done[module] = id
             return id
         }
@@ -233,6 +260,14 @@ final class LocalPackages {
             let minimum = platform.minimumOS(target.settings)
             let destination = Destination(sdk: sdk, minimumOS: minimum)
             for reference in target.packages {
+                if reference.buildTool {
+                    guard reference.product == SwiftLintPlugin.product, target.swiftLint == nil,
+                        let package = reference.remotes.first, package.identity == SwiftLintPlugin.identity
+                    else { throw ProjectError.unsupported("SwiftPM build tool plugin in \(target.name)") }
+                    target.swiftLint = try lint(
+                        package, in: target.name, root: runner.directory, sources: target.sources)
+                    continue
+                }
                 for dependency in try resolve(reference, for: destination)
                 where !target.dependencies.contains(dependency) {
                     target.dependencies.append(dependency)
@@ -242,10 +277,14 @@ final class LocalPackages {
             consumers.append(target)
         }
         let closures = try BuildTarget.libraryClosures(graph + consumers)
+        let linted = Set(graph.filter { $0.swiftLint != nil }.map(\.name))
         let modules = Dictionary(uniqueKeysWithValues: graph.map { ($0.name, $0.settings["PRODUCT_MODULE_NAME"]) })
         var contents = [String: Set<String>]()
         for index in consumers.indices {
             let consumer = consumers[index]
+            consumers[index].packageScripts = (closures[consumer.name] ?? []).filter(linted.contains).sorted().map {
+                "\(SwiftLintPlugin.product) (\($0))"
+            }
             let own = Set((closures[consumer.name] ?? []).compactMap { modules[$0] ?? nil })
             let links = Set(consumer.modernProducts?.links ?? [])
             for other in consumers.indices where links.contains(consumers[other].name) {

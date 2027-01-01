@@ -77,7 +77,11 @@ extension Compiler {
         let info = try PropertyListSerialization.propertyList(
             from: Data(contentsOf: bundle.infoPlistURL), format: nil)
         let canonical = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
-        let context = try digest([built.resources.output, built.resourceKey, digest(canonical), fingerprint(actions)])
+        var keys = try [built.resources.output, built.resourceKey, digest(canonical), fingerprint(actions)]
+        // Older macOS receipts omitted training assets written at the bundle
+        // root, including when a later signing failure prevented publication.
+        if tools.sdk == .macosx { keys.append("mac-intent-resources-v2") }
+        let context = try digest(keys)
         let input = try digest([built.code.signature, context])
         let cache = work.appendingPathComponent("intent-products")
         let stamp = work.appendingPathComponent("intents.json")
@@ -170,13 +174,14 @@ extension Compiler {
     private func trainIntents(in app: URL, metadata: URL) throws {
         let scratch = work.appendingPathComponent("intent-metadata")
         let training = scratch.appendingPathComponent("ssu")
-        let info = bundle(at: app).infoPlistURL.path
+        let product = bundle(at: app)
+        let info = product.infoPlistURL.path
         try mkdir(training)
         try runner.run(
             tools.bin.appendingPathComponent("appintentsnltrainingprocessor").path,
             [
                 "--infoplist-path", info, "--temp-dir-path", training.path,
-                "--bundle-id", settings["PRODUCT_BUNDLE_IDENTIFIER"] ?? "", "--product-path", app.path,
+                "--bundle-id", settings["PRODUCT_BUNDLE_IDENTIFIER"] ?? "", "--product-path", product.resourceRoot.path,
                 "--extracted-metadata-path", metadata.path,
                 "--metadata-file-list", scratch.appendingPathComponent("metadata.txt").path,
                 "--source-file", info, "--archive-ssu-assets",
