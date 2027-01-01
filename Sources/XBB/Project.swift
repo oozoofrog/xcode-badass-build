@@ -1576,7 +1576,7 @@ struct BuildSettings {
                         if inherited == nil { inherited = try render(previous) }
                         return inherited
                     }
-                    return try Self.expand(token, lookup: resolveKey)
+                    return try resolveKey(token)
                 }
             }
             switch value {
@@ -1612,7 +1612,7 @@ struct BuildSettings {
     }
 
     static func substitute(_ expression: String, values: [String: String]) -> String {
-        replaceVariables(in: expression) { token in expand(token) { values[$0] } }
+        replaceVariables(in: expression) { values[$0] }
     }
 
     static func matches(_ value: String, glob: String) -> Bool {
@@ -1635,43 +1635,76 @@ struct BuildSettings {
 
     private static func replaceVariables(in expression: String, lookup: (String) throws -> String?) rethrows -> String {
         guard expression.contains("$") else { return expression }
+        struct Reference {
+            let prefix: String
+            let start: String.Index
+            let close: Character
+            var parts: [String] = []
+            var inDefault = false
+            var skip = false
+            var invalid = false
+        }
+
         var input = expression[...]
-        var stack = [(prefix: String, start: String.Index, close: Character)]()
+        var stack = [Reference]()
         // Keep excessive expansions unresolved rather than truncating a path.
         var remainingBytes = 1 << 20
         var result = ""
         while let c = input.first {
             let start = input.startIndex
             input.removeFirst()
-            let token: String
+            let parts: [String]
             let reference: String.Index
+            let invalid: Bool
             if c == stack.last?.close, let outer = stack.popLast() {
-                token = result
+                parts = outer.parts + [result]
                 result = outer.prefix
                 reference = outer.start
+                invalid = outer.invalid
             } else if c == "$", let next = input.first, next == "(" || next == "{" {
                 guard stack.count < maxExpansionDepth else { return expression }
-                stack.append((result, start, next == "(" ? ")" : "}"))
+                let skip = stack.last?.skip == true
+                stack.append(Reference(prefix: result, start: start, close: next == "(" ? ")" : "}", skip: skip))
                 result = ""
                 input.removeFirst()
                 continue
             } else if c == "$", let key = input.prefixMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) {
-                token = String(key.output)
+                parts = [String(key.output)]
                 reference = start
+                invalid = false
                 input = input[key.range.upperBound...]
+            } else if c == ":", let i = stack.indices.last {
+                let fallback = input.hasPrefix("default=")
+                // Only literal modifier boundaries end a fallback. Keep URL schemes, ports and inserted values intact.
+                if stack[i].inDefault, !fallback,
+                    input.prefixMatch(of: /[A-Za-z_][A-Za-z_0-9]*[:})]/) == nil
+                {
+                    result.append(c)
+                    continue
+                }
+                stack[i].parts.append(result)
+                result = ""
+                stack[i].inDefault = fallback
+                if fallback, !stack[i].skip, !stack[i].invalid,
+                    let primary = try expand(stack[i].parts, selector: false, lookup: lookup), !primary.isEmpty
+                {
+                    // Scan the unused default for balanced delimiters without looking up its references.
+                    stack[i].skip = true
+                }
+                continue
             } else {
                 result.append(c)
                 continue
             }
-            if let value = try lookup(token) {
+            if stack.last?.skip == true { continue }
+            let selector = stack.last?.inDefault == false
+            if !invalid, let value = try expand(parts, selector: selector, lookup: lookup) {
                 remainingBytes -= value.utf8.count
                 guard remainingBytes >= 0 else { return expression }
                 result += value
-            } else if stack.isEmpty || result.contains(":default=")
-                || token.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil
-            {
-                // A missing selector inside $(NAME_$(SELECTOR)) selects NAME_.
-                // Keep unresolved outer references visible to input validation.
+            } else if let i = stack.indices.last {
+                stack[i].invalid = true
+            } else {
                 result += expression[reference..<input.startIndex]
             }
         }
@@ -1679,12 +1712,21 @@ struct BuildSettings {
         return result
     }
 
-    private static func expand(_ token: String, lookup: (String) throws -> String?) rethrows -> String? {
-        guard !token.contains("$("), !token.contains("${") else { return nil }
-        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
-        guard let key = parts.first, !key.isEmpty else { return nil }
-        let resolved = try lookup(String(key))
-        guard resolved != nil || parts.dropFirst().contains(where: { $0.hasPrefix("default=") }) else { return nil }
+    private static func expand(
+        _ parts: [String], selector: Bool, lookup: (String) throws -> String?
+    ) rethrows -> String? {
+        func unresolved(_ text: String) -> Bool {
+            text.contains("$") && text.contains(/\$[({A-Za-z_]/)
+        }
+        guard let key = parts.first, !key.isEmpty, !parts.contains(where: unresolved) else { return nil }
+        let resolved = try lookup(key)
+        // An identifier modifier must not convert a missing reference into a usable filename.
+        if parts.count > 1, let resolved, unresolved(resolved) { return nil }
+        // Missing selectors behave like empty strings, but an unresolved path must survive validation.
+        guard
+            resolved != nil || (selector && key.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) != nil)
+                || parts.dropFirst().contains(where: { $0.hasPrefix("default=") })
+        else { return nil }
         var value = resolved ?? ""
         for modifier in parts.dropFirst() {
             switch modifier {

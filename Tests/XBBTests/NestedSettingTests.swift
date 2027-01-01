@@ -17,7 +17,6 @@ final class NestedSettingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let config = root.appending(path: "Settings.xcconfig")
         try """
-        HOST =
         MODE_ = OFF
         MODE = $(MODE_$(HOST:identifier):default=ON)
         FILE_OFF = Base.entitlements
@@ -27,8 +26,10 @@ final class NestedSettingTests: XCTestCase {
         try resolver.apply(XCConfig.load(config), sdk: "iphonesimulator")
         resolver.assign(.scalar("$(FILE_$(MODE))"), to: "CODE_SIGN_ENTITLEMENTS")
         let runner = Runner(directory: root, verbose: false)
-        for (host, file) in [("", "Base.entitlements"), ("example.test", "Extended.entitlements")] {
-            resolver.assign(.scalar(host), to: "HOST")
+        for (host, file) in [
+            (String?.none, "Base.entitlements"), ("", "Base.entitlements"), ("example.test", "Extended.entitlements"),
+        ] {
+            if let host { resolver.assign(.scalar(host), to: "HOST") }
             let url = root.appending(path: file)
             try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: url)
             var values = try resolver.resolve()
@@ -41,6 +42,39 @@ final class NestedSettingTests: XCTestCase {
         var unknown = try resolver.resolve()
         XCTAssertEqual(unknown["CODE_SIGN_ENTITLEMENTS"], "$(FILE_$(MODE))")
         XCTAssertThrowsError(try prepareSimulatorSettings(&unknown, runner: runner, buildVersion: "1"))
+    }
+
+    func testDefaultsOnlyEvaluateTheSelectedBranch() throws {
+        var resolver = settings(at: FileManager.default.temporaryDirectory)
+        resolver.assign(.scalar("Value"), to: "KEY")
+        resolver.assign(.scalar("$(KEY:default=$(MISSING))"), to: "UNUSED")
+        resolver.assign(.scalar("${KEY:default=${RESULT}}"), to: "RESULT")
+        let values = try resolver.resolve()
+        XCTAssertEqual(values["UNUSED"], "Value")
+        XCTAssertEqual(values["RESULT"], "Value")
+        resolver.assign(.scalar(""), to: "KEY")
+        XCTAssertThrowsError(try resolver.resolve())
+    }
+
+    func testDefaultPathsPreserveColonsAndUnknownReferences() {
+        let url = "https://example.test:8443/path"
+        XCTAssertEqual(BuildSettings.substitute("$(UNSET:default=\(url))", values: [:]), url)
+        XCTAssertEqual(BuildSettings.substitute("$(UNSET:default=$(URL))", values: ["URL": url]), url)
+        XCTAssertEqual(BuildSettings.substitute("$(UNSET:default=\(url):upper)", values: [:]), url.uppercased())
+        XCTAssertEqual(BuildSettings.substitute("$(UNSET:default=$(URL))", values: ["URL": "a:upper"]), "a:upper")
+        XCTAssertEqual(BuildSettings.substitute("$(UNSET:default=${OTHER:default=Base})", values: [:]), "Base")
+        XCTAssertEqual(BuildSettings.substitute("$(KEY:default=$(MISSING):upper)", values: ["KEY": "ok"]), "OK")
+        for path in [
+            "$(UNSET:default=$(MISSING)/file)", "$(UNSET:default=$MISSING/file)",
+            "$(UNSET:default=${MISSING:identifier}.plist)", "$(UNSET:default=$(MISSING:unsupported))",
+            "$(UNSET:default=Base:unsupported)",
+        ] {
+            XCTAssertEqual(BuildSettings.substitute(path, values: [:]), path)
+        }
+        let path = "$(UNSET:default=$(ALIAS:identifier).plist)"
+        for alias in ["$(MISSING)", "$MISSING"] {
+            XCTAssertEqual(BuildSettings.substitute(path, values: ["ALIAS": alias]), path)
+        }
     }
 
     func testNestedDefaultsAndModifiers() {
