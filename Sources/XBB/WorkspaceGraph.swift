@@ -143,7 +143,7 @@ struct WorkspaceGraph {
 
     func inspect(
         _ index: Int, configuration: String, sdk: String, planning: Bool = false, context: PlanContext? = nil,
-        settings: [String: String]? = nil
+        settings: [String: String]? = nil, selected: Bool = false
     ) throws -> Row {
         let key = nodes[index]
         if let modern = modernProjects[key.project] {
@@ -296,7 +296,7 @@ struct WorkspaceGraph {
                     graph.config(for: graph.project, named: configuration),
                     graph.config(for: target, named: configuration),
                     target: target, configuration: configuration, sdk: sdk, sdkRoot: nil,
-                    sdkVersion: nil)
+                    sdkVersion: nil, selected: selected)
             let flags = try PluginFlags(words(settings["OTHER_SWIFT_FLAGS"] ?? ""))
             for ref in flags.references {
                 row.count("macroReference")

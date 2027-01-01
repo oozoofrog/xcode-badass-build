@@ -62,7 +62,8 @@ extension WorkspaceGraph {
     func needsWorkspacePlan(_ root: Int, options: Options) throws -> Bool {
         let key = nodes[root]
         if modernProjects[key.project] != nil { return false }
-        let row = try inspect(root, configuration: options.configuration, sdk: options.sdk.rawValue, planning: true)
+        let row = try inspect(
+            root, configuration: options.configuration, sdk: options.sdk.rawValue, planning: true, selected: true)
         return try !row.edges.isEmpty || projects[key.project].object(key.id).isHostTool
     }
 
@@ -276,7 +277,7 @@ extension WorkspaceGraph {
                     project.config(for: project.project, named: options.configuration),
                     project.config(for: target, named: options.configuration),
                     target: target, configuration: options.configuration, sdk: sdk.rawValue,
-                    sdkRoot: platform.root, sdkVersion: platform.version, scriptRoot: scriptRoot)
+                    sdkRoot: platform.root, sdkVersion: platform.version, scriptRoot: scriptRoot, selected: id == root)
                 inputs.settings = settings
                 if context != nil, target.isFramework {
                     staticFrameworks[Destination(target: id, sdk: sdk)] = settings["MACH_O_TYPE"] == "staticlib"

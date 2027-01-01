@@ -56,6 +56,7 @@ struct WorkspacePreflight: Codable {
         let status: Status
         let origin: XBBSource?
         let detail: String?
+        var request: ProjectError.Request?
     }
     struct Check: Codable {
         let id: Int
@@ -68,6 +69,7 @@ struct WorkspacePreflight: Codable {
         let detail: String?
         let blockedBy: [WorkspaceGraph.Destination]?
         var origin: XBBSource?
+        var request: ProjectError.Request?
 
         var destination: WorkspaceGraph.Destination { .init(target: id, sdk: sdk) }
         var issue: String { status.rawValue + (stage.map { "  " + $0.rawValue } ?? "") }
@@ -92,7 +94,8 @@ struct WorkspacePreflight: Codable {
                 format: .v1, checks: [], xbbID: try? executableID(),
                 setupFailure: SetupFailure(
                     status: Status(error), origin: XBBSource(error),
-                    detail: options.summaryOnly ? nil : String(describing: error)))
+                    detail: options.summaryOnly ? nil : String(describing: error),
+                    request: (error as? ProjectError)?.request))
         }
         if let destination = options.transfer {
             guard options.summaryOnly else { throw BuildError("Only anonymized preflight reports may be exported") }
@@ -267,7 +270,7 @@ extension WorkspaceGraph {
                     scriptNames: options.summaryOnly ? nil : target.scriptNames,
                     name: options.summaryOnly ? nil : target.name,
                     detail: options.summaryOnly ? nil : error.description,
-                    blockedBy: nil, origin: XBBSource(error))
+                    blockedBy: nil, origin: XBBSource(error), request: error.request)
             }
             let blockers = Set(target.dependencies.flatMap { failures[$0] ?? [] })
             if !blockers.isEmpty {
@@ -310,7 +313,7 @@ extension WorkspaceGraph {
                 id: index, sdk: context.sdk ?? options.sdk, status: .init(error), stage: context.stage,
                 scripts: 0, scriptNames: scripts, name: options.summaryOnly ? nil : failed,
                 detail: options.summaryOnly ? nil : String(describing: error), blockedBy: nil,
-                origin: XBBSource(error))
+                origin: XBBSource(error), request: (error as? ProjectError)?.request)
             return WorkspacePreflight(format: .v1, checks: [check], xbbID: try? executableID())
         }
         if let modern = modernProjects[key.project] {
@@ -380,7 +383,7 @@ extension WorkspaceGraph {
                         ? nil
                         : context.blockers.sorted {
                             $0.target == $1.target ? $0.sdk.rawValue < $1.sdk.rawValue : $0.target < $1.target
-                        }, origin: error.flatMap(XBBSource.init)))
+                        }, origin: error.flatMap(XBBSource.init), request: (error as? ProjectError)?.request))
         }
         return WorkspacePreflight(format: .v1, checks: checks, xbbID: try? executableID())
     }

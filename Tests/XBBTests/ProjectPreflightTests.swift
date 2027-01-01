@@ -271,6 +271,34 @@ final class ProjectPreflightTests: XCTestCase {
         }
     }
 
+    func testWrongRootSDKIsActionableButUnsupportedPlatformsStayUnsupported() throws {
+        let (_, project, workspace) = try fixture()
+        for (settings, actionable) in [
+            (["SDKROOT": "macosx"], true),
+            (["SDKROOT": "auto", "SUPPORTED_PLATFORMS": "macosx"], true),
+            (["SDKROOT": "auto", "SUPPORTED_PLATFORMS": "iphoneos"], false),
+            (["SDKROOT": "driverkit"], false),
+        ] {
+            try write(project, [:], settings: settings)
+            for url in [project, workspace] {
+                let args = arguments(url)
+                let report = try WorkspacePreflight.inspect(
+                    Options(["inspect", "--preflight", "--summary-only"] + args))
+                let failure = try XCTUnwrap(report.checks.first)
+                XCTAssertEqual(failure.status, .unsupported)
+                XCTAssertNil(failure.detail)
+                let result = NativeResult(preflight: report)
+                XCTAssertEqual(result.code, actionable ? 64 : 69, report.review)
+                XCTAssertTrue(result.line.hasSuffix(actionable ? "reason=destination" : "reason=unsupported"))
+            }
+            XCTAssertThrowsError(
+                try ModernProject.load(project, target: "App", configuration: "Debug", sdk: "iphonesimulator")
+            ) {
+                XCTAssertEqual(NativeResult(error: $0).code, actionable ? 64 : 69)
+            }
+        }
+    }
+
     func testPBXAppHonorsItsDeclaredSDKWhenSupportedPlatformsIsAbsent() throws {
         let (root, project, workspace) = try fixture()
         try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
@@ -297,6 +325,8 @@ final class ProjectPreflightTests: XCTestCase {
                 let report = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + args))
                 XCTAssertFalse(report.ready, report.review)
                 XCTAssertTrue(report.checks.contains { $0.detail?.contains("Incompatible SDK") == true }, report.review)
+                XCTAssertEqual(NativeResult(preflight: report).code, 64, report.review)
+                XCTAssertTrue(NativeResult(preflight: report).line.hasSuffix("reason=destination"))
             }
             if sdk == "macosx" {
                 for fix in ["SDKROOT = auto;", #"SDKROOT = macosx; SUPPORTED_PLATFORMS = "macosx iphonesimulator";"#] {

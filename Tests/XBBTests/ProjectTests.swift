@@ -200,7 +200,7 @@ final class ProjectTests: XCTestCase {
         try fixture(appPhases: "sources, resources, frameworks, script") { project, _ in
             XCTAssertThrowsError(try Project.load(project, target: nil, configuration: "Debug", sdk: "macosx")) {
                 error in
-                guard case ProjectError.unsupported(let detail, _, _) = error else {
+                guard case ProjectError.unsupported(let detail, _, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("PBXShellScriptBuildPhase (SwiftLint)"))

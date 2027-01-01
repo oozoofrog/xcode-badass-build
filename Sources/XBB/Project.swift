@@ -129,8 +129,20 @@ struct LocalProduct: Hashable, Sendable {
 }
 
 enum ProjectError: LocalizedError, CustomStringConvertible {
+    // Keep the v1 preflight status and attach a typed cause only when the
+    // caller can change the request. Never infer it from project-owned text.
+    enum Request: String, Codable {
+        case destination
+        case packageConsent = "package-consent"
+    }
+
+    var request: Request? {
+        if case .unsupported(_, _, _, let request) = self { return request }
+        return nil
+    }
+
     case invalid(String, file: String = #fileID, line: Int = #line)
-    case unsupported(String, file: String = #fileID, line: Int = #line)
+    case unsupported(String, file: String = #fileID, line: Int = #line, request: Request? = nil)
     case target(String, file: String = #fileID, line: Int = #line)
     case configuration(String, file: String = #fileID, line: Int = #line)
 
@@ -139,7 +151,7 @@ enum ProjectError: LocalizedError, CustomStringConvertible {
     var description: String {
         switch self {
         case .invalid(let detail, _, _): "Invalid Xcode project: \(detail)"
-        case .unsupported(let detail, _, _): "Unsupported Xcode project feature: \(detail)"
+        case .unsupported(let detail, _, _, _): "Unsupported Xcode project feature: \(detail)"
         case .target(let detail, _, _): "Xcode target selection failed: \(detail)"
         case .configuration(let detail, _, _): "Xcode configuration selection failed: \(detail)"
         }
@@ -355,7 +367,8 @@ struct Project {
                 try planned?.settings
                 ?? buildSettings(
                     projectConfig, targetConfig, target: current, configuration: configuration,
-                    sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion, scriptRoot: scriptRoot
+                    sdk: sdk, sdkRoot: sdkRoot, sdkVersion: sdkVersion, scriptRoot: scriptRoot,
+                    selected: id == target.id && workspace == nil
                 )
             let inputs = try buildInputs(
                 current, settings: settings, productOwners: productOwners,
@@ -452,7 +465,7 @@ struct Project {
         sdk: String,
         sdkRoot: String?,
         sdkVersion: String?,
-        scriptRoot: URL? = nil
+        scriptRoot: URL? = nil, selected: Bool = false
     ) throws -> [String: String] {
         var resolver = BuildSettings(root: root, file: file, target: target, configuration: configuration, sdk: sdk)
         resolver.assign(.scalar(try project.string("developmentRegion") ?? "en"), to: "DEVELOPMENT_LANGUAGE")
@@ -469,18 +482,18 @@ struct Project {
             let declared = declaredSettings["SDKROOT"]
             // SUPPORTED_PLATFORMS is authoritative for multi-platform apps.
             // Without it, an explicit SDK selects the family, even on macOS.
-            let family = [
-                "iphoneos": "iphonesimulator", "watchos": "watchsimulator",
-                "appletvos": "appletvsimulator", "xros": "xrsimulator",
-            ]
-            let destination = declared.flatMap { family[$0] ?? SDK(rawValue: $0)?.rawValue }
-            let requested = family[sdk] ?? sdk
+            let destination = declared.flatMap { SDK.destination(for: $0) }
+            let requested = SDK.destination(for: sdk)
             if (sdk == "watchsimulator" && ["iphoneos", "iphonesimulator"].contains(declared))
                 || (sdk == "iphonesimulator" && ["watchos", "watchsimulator"].contains(declared))
                 || ((declaredSettings["SUPPORTED_PLATFORMS"] ?? "").isEmpty && destination != nil
                     && destination != requested)
             {
-                throw ProjectError.unsupported("Incompatible SDK \(sdk) for \(target.name)")
+                let supported = (declaredSettings["SUPPORTED_PLATFORMS"] ?? "").split(whereSeparator: \.isWhitespace)
+                let alternative =
+                    destination.map { supported.isEmpty || supported.contains(Substring($0.rawValue)) } ?? false
+                throw ProjectError.unsupported(
+                    "Incompatible SDK \(sdk) for \(target.name)", request: selected && alternative ? .destination : nil)
             }
         }
         resolver.assign(.scalar(sdkRoot ?? sdk), to: "SDKROOT")
@@ -506,7 +519,12 @@ struct Project {
         if let platforms = settings["SUPPORTED_PLATFORMS"], !platforms.isEmpty,
             !platforms.split(whereSeparator: \.isWhitespace).contains(Substring(sdk))
         {
-            throw ProjectError.unsupported("SDK \(sdk) is outside \(target.name)'s SUPPORTED_PLATFORMS (\(platforms))")
+            let alternative = platforms.split(whereSeparator: \.isWhitespace).contains {
+                SDK(rawValue: String($0)) != nil
+            }
+            throw ProjectError.unsupported(
+                "SDK \(sdk) is outside \(target.name)'s SUPPORTED_PLATFORMS (\(platforms))",
+                request: selected && alternative ? .destination : nil)
         }
         return settings
     }
@@ -535,7 +553,7 @@ struct Project {
             url = path.map { base.appending(path: $0).standardizedFileURL } ?? base
         } catch let error as ProjectError {
             switch error {
-            case .unsupported(let detail, let file, let line):
+            case .unsupported(let detail, let file, let line, _):
                 throw ProjectError.unsupported(
                     "\(projectPath): xcconfig reference \(id): \(detail)", file: file, line: line)
             default:

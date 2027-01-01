@@ -43,4 +43,22 @@ final class NativeResultTests: XCTestCase {
                     format: .v1, checks: [],
                     setupFailure: .init(status: .configuration, origin: nil, detail: nil))), .usage)
     }
+
+    func testConsentDoesNotHideOtherFailuresOrDependOnDiagnosticText() throws {
+        func result(_ requests: [ProjectError.Request?]) throws -> NativeResult {
+            let checks = requests.enumerated().map { index, request in
+                WorkspacePreflight.Check(
+                    id: index, sdk: .macosx, status: .unsupported, stage: .packages, scripts: 0,
+                    name: nil, detail: "Incompatible SDK --evaluate-packages", blockedBy: nil, request: request)
+            }
+            let data = try JSONEncoder().encode(WorkspacePreflight(format: .v1, checks: checks))
+            return try NativeResult(preflight: JSONDecoder().decode(WorkspacePreflight.self, from: data))
+        }
+        XCTAssertEqual(try result([.packageConsent, .packageConsent]), .packageConsent)
+        XCTAssertEqual(try result([.packageConsent, nil]), .unsupported)
+        XCTAssertEqual(try result([.packageConsent, .destination]), .destination)
+        XCTAssertEqual(try result([nil]), .unsupported)
+        XCTAssertTrue(NativeResult.packageConsent.line.hasSuffix("result=unsupported reason=package-consent"))
+        XCTAssertTrue(NativeResult.destination.line.hasSuffix("result=failed reason=destination"))
+    }
 }

@@ -438,7 +438,8 @@ struct ModernProject {
             resolver.assign(.scalar("@loader_path/../Frameworks"), to: "LD_RUNPATH_SEARCH_PATHS")
         }
         for layer in layers { try layer.apply(to: &resolver, sdk: platform) }
-        let declared = try resolver.resolve()["SDKROOT"] ?? platform
+        let declaredSettings = try resolver.resolve()
+        let declared = declaredSettings["SDKROOT"] ?? platform
         switch (declared, platform) {
         case ("watchos", "iphonesimulator") where embedded:
             return try resolvedSettings(
@@ -449,7 +450,14 @@ struct ModernProject {
             break
         case ("auto", _) where SDK(rawValue: platform) != nil: break
         case _ where declared == platform: break
-        default: throw ProjectError.unsupported("SDK \(declared) for destination \(platform)")
+        default:
+            let supported = (declaredSettings["SUPPORTED_PLATFORMS"] ?? "").split(whereSeparator: \.isWhitespace)
+            let alternative =
+                SDK.destination(for: declared).map {
+                    supported.isEmpty || supported.contains(Substring($0.rawValue))
+                } ?? false
+            throw ProjectError.unsupported(
+                "SDK \(declared) for destination \(platform)", request: !embedded && alternative ? .destination : nil)
         }
         resolver.assign(.scalar(platform), to: "SDKROOT")
         resolver.assign(.scalar(platform), to: "PLATFORM_NAME")
@@ -465,7 +473,10 @@ struct ModernProject {
         if let supported = result["SUPPORTED_PLATFORMS"], !supported.isEmpty {
             let platforms = try words(supported)
             guard platforms.contains(platform) else {
-                throw ProjectError.unsupported("\(platform) outside \(name)'s SUPPORTED_PLATFORMS (\(supported))")
+                let alternative = platforms.contains { SDK(rawValue: $0) != nil }
+                throw ProjectError.unsupported(
+                    "\(platform) outside \(name)'s SUPPORTED_PLATFORMS (\(supported))",
+                    request: !embedded && alternative ? .destination : nil)
             }
             if declared == "auto", let raw = result["TARGETED_DEVICE_FAMILY"], !raw.isEmpty {
                 result["TARGETED_DEVICE_FAMILY"] = try BundleBuilder.selectedFamilies(

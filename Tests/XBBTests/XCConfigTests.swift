@@ -120,7 +120,7 @@ final class XCConfigTests: XCTestCase {
             "Config/Optional.xcconfig": "// Comment\nFLAGS[arch=arm64] = unsupported",
         ]) { project in
             XCTAssertThrowsError(try settings(project)) { error in
-                guard case ProjectError.unsupported(let detail, _, _) = error else {
+                guard case ProjectError.unsupported(let detail, _, _, _) = error else {
                     return XCTFail("Unexpected error \(error)")
                 }
                 XCTAssertTrue(detail.contains("Config/Optional.xcconfig:2"))

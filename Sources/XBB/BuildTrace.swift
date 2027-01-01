@@ -17,7 +17,7 @@ struct XBBSource: RawRepresentable, Codable, Equatable {
             (fileID, line) = (error.file, error.line)
         } else if let error = error as? ProjectError {
             switch error {
-            case .invalid(_, let file, let n), .unsupported(_, let file, let n),
+            case .invalid(_, let file, let n), .unsupported(_, let file, let n, _),
                 .configuration(_, let file, let n), .target(_, let file, let n):
                 (fileID, line) = (file, n)
             }

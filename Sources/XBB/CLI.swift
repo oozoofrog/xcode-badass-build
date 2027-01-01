@@ -18,6 +18,16 @@ struct BuildError: Error, CustomStringConvertible {
 enum SDK: String, Codable {
     case macosx, iphonesimulator, watchsimulator, appletvsimulator, xrsimulator
 
+    static func destination(for sdk: String) -> Self? {
+        switch sdk {
+        case "iphoneos": .iphonesimulator
+        case "watchos": .watchsimulator
+        case "appletvos": .appletvsimulator
+        case "xros": .xrsimulator
+        default: Self(rawValue: sdk)
+        }
+    }
+
     var platform: (deployment: String, os: String) {
         switch self {
         case .macosx: ("MACOSX_DEPLOYMENT_TARGET", "macosx")

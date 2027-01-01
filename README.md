@@ -40,8 +40,10 @@ xbb build --project Example.xcodeproj --target Example --sdk iphonesimulator
 | 종료 코드 | 의미 | 처리 |
 | --- | --- | --- |
 | 0 | 계획 가능 또는 빌드 성공 | 다음 단계로 진행한다. |
+| 64 | `reason=destination` | 선택한 타깃의 지원 플랫폼을 확인하고 `--sdk`를 바꾼다. |
 | 64 | 옵션, 타깃 또는 구성 오류 | 호출 인자를 확인한다. |
 | 65 | 프로젝트, 컴파일 또는 스크립트 오류 | 진단과 원본 로그를 확인한다. |
+| 69 | `reason=package-consent` | 매니페스트를 검토하고 신뢰할 수 있을 때만 `--evaluate-packages`로 다시 확인한다. |
 | 69 | XBB 미지원 | 같은 구성으로 Apple 도구를 사용한다. |
 | 70 | 내부 오류 또는 분류하지 못한 도구 실패 | 명령, 버전, 로그를 보존하고 Apple 도구로 비교한다. |
 

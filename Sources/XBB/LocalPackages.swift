@@ -59,7 +59,8 @@ final class LocalPackages {
     static var deferred: ProjectError {
         .unsupported(
             "Preflight does not evaluate SwiftPM manifests by default. "
-                + "Use --evaluate-packages for trusted packages or inspect --project to expand products.")
+                + "Use --evaluate-packages for trusted packages or inspect --project to expand products.",
+            request: .packageConsent)
     }
 
     private struct Destination: Hashable {

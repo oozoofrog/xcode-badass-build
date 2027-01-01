@@ -3,7 +3,8 @@ import Foundation
 /// Machine-readable results are opt-in. Keep the legacy status and stdout
 /// (including preflight JSON and the last product path) intact by default.
 enum NativeResult: String, Sendable {
-    case built, ready, usage, project, compiler, script, unsupported
+    case built, ready, usage, destination, project, compiler, script, unsupported
+    case packageConsent = "package-consent"
     case internalError = "internal"
 
     // git archive substitutes the commit. A working tree might contain edits,
@@ -17,9 +18,9 @@ enum NativeResult: String, Sendable {
     var code: Int32 {
         switch self {
         case .built, .ready: 0
-        case .usage: 64
+        case .usage, .destination: 64
         case .project, .compiler, .script: 65
-        case .unsupported: 69
+        case .unsupported, .packageConsent: 69
         case .internalError: 70
         }
     }
@@ -28,6 +29,7 @@ enum NativeResult: String, Sendable {
         let result =
             switch self {
             case .built, .ready, .unsupported: rawValue
+            case .packageConsent: "unsupported"
             default: "failed"
             }
         return "engine=xbb commit=\(Self.revision) result=\(result) reason=\(code == 0 ? "none" : rawValue)"
@@ -42,23 +44,28 @@ enum NativeResult: String, Sendable {
         if let failure = error as? BuildError {
             self = failure.result
         } else {
-            self.init(WorkspacePreflight.Status(error))
+            self.init(WorkspacePreflight.Status(error), request: (error as? ProjectError)?.request)
         }
     }
 
-    private init(_ status: WorkspacePreflight.Status) {
+    private init(_ status: WorkspacePreflight.Status, request: ProjectError.Request? = nil) {
         switch status {
         case .planned: self = .ready
         case .blocked, .error: self = .internalError
         case .target, .configuration: self = .usage
         case .invalid: self = .project
-        case .unsupported: self = .unsupported
+        case .unsupported:
+            switch request {
+            case .destination: self = .destination
+            case .packageConsent: self = .packageConsent
+            case nil: self = .unsupported
+            }
         }
     }
 
     init(preflight: WorkspacePreflight) {
         if let failure = preflight.setupFailure {
-            self.init(failure.status)
+            self.init(failure.status, request: failure.request)
         } else if preflight.ready {
             self = .ready
         } else {
@@ -67,7 +74,18 @@ enum NativeResult: String, Sendable {
             let statuses = Set(preflight.checks.map(\.status))
             let root = [WorkspacePreflight.Status.target, .configuration, .invalid, .error, .unsupported]
                 .first { statuses.contains($0) }
-            self.init(root ?? .error)
+            // Report deferred evaluation only when it is the sole blocker.
+            // A real unsupported sibling still requires another build engine.
+            let failures = preflight.checks.filter { $0.status == .unsupported }
+            let request: ProjectError.Request?
+            if failures.contains(where: { $0.request == .destination }) {
+                request = .destination
+            } else if !failures.isEmpty && failures.allSatisfy({ $0.request == .packageConsent }) {
+                request = .packageConsent
+            } else {
+                request = nil
+            }
+            self.init(root ?? .error, request: request)
         }
     }
 
