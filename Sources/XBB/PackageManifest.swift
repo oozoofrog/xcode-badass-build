@@ -16,6 +16,23 @@ struct PackageManifest: Decodable {
             let identity: String
             /// Nil for a package from source control.
             let path: String?
+            struct Location: Decodable {
+                struct Remote: Decodable {
+                    let urlString: String
+                    init(from decoder: Decoder) throws {
+                        struct Address: Decodable { let urlString: String }
+                        let value = try decoder.singleValueContainer()
+                        if let string = try? value.decode(String.self) {
+                            urlString = string
+                        } else {
+                            urlString = try value.decode(Address.self).urlString
+                        }
+                    }
+                }
+                let remote: [Remote]?
+                let local: [String]?
+            }
+            let location: Location?
             let nameForTargetDependencyResolutionOnly: String?
             struct Trait: Decodable { let name: String }
             let traits: [Trait]?

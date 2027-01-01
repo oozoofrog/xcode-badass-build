@@ -247,7 +247,9 @@ extension WorkspaceGraph {
                 _ = try Toolchain.xcodeExtensionInputs(bin: platform.bin)
             }
             if evaluate {
-                let packages = LocalPackages(tools: platform, runner: runner, scratch: options.output, options: options)
+                let packages = LocalPackages(
+                    tools: platform, runner: runner, scratch: options.output, options: options,
+                    modernTargets: modernProjects[project] == nil ? nil : targets)
                 planned = try Array(packages.expand(targets, context: context).suffix(targets.count))
             }
         }

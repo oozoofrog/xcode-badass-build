@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A remote package as an Xcode project declares it.
@@ -30,6 +31,9 @@ struct RemotePackage: Hashable, Sendable {
 
     /// HTTPS and SSH addresses of one repository are equal.
     static func repository(_ location: String) -> String {
+        if location.hasPrefix("file://") {
+            return location.hasSuffix("/") ? String(location.dropLast()) : location
+        }
         var name = location.lowercased()
         if let scheme = name.range(of: "://") { name.removeSubrange(..<scheme.upperBound) }
         if let user = name.firstIndex(of: "@"), !name[..<user].contains("/") { name.removeSubrange(...user) }
@@ -91,6 +95,7 @@ final class RemotePackages {
         let pins: [Pin]?
     }
     private let file: URL
+    let enclosingPackage: URL?
     /// Xcode may replace the file at any time. One plan uses one state of it.
     private let contents: Data?
     private lazy var resolved = contents.map { data in Result { try JSONDecoder().decode(Resolved.self, from: data) } }
@@ -105,11 +110,25 @@ final class RemotePackages {
     init(
         project: URL, directory: URL,
         clones: URL = .cachesDirectory.appending(path: "org.swift.swiftpm/repositories"),
-        trace: BuildTrace? = nil
+        trace: BuildTrace? = nil, enclosingPackage: URL? = nil
     ) {
         let workspace =
             project.pathExtension == "xcworkspace" ? project : project.appending(path: "project.xcworkspace")
-        file = workspace.appending(path: "xcshareddata/swiftpm/Package.resolved")
+        let primary = workspace.appending(path: "xcshareddata/swiftpm/Package.resolved")
+        var info = stat()
+        // A workspace's own pins always win, even when stale or malformed.
+        // Xcode can keep the lock at the package root for an app inside it.
+        if project.pathExtension == "xcodeproj", let enclosingPackage,
+            lstat(primary.path, &info) == -1, errno == ENOENT,
+            lstat(enclosingPackage.appending(path: "Package.resolved").path, &info) == 0,
+            info.st_mode & S_IFMT == S_IFREG
+        {
+            self.enclosingPackage = enclosingPackage
+            file = enclosingPackage.appending(path: "Package.resolved")
+        } else {
+            self.enclosingPackage = nil
+            file = primary
+        }
         contents = try? Data(contentsOf: file)
         self.directory = directory
         self.clones = clones

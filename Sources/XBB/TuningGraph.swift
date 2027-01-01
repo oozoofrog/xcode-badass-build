@@ -73,7 +73,8 @@ struct TuningGraph {
             workspace ? "contents.xcworkspacedata" : modern ? "project.xcproj" : "project.pbxproj")
         var plan = [WorkspaceGraph.Job]()
         let targets: [BuildTarget]
-        let packages = LocalPackages(tools: tools, runner: runner, scratch: scratch, options: options)
+        let packages = LocalPackages(
+            tools: tools, runner: runner, scratch: scratch, options: options, modernTargets: modernTargets)
         if workspace, let name = options.target {
             if let workspaceJobs {
                 plan = workspaceJobs

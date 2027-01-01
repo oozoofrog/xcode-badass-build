@@ -27,16 +27,28 @@ final class LocalPackages {
         return try SwiftLintPlugin(executable: tool, root: root, targetDirectory: target, sources: sources)
     }
 
-    init(tools: Toolchain, runner: Runner, scratch: URL, options: Options) {
+    init(tools: Toolchain, runner: Runner, scratch: URL, options: Options, modernTargets: [BuildTarget]? = nil) {
         self.tools = tools
         self.runner = runner
         // Preflight leaves nothing behind. Keep its checkouts while the planner reads them.
         self.scratch =
             options.preflight ? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) : scratch
         self.options = options
+        // Limit package-root pins to a single explicitly referenced enclosing
+        // local package. Never search arbitrary parents or combine lockfiles.
+        let products = modernTargets?.flatMap(\.packages) ?? []
+        var enclosing: URL?
+        if (options.packageContainer ?? options.project).pathExtension == "xcodeproj",
+            !products.isEmpty, products.allSatisfy({ $0.remotes.isEmpty })
+        {
+            let project = runner.directory.resolvingSymlinksInPath().path
+            let roots = Set(products.flatMap(\.candidates).map { $0.resolvingSymlinksInPath().path })
+                .filter { project.hasPrefix($0 + "/") }
+            if roots.count == 1, let path = roots.first { enclosing = URL(fileURLWithPath: path, isDirectory: true) }
+        }
         self.remotes = RemotePackages(
             project: options.packageContainer ?? options.project, directory: self.scratch.appending(path: "checkouts"),
-            trace: options.trace ?? runner.trace ?? Runner.fallbackTrace)
+            trace: options.trace ?? runner.trace ?? Runner.fallbackTrace, enclosingPackage: enclosing)
         self.platforms = [tools.sdk: tools]
     }
 
@@ -199,7 +211,24 @@ final class LocalPackages {
                         candidates: sources.compactMap(\.path).map {
                             URL(fileURLWithPath: $0, isDirectory: true, relativeTo: directory)
                         },
-                        remotes: sources.filter { $0.path == nil }.map { RemotePackage($0) },
+                        remotes: try sources.filter { $0.path == nil }.map { source in
+                            guard let root = remotes.enclosingPackage else { return RemotePackage(source) }
+                            // The enclosing lock is authoritative for its own
+                            // manifest, never for an unrelated local product.
+                            let location =
+                                source.location?.remote?.first?.urlString
+                                ?? source.location?.local?.first.map { URL(fileURLWithPath: $0).absoluteString }
+                            guard directory.path == root.path, let location,
+                                let requirement = source.requirement?.versions
+                            else {
+                                throw ProjectError.unsupported("Expected Xcode package pins for \(source.identity)")
+                            }
+                            let remote = RemotePackage(location: location, requirement: requirement)
+                            guard remote.identity == source.identity.lowercased() else {
+                                throw ProjectError.unsupported("Unexpected package identity \(source.identity)")
+                            }
+                            return remote
+                        },
                         product: edge.name)
                     resolved = try resolve(reference, for: destination)
                 }

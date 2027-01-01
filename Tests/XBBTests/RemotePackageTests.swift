@@ -182,6 +182,88 @@ final class RemotePackageTests: XCTestCase {
         XCTAssertFalse(RemotePackages.clean("", at: revision))
     }
 
+    @MainActor func testNestedProjectUsesItsLocalPackagePinUntilXcodeWritesItsOwn() async throws {
+        let parent = try fixture()
+        let child = Fixture(root: parent.root.appending(path: "Apps/Example"))
+        // SwiftPM's dump-package records a local source-control path literally,
+        // including spaces. The corresponding pin contains a file URL.
+        let remote = parent.root.appending(path: "Repositories/Shared").path
+        let first = try parent.commit("Shared", manifest: shared, source: "public let base = 41")
+        let second = try parent.commit("Shared", manifest: shared, source: "public let base = 42")
+        try parent.write(
+            "Package.swift",
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name:"Root", products:[.library(name:"Online",targets:["Online"])],
+                dependencies:[.package(url:"\(remote)",from:"2.0.0")],
+                targets:[.target(name:"Online", dependencies:[.product(name:"Shared",package:"Shared")])])
+            """)
+        try parent.write("Sources/Online/Code.swift", "import Shared\npublic func answer() -> Int { base }")
+        try child.app(version: ["version": "1.0.0"])
+        let file = child.project.appending(path: "project.xcproj")
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        document["packages"] = [["kind": "local", "path": "../.."]]
+        var targets = try XCTUnwrap(document["targets"] as? [[String: Any]])
+        targets[0]["package-product-members"] = [["product-name": "Online"]]
+        document["targets"] = targets
+        try JSONSerialization.data(withJSONObject: document).write(to: file)
+        let primary = parent.root.appending(path: "Package.resolved")
+        let runner = Runner(directory: child.root, verbose: false)
+        func preflight() throws -> WorkspacePreflight {
+            try WorkspacePreflight.inspect(child.options("inspect", flags: ["--preflight", "--evaluate-packages"]))
+        }
+        func run(_ value: String) async throws {
+            let check = try preflight()
+            XCTAssertTrue(check.ready, check.review)
+            let app = try await build(child.options())
+            XCTAssertEqual(
+                try runner.execute(app.appending(path: "Contents/MacOS/Client").path, [], capture: true), value)
+        }
+        XCTAssertFalse(try preflight().ready)
+        try parent.pin(["Shared": ["revision": first, "version": "1.0.0"]], in: primary)
+        XCTAssertFalse(try preflight().ready)
+        let fork = Fixture(root: parent.root.appending(path: "Other"))
+        try fork.pin(["Shared": ["revision": first, "version": "2.0.0"]], in: primary)
+        let mismatch = try preflight()
+        XCTAssertFalse(mismatch.ready)
+        let detail = try XCTUnwrap(mismatch.checks.first?.detail)
+        XCTAssertTrue(detail.contains("does not satisfy"), detail)
+        try parent.pin(["Shared": ["revision": first, "version": "2.0.0"]], in: primary)
+        let contents = try Data(contentsOf: primary)
+        try await run("41")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: child.resolved.path))
+        try parent.pin([:], in: child.resolved)
+        XCTAssertFalse(try preflight().ready)
+        try parent.pin(["Shared": ["revision": second, "version": "2.1.0"]], in: child.resolved)
+        try await run("42")
+        XCTAssertEqual(try Data(contentsOf: primary), contents)
+        let workspace = parent.root.appending(path: "Group.xcworkspace")
+        try parent.write(
+            "Group.xcworkspace/contents.xcworkspacedata",
+            #"<Workspace><FileRef location="group:Apps/Example/App.xcodeproj"/></Workspace>"#)
+        let flags = [
+            "inspect", "--workspace", workspace.path, "--target", "Client", "--sdk", "macosx",
+            "--preflight", "--evaluate-packages",
+        ]
+        let missing = try WorkspacePreflight.inspect(Options(flags))
+        XCTAssertFalse(missing.ready, missing.review)
+        try parent.pin(
+            ["Shared": ["revision": first, "version": "2.0.0"]],
+            in: workspace.appending(path: "xcshareddata/swiftpm/Package.resolved"))
+        let own = try WorkspacePreflight.inspect(Options(flags))
+        XCTAssertTrue(own.ready, own.review)
+    }
+
+    func testPackageSourceControlLocationsAndLocalRepositoryCase() throws {
+        for raw in [#""https://example.invalid/Kit.git""#, #"{"urlString":"https://example.invalid/Kit.git"}"#] {
+            let data = Data(#"{"identity":"kit","location":{"remote":[\#(raw)]}}"#.utf8)
+            let source = try JSONDecoder().decode(PackageManifest.Dependency.Source.self, from: data)
+            XCTAssertEqual(source.location?.remote?.first?.urlString, "https://example.invalid/Kit.git")
+        }
+        XCTAssertNotEqual(RemotePackage.repository("file:///One/Kit"), RemotePackage.repository("file:///one/Kit"))
+    }
+
     func testAnUnusedRemoteDependencyNeedsNoPin() throws {
         let f = try fixture()
         try f.app(version: ["version": "1.2.0"])
