@@ -79,6 +79,26 @@ final class TuistPreflightTests: XCTestCase {
         XCTAssertEqual(custom["DWARF_DSYM_FILE_NAME"], "custom")
     }
 
+    @MainActor func testDeclaredPostScriptInputGetsTheCurrentProductsSymbols() async throws {
+        let f = try fixture()
+        let text = FrameworkTests.project.replacingOccurrences(of: "sources, links", with: "sources, links, script")
+            .replacingOccurrences(
+                of: "x = {isa",
+                with: #"""
+                    script = {isa = PBXShellScriptBuildPhase;
+                        inputPaths = ("$(DWARF_DSYM_FOLDER_PATH)/$(DWARF_DSYM_FILE_NAME)");
+                        shellScript = "set -eu\ntest -s \"$SCRIPT_INPUT_FILE_0/Contents/Resources/DWARF/$PRODUCT_NAME\"\ntest -s \"$SCRIPT_INPUT_FILE_0/Contents/Info.plist\""; };
+                    x = {isa
+                    """#)
+        let report = try f.inspect(text)
+        XCTAssertTrue(report.ready, report.review)
+        let trace = BuildTrace(["SampleKit"])
+        var options = try f.options(extra: ["--allow-scripts"])
+        options.trace = trace
+        _ = try await build(options)
+        XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "dsymutil" }.count, 1)
+    }
+
     @MainActor func testPostScriptStagesDSYMSubdirectory() async throws {
         let f = try fixture()
         let text = FrameworkTests.project.replacingOccurrences(of: "sources, links", with: "sources, links, script")
@@ -99,6 +119,7 @@ final class TuistPreflightTests: XCTestCase {
         options.trace = trace
         _ = try await build(options)
         XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "script" }.count, 1)
+        XCTAssertFalse(trace.snapshot().0.contains { $0.tool == "dsymutil" })
     }
 
     @MainActor func testDistributionBuildInstallsBothInterfacesAndInvalidatesCache() async throws {

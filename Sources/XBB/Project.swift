@@ -473,9 +473,11 @@ struct Project {
                 "appletvos": "appletvsimulator", "xros": "xrsimulator",
             ]
             let destination = declared.flatMap { family[$0] ?? SDK(rawValue: $0)?.rawValue }
+            let requested = family[sdk] ?? sdk
             if (sdk == "watchsimulator" && ["iphoneos", "iphonesimulator"].contains(declared))
                 || (sdk == "iphonesimulator" && ["watchos", "watchsimulator"].contains(declared))
-                || ((declaredSettings["SUPPORTED_PLATFORMS"] ?? "").isEmpty && destination != nil && destination != sdk)
+                || ((declaredSettings["SUPPORTED_PLATFORMS"] ?? "").isEmpty && destination != nil
+                    && destination != requested)
             {
                 throw ProjectError.unsupported("Incompatible SDK \(sdk) for \(target.name)")
             }

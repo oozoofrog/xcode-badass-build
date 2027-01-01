@@ -221,11 +221,31 @@ extension Compiler {
                 }
             }
             if phase.post, let path = env["BUILT_PRODUCTS_DIR"] {
+                if let symbols = try scriptSymbols(files.inputs, environment: env) {
+                    produced.insert(symbols.path)
+                }
                 _ = try scriptDependencies(
                     files.inputs, in: URL(fileURLWithPath: path, isDirectory: true), produced: produced)
                 produced.formUnion(files.outputs.map { $0.standardizedFileURL.path })
             }
         }
+    }
+
+    // A post-link script may consume this product's own dSYM. It is
+    // generated in the private stage only when declared as an input.
+    private func scriptSymbols(_ inputs: [URL], environment: [String: String]) throws -> URL? {
+        guard let directory = environment["DWARF_DSYM_FOLDER_PATH"],
+            let name = environment["DWARF_DSYM_FILE_NAME"], let products = environment["BUILT_PRODUCTS_DIR"]
+        else { return nil }
+        let folder = URL(fileURLWithPath: directory).appending(path: name).standardizedFileURL
+        guard inputs.contains(where: { $0.path == folder.path || $0.path.hasPrefix(folder.path + "/") }) else {
+            return nil
+        }
+        guard target.isApp, !target.isHostTool, !target.isStaticFramework, name.hasSuffix(".dSYM"),
+            !name.contains("/"), !name.contains("\0"),
+            folder.path.hasPrefix(URL(fileURLWithPath: products).standardizedFileURL.path + "/")
+        else { throw ProjectError.unsupported("Script dSYM input \(name) in \(target.name)") }
+        return folder
     }
 
     // Only explicit dependencies may supply an input next to the staged
@@ -273,6 +293,15 @@ extension Compiler {
                 stagedHeader = true
             }
             if let folder = product?.deletingLastPathComponent() {
+                if let symbols = try scriptSymbols(files.inputs, environment: env),
+                    produced.insert(symbols.path).inserted, let path = env["EXECUTABLE_PATH"]
+                {
+                    let executable = folder.appending(path: path)
+                    try mkdir(symbols.deletingLastPathComponent())
+                    try runner.run(
+                        tools.bin.appending(path: "dsymutil").path,
+                        ["--num-threads", "1", executable.path, "-o", symbols.path])
+                }
                 for input in try scriptDependencies(files.inputs, in: folder, produced: produced)
                 where staged.insert(input).inserted {
                     let destination = folder.appending(path: input.lastPathComponent)
