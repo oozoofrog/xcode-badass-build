@@ -261,7 +261,7 @@ struct TuningGraph {
             // An isolated tuning copy must contain the same prebuilt modules.
             // relative(_:) below rejects archives outside the project root.
             if let flags = target.settings["OTHER_LDFLAGS"],
-                let archive = try? SwiftArchive(settings: target.settings, flags: words(flags))
+                let archive = try? SwiftArchive(settings: target.settings, flags: words(flags), environment: [:])
             {
                 inputs.insert(archive.root)
             }

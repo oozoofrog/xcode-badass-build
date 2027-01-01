@@ -228,6 +228,15 @@ final class SwiftArchiveTests: XCTestCase {
         var options = try Options(["build", "--project", project.path, "--build-dir", out.path, "--no-profile"])
         let graph = try TuningGraph(options, scratch: root.appending(path: "scratch"))
         let baseline = try graph.inputDigest()
+        do {
+            setenv("CPATH", "/usr/local/include", 1)
+            defer { unsetenv("CPATH") }
+            XCTAssertEqual(try graph.inputDigest(), baseline)
+            let data = try Data(contentsOf: archive)
+            try (data + Data([0])).write(to: archive)
+            XCTAssertNotEqual(try graph.inputDigest(), baseline)
+            try data.write(to: archive)
+        }
         func run(_ expected: Int, reuse: Bool, line: UInt = #line) async throws {
             let trace = BuildTrace(["Client"])
             options.trace = trace

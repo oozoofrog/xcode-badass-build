@@ -39,7 +39,10 @@ final class TuningTests: XCTestCase {
         XCTAssertNotEqual(first, try identity([]))
         for directory in [project.deletingLastPathComponent(), scratch.appending(path: "Missing")] {
             XCTAssertNoThrow(
-                try identity(["SWIFT_INCLUDE_PATHS=" + directory.path, "LIBRARY_SEARCH_PATHS=" + directory.path]))
+                try identity([
+                    "SWIFT_INCLUDE_PATHS=" + directory.path, "LIBRARY_SEARCH_PATHS=" + directory.path,
+                    "OTHER_LDFLAGS=-lSupport",
+                ]))
         }
     }
 
