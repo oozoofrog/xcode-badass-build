@@ -199,6 +199,59 @@ final class RemotePackageTests: XCTestCase {
         XCTAssertTrue(refused.checks.first?.detail?.contains("does not satisfy") == true, refused.review)
     }
 
+    @MainActor func testPBXPreflightFindsThePinnedCheckoutBesideAnUnrelatedGraphCache() async throws {
+        let f = try fixture()
+        let revision = try f.commit("Shared", manifest: shared, source: "public let value = 42")
+        try f.pin(["Shared": ["revision": revision, "version": "2.0.0"]])
+        let location = f.root.appending(path: "Repositories/Shared").absoluteString
+        try f.write("main.swift", "import Shared\nprint(value)")
+        try f.write(
+            "App.xcodeproj/project.pbxproj",
+            """
+            { rootObject = p; objects = {
+                p = { isa = PBXProject; mainGroup = g; targets = (app); buildConfigurationList = list;
+                    packageReferences = (remote); };
+                g = { isa = PBXGroup; };
+                list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                    SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 6;
+                    PRODUCT_BUNDLE_IDENTIFIER = org.example.Client; }; };
+                app = { isa = PBXNativeTarget; name = Client; productType = "com.apple.product-type.application";
+                    buildConfigurationList = list; buildPhases = (src); packageProductDependencies = (shared); };
+                remote = { isa = XCRemoteSwiftPackageReference; repositoryURL = "\(location)";
+                    requirement = { kind = exactVersion; version = 2.0.0; }; };
+                shared = { isa = XCSwiftPackageProductDependency; package = remote; productName = Shared; };
+                src = { isa = PBXSourcesBuildPhase; files = (input); };
+                input = { isa = PBXBuildFile; fileRef = main; };
+                main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+            }; }
+            """)
+        _ = try await build(f.options())
+        let request = try f.options("inspect", flags: ["--preflight", "--evaluate-packages"])
+        let state = stateDirectory(for: request.output)
+        let manifests = state.appending(path: "manifests")
+        let tools = try TuningGraph(f.options("inspect"), scratch: manifests).tools
+        let key = try digest([locationKey(f.project), request.configuration, tools.identity])
+        let graph = state.appending(path: key).appending(path: "manifests")
+        try mkdir(graph)
+        let checkout = manifests.appending(path: "checkouts/\(revision)/shared")
+        let index = checkout.appending(path: ".git/index")
+        let original = try Data(contentsOf: index)
+        func evaluations() throws -> Int {
+            let trace = BuildTrace([])
+            let result = try Runner.$fallbackTrace.withValue(trace) { try WorkspacePreflight.inspect(request) }
+            XCTAssertTrue(result.ready, result.review)
+            return trace.snapshot().0.filter { $0.tool == "swift-package" }.count
+        }
+        XCTAssertEqual(try evaluations(), 0)
+        let extra = checkout.appending(path: "untracked")
+        try Data("sentinel".utf8).write(to: extra)
+        XCTAssertEqual(try evaluations(), 1)
+        XCTAssertEqual(try Data(contentsOf: extra), Data("sentinel".utf8))
+        XCTAssertEqual(try Data(contentsOf: index), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: graph.path), [])
+    }
+
     func testVerifyEachCheckoutOncePerPlanButCheckEveryRequirement() throws {
         let f = try fixture()
         let revision = try f.commit("Shared", manifest: shared, source: "public let number = 1")

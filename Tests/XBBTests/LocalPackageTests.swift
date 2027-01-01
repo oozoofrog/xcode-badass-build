@@ -649,7 +649,7 @@ final class LocalPackageTests: XCTestCase {
             "App.xcodeproj/project.pbxproj",
             """
             { rootObject = p; objects = {
-                p = { isa = PBXProject; mainGroup = g; targets = (app\(linkLibrary ? ", lib" : ""));
+                p = { isa = PBXProject; mainGroup = g; targets = (app\(linkLibrary ? ", lib, other" : ""));
                     buildConfigurationList = list; packageReferences = (local); };
                 g = { isa = PBXGroup; };
                 list = { isa = XCConfigurationList; buildConfigurations = (debug); };
@@ -659,6 +659,8 @@ final class LocalPackageTests: XCTestCase {
                 app = { isa = PBXNativeTarget; name = Client; productType = "com.apple.product-type.application";
                     buildConfigurationList = list; buildPhases = (src\(linkLibrary ? ", link" : ""));
                     packageProductDependencies = (support); };
+                other = { isa = PBXNativeTarget; name = Other; productType = "com.apple.product-type.application";
+                    buildConfigurationList = list; buildPhases = (src); packageProductDependencies = (support); };
                 lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static";
                     buildConfigurationList = list; buildPhases = (coreSrc); productReference = archive; };
                 coreSrc = { isa = PBXSourcesBuildPhase; files = (coreInput); };
@@ -696,6 +698,29 @@ final class LocalPackageTests: XCTestCase {
             }
             XCTAssertEqual(count, 0, flag)
         }
+    }
+
+    @MainActor func testWorkspacePreflightFindsBothGraphAndSingleBuildManifestsInOneOutput() async throws {
+        let f = try pbxApp(linkLibrary: true)
+        let args = [
+            "--workspace", f.root.appending(path: "Client.xcworkspace").path, "--sdk", "macosx",
+            "--build-dir", f.root.appending(path: "out").path,
+        ]
+        func count(_ target: String) throws -> Int {
+            let request = try Options(["inspect", "--preflight", "--evaluate-packages", "--target", target] + args)
+            return try evaluations {
+                let result = try WorkspacePreflight.inspect(request)
+                XCTAssertTrue(result.ready, result.review)
+            }
+        }
+        _ = try await build(Options(["build", "--target", "Client"] + args))
+        XCTAssertEqual(try count("Client"), 0)
+        try f.manifest("First", name: "Revised", product: "Support", module: "Support")
+        XCTAssertEqual(try count("Other"), 1)
+        _ = try await build(Options(["build", "--target", "Other"] + args))
+        XCTAssertEqual(try count("Other"), 0)
+        try f.manifest("First", name: "Kit", product: "Support", module: "Support")
+        XCTAssertEqual(try count("Client"), 0)
     }
 
     @MainActor func testSinglePBXAppPreflightReusesTheBuildManifestThroughEitherContainer() async throws {

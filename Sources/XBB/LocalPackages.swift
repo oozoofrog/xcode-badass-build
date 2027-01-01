@@ -10,7 +10,7 @@ final class LocalPackages {
     let scratch: URL
     let options: Options
     private let remotes: RemotePackages
-    private let prior: (folder: URL, locks: [FileHandle])?
+    private let prior: (folders: [URL], locks: [FileHandle])?
     private var manifests = [URL: PackageManifest]()
     private var owners = [LocalProduct: URL]()
     private var platforms: [SDK: Toolchain]
@@ -31,7 +31,7 @@ final class LocalPackages {
 
     // A trusted preflight can read an idle build, but never waits for one or
     // creates its state. Lock in withWorkspace's order so cleanup also sees us.
-    private static func borrow(_ folder: URL, for options: Options) -> (URL, [FileHandle])? {
+    private static func borrow(_ folder: URL, for options: Options) -> ([URL], [FileHandle])? {
         guard options.preflight, options.evaluatePackages else { return nil }
         let state = stateDirectory(for: options.output)
         guard folder.path.hasPrefix(state.path + "/"), folder.lastPathComponent == "manifests" else { return nil }
@@ -50,22 +50,23 @@ final class LocalPackages {
                 opened.st_dev == current.st_dev, opened.st_ino == current.st_ino
             else { return nil }
         }
-        var current = stat()
-        var source = folder
-        if lstat(source.path, &current) != 0 {
-            // PBX preflight uses the workspace graph even for apps that
-            // buildSingle can link, including same-project static libraries.
-            // Only a missing graph cache can fall back to the single build.
-            guard errno == ENOENT,
-                folder.deletingLastPathComponent().deletingLastPathComponent().path == state.path
-            else { return nil }
-            source = state.appending(path: "manifests")
-            guard lstat(source.path, &current) == 0 else { return nil }
+        // PBX preflight uses the workspace graph even for apps handled by
+        // buildSingle. Both build paths can share one output across targets.
+        var candidates = [folder]
+        if folder.deletingLastPathComponent().deletingLastPathComponent().path == state.path {
+            candidates.append(state.appending(path: "manifests"))
         }
-        let expected = state.resolvingSymlinksInPath().path + source.path.dropFirst(state.path.count)
-        guard current.st_mode & S_IFMT == S_IFDIR, source.resolvingSymlinksInPath().path == expected
-        else { return nil }
-        return (URL(fileURLWithPath: expected, isDirectory: true), locks)
+        let root = state.resolvingSymlinksInPath().path
+        var folders = [URL]()
+        for source in candidates {
+            var current = stat()
+            let expected = root + source.path.dropFirst(state.path.count)
+            guard lstat(source.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
+                source.resolvingSymlinksInPath().path == expected
+            else { continue }
+            folders.append(URL(fileURLWithPath: expected, isDirectory: true))
+        }
+        return folders.isEmpty ? nil : (folders, locks)
     }
 
     init(tools: Toolchain, runner: Runner, scratch: URL, options: Options, modernTargets: [BuildTarget]? = nil) {
@@ -152,17 +153,22 @@ final class LocalPackages {
             return (try digest(inputs) + ".manifest.json", stamps)
         }
 
+        let folders = options.preflight ? prior?.folders ?? [] : [scratch]
+        let priorCheckouts = prior?.folders.map { $0.appending(path: "checkouts") } ?? []
         func cached(_ key: String, at directory: URL, remote: Bool = false) -> PackageManifest? {
-            guard let folder = options.preflight ? prior?.folder : scratch else { return nil }
-            let saved = folder.appending(path: key)
-            var info = stat()
-            guard lstat(saved.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                let data = try? Data(contentsOf: saved),
-                let value = try? JSONDecoder().decode(PackageManifest.self, from: data),
-                !remote || !value.dependencies.contains(where: { $0.fileSystem?.isEmpty == false })
-            else { return nil }
-            manifests[directory] = value
-            return value
+            for folder in folders {
+                if remote, !directory.path.hasPrefix(folder.path + "/checkouts/") { continue }
+                let saved = folder.appending(path: key)
+                var info = stat()
+                guard lstat(saved.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                    let data = try? Data(contentsOf: saved),
+                    let value = try? JSONDecoder().decode(PackageManifest.self, from: data),
+                    !remote || !value.dependencies.contains(where: { $0.fileSystem?.isEmpty == false })
+                else { continue }
+                manifests[directory] = value
+                return value
+            }
+            return nil
         }
 
         func manifest(at directory: URL) throws -> PackageManifest {
@@ -216,7 +222,7 @@ final class LocalPackages {
             var matches = try packages(in: reference.candidates)
             if matches.isEmpty || reference.checkRemoteOwners {
                 let checkouts = try reference.remotes.map { package in
-                    try remotes.checkout(package, borrowing: prior?.folder.appending(path: "checkouts")) { path in
+                    try remotes.checkout(package, borrowing: priorCheckouts) { path in
                         // Never run a manifest inside a borrowed checkout.
                         guard let input = try? manifestInput(at: path) else { return false }
                         return cached(input.key, at: path, remote: true) != nil

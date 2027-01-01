@@ -136,7 +136,7 @@ final class RemotePackages {
     }
 
     func checkout(
-        _ package: RemotePackage, borrowing prior: URL? = nil, hasManifest: (URL) -> Bool = { _ in false }
+        _ package: RemotePackage, borrowing folders: [URL] = [], hasManifest: (URL) -> Bool = { _ in false }
     ) throws -> URL {
         let name = try component(package.identity)
         let (revision, location) = try pin(package)
@@ -145,7 +145,7 @@ final class RemotePackages {
         let destination = parent.appending(path: name, directoryHint: .isDirectory)
         if verified.contains(destination) { return destination }
         let files = FileManager.default
-        if let prior {
+        for prior in folders {
             let saved = prior.appending(path: revision).appending(path: name, directoryHint: .isDirectory)
             if verified.contains(saved) { return saved }
             var info = stat()
