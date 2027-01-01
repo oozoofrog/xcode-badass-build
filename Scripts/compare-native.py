@@ -148,13 +148,15 @@ def build(root, args, engine, output, stage, round_no, expected):
     log = prefix.with_suffix(".log")
     err = prefix.with_suffix(".err")
     before = host()
-    result = subprocess.run([args.sampler, "--check-load", "--interval-ms", "10", "--timeout-s", "300", "--output", report,
+    result = subprocess.run([args.sampler, "--check-load", "--interval-ms", str(args.interval_ms),
+                             "--timeout-s", "300", "--output", report,
                              "--stdout", log, "--stderr", err, "--cwd", root, "--", *cmd])
     after = host()
     if result.returncode:
         raise RuntimeError(f"{engine} {stage}: {log.read_text()[-1200:]}\n{err.read_text()[-1200:]}")
     sample = json.loads(report.read_text())
-    if sample["exit_code"] or sample["timed_out"] or sample["interrupted"]:
+    if (sample["exit_code"] or sample["timed_out"] or sample["interrupted"]
+            or sample["interval_ms"] != args.interval_ms):
         raise RuntimeError(f"Invalid sample at {prefix}")
     command("/usr/bin/codesign", "--verify", "--deep", "--strict", product)
     info = plistlib.loads((product / "Contents/Info.plist").read_bytes())
@@ -203,6 +205,7 @@ def main():
     p.add_argument("--rounds", type=int, default=6)
     p.add_argument("--files", type=int, default=32)
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--interval-ms", type=int, default=10, help="Process tree sample interval in milliseconds (1–60000).")
     p.add_argument("--packages", action="store_true", help="Three products from one pinned local Git package.")
     p.add_argument("--skip-apple", action="store_true")
     p.add_argument("--check-load", action="store_true", help="Omit rounds with pressure or other observed builds.")
@@ -211,6 +214,8 @@ def main():
         p.error("Run inside xbb lock or eyebuild lock to keep queue waits out of the measurements.")
     if min(args.files, args.jobs, args.rounds) < 1:
         p.error("Use positive jobs, rounds and file counts.")
+    if not 1 <= args.interval_ms <= 60000:
+        p.error("Use a sampling interval between 1 and 60000 ms.")
     engines = ["xbb"] + (["baseline"] if args.baseline else []) + ([] if args.skip_apple else ["apple"])
     for key in ["sampler", "xbb", "baseline"]:
         if getattr(args, key):
@@ -229,7 +234,8 @@ def main():
 
     steps = ["clean", "edit", "unchanged", "restore"]
     report = {"files": args.files, "jobs": args.jobs, "packages": args.packages, "machine": platform.machine(),
-              "engines": versions(), "sampler_sha256": sha(args.sampler), "rounds": args.rounds,
+              "engines": versions(), "sampler_sha256": sha(args.sampler), "interval_ms": args.interval_ms,
+              "rounds": args.rounds,
               "complete": False, "check_load": args.check_load, "omitted": [0], "rows": rows}
     orders = []
     for order in itertools.permutations(engines):

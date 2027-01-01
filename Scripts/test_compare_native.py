@@ -10,6 +10,17 @@ spec.loader.exec_module(module)
 
 
 class NativeComparisonTests(unittest.TestCase):
+    def test_refuse_invalid_sampling_intervals_before_launch(self):
+        argv = ["compare-native", "--xbb", "xbb", "--sampler", "sampler", "--output", "unused", "--interval-ms"]
+        for value in ["0", "-1", "60001"]:
+            with self.subTest(value=value), patch("sys.argv", argv + [value]), patch("sys.stderr") as error, \
+                    patch.dict(module.os.environ, EYEBUILD_GLOBAL_LOCK_HELD="1"), patch.object(module, "fixture") as fixture:
+                with self.assertRaises(SystemExit) as raised:
+                    module.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("sampling interval", str(error.write.call_args_list))
+                fixture.assert_not_called()
+
     def test_lock_alias_is_not_outside_activity(self):
         with patch.object(module, "command", side_effect=["used = 1.50M", " 42 0:01.05 eyebuild"]):
             host = module.host()
