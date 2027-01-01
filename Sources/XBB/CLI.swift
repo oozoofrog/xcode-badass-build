@@ -366,8 +366,7 @@ enum CLI {
                     if let destination = options.transfer {
                         print("Preflight \(check.ready ? "ready" : "failed"). Exported \(destination.path)")
                     } else {
-                        let output = diagnostics ? check : check.legacyOutput
-                        print(String(decoding: try encoder.encode(output), as: UTF8.self))
+                        print(String(decoding: try encoder.encode(check.legacyOutput), as: UTF8.self))
                     }
                     NativeResult(preflight: check).finish(diagnostics: diagnostics)
                 }

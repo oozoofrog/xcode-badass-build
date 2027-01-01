@@ -49,7 +49,7 @@ xbb build --project Example.xcodeproj --target Example --sdk iphonesimulator
 | 69 | XBB 미지원 | 같은 구성으로 Apple 도구를 사용한다. |
 | 70 | 내부 오류 또는 분류하지 못한 도구 실패 | 명령, 버전, 로그를 보존하고 Apple 도구로 비교한다. |
 
-스크립트 실행 동의 요청은 그 스크립트를 XBB가 지원한다는 보장이 아니다. 패키지 저장소 주소가 다르거나 잠금 파일을 읽을 수 없으면 먼저 원인을 확인한다. 진단용 사유 `script-consent`와 `package-resolution`은 이전 버전도 읽을 수 있도록 `--to`로 저장하는 사전 검사 보고서에서 생략한다.
+스크립트 실행 동의 요청은 그 스크립트를 XBB가 지원한다는 보장이 아니다. 패키지 저장소 주소가 다르거나 잠금 파일을 읽을 수 없으면 먼저 원인을 확인한다. `script-consent`와 `package-resolution`은 표준 오류의 마지막 줄에서 확인한다. 이전 버전과 호환되도록 표준 출력의 JSON과 `--to`로 저장한 보고서에서는 두 값을 생략한다.
 
 ## 빌드 전에 프로젝트 구조 확인하기
 

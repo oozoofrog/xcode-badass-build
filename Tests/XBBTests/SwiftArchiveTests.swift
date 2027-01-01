@@ -246,10 +246,30 @@ final class SwiftArchiveTests: XCTestCase {
         let project = root.appending(path: "Client.xcodeproj")
         try mkdir(project)
         let file = project.appending(path: "project.xcproj")
+        let kit = root.appending(path: "Kit")
+        let sources = kit.appending(path: "Sources/Support")
+        try mkdir(sources)
+        let manifest = """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Kit", products: [.library(name: "Support", targets: ["Support"])],
+                                  targets: [.target(name: "Support")])
+            """
+        try Data(manifest.utf8).write(to: kit.appending(path: "Package.swift"))
+        func package(_ value: String) throws {
+            try Data("public func supportTag() -> String { \"\(value)\" }".utf8)
+                .write(to: sources.appending(path: "Tag.swift"))
+        }
+        func entitlements(_ group: String) throws {
+            try PropertyListSerialization.data(
+                fromPropertyList: ["com.apple.security.application-groups": [group]], format: .xml, options: 0
+            ).write(to: root.appending(path: "Child.entitlements"))
+        }
         let text = """
             {"configurations":["Debug"],"build-settings":{
                "SDKROOT":"iphoneos","IPHONEOS_DEPLOYMENT_TARGET":"17.0","SWIFT_VERSION":"6",
                "PRODUCT_BUNDLE_IDENTIFIER":"org.example.$(TARGET_NAME)"},
+             "packages":[{"kind":"local","path":"Kit"}],
              "files":[{"path":"main.swift","target-membership":["Client/compile-sources"]},
                       {"path":"Child.swift","target-membership":["Child/compile-sources"]},
                       {"path":"<PRODUCTS>/Child.appex","target-membership":[
@@ -257,7 +277,9 @@ final class SwiftArchiveTests: XCTestCase {
              "targets":[{"name":"Client","product":"Products/Client.app","product-type":"application",
                "build-phases":["compile-sources",{"kind":"copy","name":"Extensions","bundle-base-path":"plugins-directory"}]},
               {"name":"Child","product":"Products/Child.appex","product-type":"app-extension",
+               "package-product-members":[{"product-name":"Support"}],
                "build-phases":["compile-sources","frameworks"],"build-settings":{
+                "CODE_SIGN_ENTITLEMENTS":"Child.entitlements",
                 "PRODUCT_BUNDLE_IDENTIFIER":"org.example.Client.Child","OTHER_LDFLAGS":["-framework","UserNotificationsUI"]}}]}
             """
         try Data(text.utf8).write(to: file)
@@ -267,6 +289,10 @@ final class SwiftArchiveTests: XCTestCase {
             "build", "--project", project.path, "--target", "Client", "--sdk", "iphonesimulator",
             "--build-dir", root.appending(path: "out").path, "--no-profile",
         ]
+        var tag = "OriginalLibraryValue"
+        var group = "group.org.example.alpha"
+        try package(tag)
+        try entitlements(group)
         func run(_ marker: String, reuse: Bool) async throws {
             let trace = BuildTrace(["Client", "Child"])
             var options = try Options(args)
@@ -276,16 +302,32 @@ final class SwiftArchiveTests: XCTestCase {
             let image = app.appending(path: "PlugIns/Child.appex/Child")
             let loaded = try runner.execute("/usr/bin/xcrun", ["otool", "-L", image.path], capture: true)
             XCTAssertTrue(loaded.contains("/System/Library/Frameworks/UserNotificationsUI.framework/"))
-            XCTAssertNotNil(try Data(contentsOf: image).range(of: Data(marker.utf8)))
+            let content = try Data(contentsOf: image)
+            for value in [marker, tag, group] {
+                XCTAssertNotNil(content.range(of: Data(value.utf8)), value)
+            }
             let event = try XCTUnwrap(trace.snapshot().1.first { $0.target == trace.id(for: "Child") })
             XCTAssertEqual(event.reason, reuse ? "unchanged" : "external-inputs")
         }
         for marker in ["FirstProbe", "OtherProbe"] {
-            try Data("import Foundation\npublic class Child: NSObject { public let name = \"\(marker)\" }".utf8)
-                .write(to: root.appending(path: "Child.swift"))
+            let source = """
+                import Foundation
+                import UserNotificationsUI
+                import Support
+                public class Child: NSObject { public let name = "\(marker)"; public let label = supportTag() }
+                """
+            try Data(source.utf8).write(to: root.appending(path: "Child.swift"))
             try await run(marker, reuse: false)
             try await run(marker, reuse: true)
         }
+        group = "group.org.example.bravo"
+        try entitlements(group)
+        try await run("OtherProbe", reuse: false)
+        try await run("OtherProbe", reuse: true)
+        tag = "ModifiedLibraryValue"
+        try package(tag)
+        try await run("OtherProbe", reuse: false)
+        try await run("OtherProbe", reuse: true)
         let custom = text.replacingOccurrences(
             of: #""OTHER_LDFLAGS""#, with: #""FRAMEWORK_SEARCH_PATHS":["$(SRCROOT)"],"OTHER_LDFLAGS""#)
         try Data(custom.utf8).write(to: file)
