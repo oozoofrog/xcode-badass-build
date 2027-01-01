@@ -51,9 +51,19 @@ final class LocalPackages {
             else { return nil }
         }
         var current = stat()
-        let expected = state.resolvingSymlinksInPath().path + folder.path.dropFirst(state.path.count)
-        guard lstat(folder.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
-            folder.resolvingSymlinksInPath().path == expected
+        var source = folder
+        if lstat(source.path, &current) != 0 {
+            // PBX preflight uses the workspace graph even for apps that
+            // buildSingle can link, including same-project static libraries.
+            // Only a missing graph cache can fall back to the single build.
+            guard errno == ENOENT,
+                folder.deletingLastPathComponent().deletingLastPathComponent().path == state.path
+            else { return nil }
+            source = state.appending(path: "manifests")
+            guard lstat(source.path, &current) == 0 else { return nil }
+        }
+        let expected = state.resolvingSymlinksInPath().path + source.path.dropFirst(state.path.count)
+        guard current.st_mode & S_IFMT == S_IFDIR, source.resolvingSymlinksInPath().path == expected
         else { return nil }
         return (URL(fileURLWithPath: expected, isDirectory: true), locks)
     }

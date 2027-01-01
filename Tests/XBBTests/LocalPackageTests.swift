@@ -637,10 +637,11 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasSuffix(".manifest.json") })
     }
 
-    @MainActor func testSinglePBXAppPreflightReusesTheBuildManifestThroughEitherContainer() async throws {
+    private func pbxApp(linkLibrary: Bool) throws -> Fixture {
         let f = try fixture()
         try f.manifest("First", name: "Kit", product: "Support", module: "Support")
         try f.write("main.swift", "import Support\nprint(answer)")
+        try f.write("Core.swift", "public let version = 2")
         try f.write(
             "Client.xcworkspace/contents.xcworkspacedata",
             #"<Workspace><FileRef location="group:App.xcodeproj"/></Workspace>"#)
@@ -648,15 +649,24 @@ final class LocalPackageTests: XCTestCase {
             "App.xcodeproj/project.pbxproj",
             """
             { rootObject = p; objects = {
-                p = { isa = PBXProject; mainGroup = g; targets = (app); buildConfigurationList = list;
-                    packageReferences = (local); };
+                p = { isa = PBXProject; mainGroup = g; targets = (app\(linkLibrary ? ", lib" : ""));
+                    buildConfigurationList = list; packageReferences = (local); };
                 g = { isa = PBXGroup; };
                 list = { isa = XCConfigurationList; buildConfigurations = (debug); };
                 debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
                     SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 6;
                     PRODUCT_BUNDLE_IDENTIFIER = org.example.Client; }; };
                 app = { isa = PBXNativeTarget; name = Client; productType = "com.apple.product-type.application";
-                    buildConfigurationList = list; buildPhases = (src); packageProductDependencies = (support); };
+                    buildConfigurationList = list; buildPhases = (src\(linkLibrary ? ", link" : ""));
+                    packageProductDependencies = (support); };
+                lib = { isa = PBXNativeTarget; name = Core; productType = "com.apple.product-type.library.static";
+                    buildConfigurationList = list; buildPhases = (coreSrc); productReference = archive; };
+                coreSrc = { isa = PBXSourcesBuildPhase; files = (coreInput); };
+                coreInput = { isa = PBXBuildFile; fileRef = core; };
+                core = { isa = PBXFileReference; path = Core.swift; sourceTree = SOURCE_ROOT; };
+                link = { isa = PBXFrameworksBuildPhase; files = (linked); };
+                linked = { isa = PBXBuildFile; fileRef = archive; };
+                archive = { isa = PBXFileReference; path = libCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
                 local = { isa = XCLocalSwiftPackageReference; relativePath = First; };
                 support = { isa = XCSwiftPackageProductDependency; package = local; productName = Support; };
                 src = { isa = PBXSourcesBuildPhase; files = (input); };
@@ -664,6 +674,32 @@ final class LocalPackageTests: XCTestCase {
                 main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
             }; }
             """)
+        return f
+    }
+
+    @MainActor func testStaticLibraryPBXPreflightUsesTheManifestForEachBuildPath() async throws {
+        let f = try pbxApp(linkLibrary: true)
+        let workspace = f.root.appending(path: "Client.xcworkspace")
+        for (flag, container) in [("--project", f.project), ("--workspace", workspace)] {
+            let output = f.root.appending(path: container.pathExtension)
+            let args = [
+                flag, container.path, "--target", "Client", "--sdk", "macosx", "--build-dir", output.path,
+            ]
+            _ = try await build(Options(["build"] + args))
+            let standalone = stateDirectory(for: output).appending(path: "manifests")
+            XCTAssertEqual(FileManager.default.fileExists(atPath: standalone.path), flag == "--project")
+            let count = try evaluations {
+                let request = try Options(["inspect", "--preflight", "--evaluate-packages"] + args)
+                let result = try WorkspacePreflight.inspect(request)
+                XCTAssertTrue(result.ready, result.review)
+                XCTAssertEqual(result.checks.compactMap(\.name), ["Core", "Client"])
+            }
+            XCTAssertEqual(count, 0, flag)
+        }
+    }
+
+    @MainActor func testSinglePBXAppPreflightReusesTheBuildManifestThroughEitherContainer() async throws {
+        let f = try pbxApp(linkLibrary: false)
         let flags = ["--preflight", "--evaluate-packages"]
         let project = try f.options("inspect", flags: flags)
         let workspace = try Options(
@@ -695,6 +731,12 @@ final class LocalPackageTests: XCTestCase {
         try f.manifest("First", name: "Changed", product: "Support", module: "Support")
         XCTAssertEqual(try count(workspace), 1)
         XCTAssertEqual(try fingerprint([manifests]), before)
+        try f.manifest("First", name: "Kit", product: "Support", module: "Support")
+        XCTAssertEqual(try count(project), 0)
+        let moved = f.root.appending(path: "moved")
+        try FileManager.default.moveItem(at: manifests, to: moved)
+        try FileManager.default.createSymbolicLink(at: manifests, withDestinationURL: moved)
+        XCTAssertEqual(try count(project), 1)
     }
 
     @MainActor func testTrustedPreflightOnlyReadsAnIdleBuildsMatchingManifest() async throws {

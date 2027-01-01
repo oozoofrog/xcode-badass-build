@@ -217,8 +217,7 @@ extension WorkspaceGraph {
         }
         let scriptRoot = options.scriptConsent != .denied ? base.appending(path: "scripts") : nil
         var jobs = [Job]()
-        var packageBase = base
-        lazy var packages = WorkspacePackages(tools: tools, options: options, base: packageBase)
+        lazy var packages = WorkspacePackages(tools: tools, options: options, base: base)
         var planned = [Destination: Int]()
         var active = Set<Destination>()
         var rejected = [Destination: Set<Destination>]()
@@ -292,11 +291,6 @@ extension WorkspaceGraph {
             let row = try inspect(
                 id, configuration: options.configuration, sdk: sdk.rawValue, planning: true, context: context,
                 settings: inputs.settings)
-            // Preflight also visits roots that buildSingle handles. Match its
-            // manifest directory before resolving packages for the graph.
-            if options.preflight, id == root, row.edges.isEmpty, !target.isHostTool {
-                packageBase = state
-            }
             context?.scriptNames = row.scripts
             var dependencies = Set<Int>()
             var archives = Set<Int>()
