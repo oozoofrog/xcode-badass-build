@@ -10,7 +10,8 @@ extension Compiler {
         }
         let builder = bundle(at: template)
         let inputs = target.resourceInputs + [builder.sourcePlist].compactMap { $0 }
-        let stamp = try fingerprint(inputs)
+        let project = (options.project.deletingLastPathComponent(), target.projectCatalogs)
+        let stamp = try fingerprint(inputs, project: project)
         func key() throws -> String {
             try digest(
                 [
@@ -29,7 +30,7 @@ extension Compiler {
         defer { try? FileManager.default.removeItem(at: stage) }
         try builder.prepareResources()
         try builder.finish(executable: nil) { try runScripts(product: template) }
-        guard try fingerprint(inputs) == stamp else {
+        guard try fingerprint(inputs, project: project) == stamp else {
             throw BuildError("Resources changed while building \(product)")
         }
         let owner = state.appendingPathComponent(try digest(output.path) + ".owner")

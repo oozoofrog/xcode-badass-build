@@ -238,7 +238,12 @@ struct Compiler {
         let state = work.appendingPathComponent("compile.json")
         let shape = work.appendingPathComponent("plan")
         let headerKey = try prepareHeaders()
-        let inputs = try (swift + other).map { try fingerprint([$0]) }
+        func sourceKeys() throws -> [String] {
+            let project =
+                target.packageManifest == nil ? (options.project.deletingLastPathComponent(), target.sources) : nil
+            return try (swift + other).map { try fingerprint([$0], project: project) }
+        }
+        let inputs = try sourceKeys()
         let previous = Record.read(state)
         // Header search, plugins and external linker inputs can introduce undeclared dependencies.
         let external = ["HEADER_SEARCH_PATHS", "SWIFT_INCLUDE_PATHS", "LIBRARY_SEARCH_PATHS"]
@@ -638,7 +643,7 @@ struct Compiler {
             trace(reason, whole ? Array(swift.indices) : before.indices.filter { before[$0] != after[$0] })
         }
         let signature = try fingerprint(paths)
-        guard try (swift + other).map({ try fingerprint([$0]) }) == inputs,
+        guard try sourceKeys() == inputs,
             try importPlan().key == bridgeKey, try pluginFingerprint() == pluginKey,
             try BinaryModules(binaries).key == modules.key
         else {

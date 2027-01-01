@@ -20,6 +20,9 @@ extension Compiler {
     /// Standalone PBX plans and workspace jobs must enforce the same checks
     /// before invoking any compiler or touching a script's input file lists.
     func validatePBXInputs(context: PlanContext? = nil) throws {
+        if options.command == .inspect {
+            try target.validateProjectLinks(root: options.project.deletingLastPathComponent(), context: context)
+        }
         if options.command == .inspect, !target.scripts.isEmpty {
             context?.stage = .script
             try validateScriptPaths()

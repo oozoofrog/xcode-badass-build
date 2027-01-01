@@ -305,6 +305,10 @@ extension WorkspaceGraph {
                 let targets = try modern.plan(
                     target: name, configuration: options.configuration,
                     sdk: options.sdk.rawValue, consent: .planning, context: context)
+                for target in targets {
+                    context.target = target.name
+                    try target.validateProjectLinks(root: modern.project.deletingLastPathComponent(), context: context)
+                }
                 return try projectChecks(targets, project: key.project, options: options, context: context)
             } catch {
                 return failedTarget(error, context: context)

@@ -232,9 +232,18 @@ extension Compiler {
         let models = target.intentDefinitions
         let definitions = models + target.resources.filter(CoreDataModel.accepts)
         let modelKey = try fingerprint(definitions)
+        let files = target.resourceInputs + packageBundles
+        let project = (options.project.deletingLastPathComponent(), target.projectCatalogs)
+        var linked = false
+        let initial = try fingerprint(files, project: project, onProjectLink: { linked = true })
+        func validateLinks() throws {
+            if linked, try fingerprint(files, project: project) != initial {
+                throw BuildError("Linked resources changed while building \(target.name)")
+            }
+        }
         let inputs = try digest(
             [
-                tools.identity, digest(settings), minimum, fingerprint(target.resourceInputs + packageBundles),
+                tools.identity, digest(settings), minimum, initial,
                 digest(target.copies.map(\.directory)), modelKey,
             ] + target.modelSelections)
         let metal = bundle(at: template).metal
@@ -248,6 +257,7 @@ extension Compiler {
         let code: Artifact
         if let current = try? resourceKey(), let record = Record.read(stamp), record.matches(current, [resources]) {
             code = try await self.compile(generated: record.generated)
+            try validateLinks()
             prepared = record
             key = current
         } else {
@@ -259,6 +269,7 @@ extension Compiler {
             async let compilation = self.compile(generated: generated)
             try builder.prepareResources()
             code = try await compilation
+            try validateLinks()
             // Code generation and resource compilation both read the source definition.
             guard try fingerprint(definitions) == modelKey else {
                 throw BuildError("Model definitions changed while building \(target.name)")

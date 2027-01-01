@@ -25,9 +25,12 @@ func rawDigest<T: Encodable>(_ value: T) throws -> String {
     return hex(SHA256.hash(data: try encoder.encode(value)))
 }
 
-/// An input must not hide behind a symbolic link. A packaged Mac framework contains links to its current version:
-/// `links` compares where they point.
-func fingerprint(_ files: [URL], relativeTo base: URL? = nil, links: Bool = false) throws -> String {
+/// Packaged frameworks compare link text. Only explicitly listed project inputs
+/// can follow a link, and must also compare the bytes the compiler will see.
+func fingerprint(
+    _ files: [URL], relativeTo base: URL? = nil, links: Bool = false,
+    project: (root: URL, files: [URL])? = nil, onProjectLink: (() -> Void)? = nil
+) throws -> String {
     let cache = NativeCache.current
     let root = cache?.sourceRoot
     var portable: SHA256?
@@ -39,7 +42,7 @@ func fingerprint(_ files: [URL], relativeTo base: URL? = nil, links: Bool = fals
         hash.update(data: data)
         portable?.update(data: data)
     }
-    func visit(_ url: URL) throws {
+    func visit(_ url: URL, top: URL) throws {
         // The same no-follow read supplies type, permissions and the cache key.
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
@@ -56,10 +59,22 @@ func fingerprint(_ files: [URL], relativeTo base: URL? = nil, links: Bool = fals
         case S_IFLNK where links:
             update(Data([2]))
             update(Data(try FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8))
+        case S_IFLNK:
+            guard let project else {
+                throw BuildError("Expected regular file or directory, found \(url.path)")
+            }
+            guard project.files.contains(top) else {
+                throw ProjectError.unsupported("Unsupported project link \(url.path)")
+            }
+            let link = try projectLink(url, top: top, root: project.root)
+            update(Data([3]))
+            update(Data(try rawDigest(link.paths).utf8))
+            update(Data(try fingerprint([link.file], relativeTo: link.file).utf8))
+            onProjectLink?()
         case S_IFDIR:
             update(Data([0]))
             let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
-            for child in children.sorted(by: { $0.path < $1.path }) { try visit(child) }
+            for child in children.sorted(by: { $0.path < $1.path }) { try visit(child, top: top) }
         case S_IFREG:
             update(Data([1]))
             func read() throws -> Data { try Data(contentsOf: url, options: .mappedIfSafe) }
@@ -68,7 +83,7 @@ func fingerprint(_ files: [URL], relativeTo base: URL? = nil, links: Bool = fals
             throw BuildError("Expected regular file or directory, found \(url.path)")
         }
     }
-    for file in files { try visit(file) }
+    for file in files { try visit(file, top: file) }
     let result = hex(hash.finalize())
     if let portable { cache?.remember(result, as: hex(portable.finalize())) }
     return result
