@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// SwiftPM evaluates manifests only. Remote packages come from the commits in Package.resolved.
@@ -9,6 +10,7 @@ final class LocalPackages {
     let scratch: URL
     let options: Options
     private let remotes: RemotePackages
+    private let prior: (folder: URL, lock: Int32)?
     private var manifests = [URL: PackageManifest]()
     private var owners = [LocalProduct: URL]()
     private var platforms: [SDK: Toolchain]
@@ -27,12 +29,35 @@ final class LocalPackages {
         return try SwiftLintPlugin(executable: tool, root: root, targetDirectory: target, sources: sources)
     }
 
+    // A trusted preflight can read an idle build, but never waits for one or
+    // creates its state. Keep withWorkspace's directory lock until planning ends.
+    private static func borrow(_ folder: URL, for options: Options) -> (URL, Int32)? {
+        guard options.preflight, options.evaluatePackages else { return nil }
+        let state = stateDirectory(for: options.output)
+        guard folder.path.hasPrefix(state.path + "/"), folder.lastPathComponent == "manifests" else { return nil }
+        let fd = open(state.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        var opened = stat()
+        var current = stat()
+        let expected = state.resolvingSymlinksInPath().path + folder.path.dropFirst(state.path.count)
+        guard flock(fd, LOCK_SH | LOCK_NB) == 0, fstat(fd, &opened) == 0, lstat(state.path, &current) == 0,
+            opened.st_dev == current.st_dev, opened.st_ino == current.st_ino,
+            lstat(folder.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
+            folder.resolvingSymlinksInPath().path == expected
+        else {
+            close(fd)
+            return nil
+        }
+        return (URL(fileURLWithPath: expected, isDirectory: true), fd)
+    }
+
     init(tools: Toolchain, runner: Runner, scratch: URL, options: Options, modernTargets: [BuildTarget]? = nil) {
         self.tools = tools
         self.runner = runner
         // Preflight leaves nothing behind. Keep its checkouts while the planner reads them.
         self.scratch =
             options.preflight ? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) : scratch
+        prior = Self.borrow(scratch, for: options)
         self.options = options
         // Limit package-root pins to a single explicitly referenced enclosing
         // local package. Never search arbitrary parents or combine lockfiles.
@@ -53,6 +78,7 @@ final class LocalPackages {
     }
 
     deinit {
+        if let prior { close(prior.lock) }
         if options.preflight { try? FileManager.default.removeItem(at: scratch) }
     }
 
@@ -85,30 +111,45 @@ final class LocalPackages {
         var binaryTargets = [Module: BinarySlice]()
         let debug = options.configuration == "Debug"
 
-        func manifest(at directory: URL) throws -> PackageManifest {
-            if let value = manifests[directory] { return value }
+        func manifestKey(at directory: URL) throws -> String? {
             let file = directory.appending(path: "Package.swift")
             guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
             else { throw BuildError("Package.swift missing in \(directory.path)", result: .project) }
             // SwiftPM starts slowly. A manifest that only describes its package gives the same answer until its text,
             // its place or the tools change. Any other import, and `Context`, can read something else.
-            let texts = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
                 .filter { $0.lastPathComponent.hasPrefix("Package") && $0.pathExtension == "swift" }
-                .sorted { $0.path < $1.path }.map { try String(contentsOf: $0, encoding: .utf8) }
-            let plain = texts.allSatisfy { text in
-                !text.contains("Context")
-                    && text.components(separatedBy: "import ").dropFirst().allSatisfy {
-                        $0.hasPrefix("PackageDescription")
-                    }
+                .sorted { $0.path < $1.path }
+            var inputs = [tools.identity, directory.path]
+            for source in files {
+                var info = stat()
+                guard lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+                let text = try String(contentsOf: source, encoding: .utf8)
+                guard !text.contains("Context"), !text.contains("CommandLine"),
+                    !text.replacing(/\bimport\s+PackageDescription\b/, with: "").contains(/\bimport\b/)
+                else { return nil }
+                inputs += [source.lastPathComponent, text]
             }
-            let name = try digest([tools.identity, directory.path] + texts)
-            let saved = scratch.appending(path: name + ".manifest.json")
-            if plain, let data = try? Data(contentsOf: saved),
-                let value = try? JSONDecoder().decode(PackageManifest.self, from: data)
-            {
-                manifests[directory] = value
-                return value
-            }
+            return try digest(inputs) + ".manifest.json"
+        }
+
+        func cached(_ key: String, at directory: URL, remote: Bool = false) -> PackageManifest? {
+            guard let folder = options.preflight ? prior?.folder : scratch else { return nil }
+            let saved = folder.appending(path: key)
+            var info = stat()
+            guard lstat(saved.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                let data = try? Data(contentsOf: saved),
+                let value = try? JSONDecoder().decode(PackageManifest.self, from: data),
+                !remote || !value.dependencies.contains(where: { $0.fileSystem?.isEmpty == false })
+            else { return nil }
+            manifests[directory] = value
+            return value
+        }
+
+        func manifest(at directory: URL) throws -> PackageManifest {
+            if let value = manifests[directory] { return value }
+            let key = try manifestKey(at: directory)
+            if let key, let value = cached(key, at: directory) { return value }
             let args = [
                 "--package-path", directory.path, "--scratch-path", scratch.path, "dump-package",
             ]
@@ -116,9 +157,9 @@ final class LocalPackages {
                 tools.bin.appendingPathComponent("swift-package").path, args, capture: true,
                 suppressDiagnostics: options.preflight && options.summaryOnly)
             let value = try JSONDecoder().decode(PackageManifest.self, from: Data(json.utf8))
-            if plain {
+            if let key, !options.preflight {
                 try mkdir(scratch)
-                try Data(json.utf8).write(to: saved, options: .atomic)
+                try Data(json.utf8).write(to: scratch.appending(path: key), options: .atomic)
             }
             manifests[directory] = value
             return value
@@ -147,7 +188,14 @@ final class LocalPackages {
             // declared packages. A local manifest can have unused remote test dependencies.
             var matches = try packages(in: reference.candidates)
             if matches.isEmpty || reference.checkRemoteOwners {
-                matches += try packages(in: reference.remotes.map(remotes.checkout))
+                let checkouts = try reference.remotes.map { package in
+                    try remotes.checkout(package, borrowing: prior?.folder.appending(path: "checkouts")) { path in
+                        // Never run a manifest inside a borrowed checkout.
+                        guard let key = try? manifestKey(at: path) else { return false }
+                        return cached(key, at: path, remote: true) != nil
+                    }
+                }
+                matches += try packages(in: checkouts)
             }
             guard let directory = matches.first, matches.count == 1 else {
                 let reason =

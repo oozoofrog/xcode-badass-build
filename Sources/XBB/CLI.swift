@@ -140,6 +140,7 @@ struct Options {
                     "--workspace", "--inventory", "--summary-only", "--preflight", "--target", "--sdk",
                     "--configuration", "--to", "--evaluate-packages",
                 ]
+                if args.contains("--preflight") { allowed.insert("--build-dir") }
             } else if args.contains("--preflight") {
                 allowed.formUnion(["--preflight", "--summary-only", "--to", "--evaluate-packages"])
             } else if args.contains("--inventory") {

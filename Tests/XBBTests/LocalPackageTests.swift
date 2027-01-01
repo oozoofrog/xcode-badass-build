@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 
@@ -583,17 +584,71 @@ final class LocalPackageTests: XCTestCase {
         let text = try String(contentsOf: f.root.appending(path: "First/Package.swift"), encoding: .utf8)
         try f.write("First/Package.swift", text + "\n_ = Context.environment[\"EXAMPLE\"]")
         for _ in 0..<2 { XCTAssertEqual(try evaluations { _ = try f.plan() }, 1) }
-        try f.write(
-            "First/Package.swift",
-            text.replacingOccurrences(
-                of: "import PackageDescription", with: "import PackageDescription\nimport Foundation"))
-        for _ in 0..<2 { XCTAssertEqual(try evaluations { _ = try f.plan() }, 1) }
+        for extra in ["import Foundation", "import\tFoundation", "_ = CommandLine.arguments"] {
+            try f.write("First/Package.swift", text + "\n" + extra)
+            for _ in 0..<2 { XCTAssertEqual(try evaluations { _ = try f.plan() }, 1) }
+        }
     }
 
     private func evaluations(_ body: () throws -> Void) throws -> Int {
         let trace = BuildTrace([])
         try Runner.$fallbackTrace.withValue(trace) { try body() }
         return trace.snapshot().0.filter { $0.tool == "swift-package" }.count
+    }
+
+    @MainActor func testTrustedPreflightOnlyReadsAnIdleBuildsMatchingManifest() async throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"]], directories: ["First"])
+        try f.manifest("First", name: "Kit", product: "Support", module: "Utilities")
+        try f.write("main.swift", "import Utilities\nprint(answer)")
+        let request = try f.options("inspect", flags: ["--preflight", "--evaluate-packages"])
+        let state = stateDirectory(for: request.output)
+        func count() throws -> Int {
+            try evaluations {
+                let result = try WorkspacePreflight.inspect(request)
+                XCTAssertTrue(result.ready, result.review)
+            }
+        }
+        XCTAssertEqual(try count(), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.path))
+        _ = try await build(f.options())
+        let manifests = state.appending(path: "manifests")
+        let files = try FileManager.default.contentsOfDirectory(at: manifests, includingPropertiesForKeys: nil)
+        let saved = try XCTUnwrap(files.first { $0.lastPathComponent.hasSuffix(".manifest.json") })
+        let original = try Data(contentsOf: saved)
+        let key = try fingerprint([manifests])
+        let denied = try WorkspacePreflight.inspect(f.options("inspect", flags: ["--preflight"]))
+        XCTAssertFalse(denied.ready)
+        XCTAssertEqual(denied.checks.first?.request, .packageConsent)
+        XCTAssertEqual(try count(), 0)
+        let fd = open(state.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertEqual(try count(), 1)
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertEqual(try count(), 0)
+        try f.manifest("First", name: "Kit", product: "Support", module: "Renamed")
+        XCTAssertEqual(try count(), 1)
+        XCTAssertEqual(try fingerprint([manifests]), key)
+        try f.manifest("First", name: "Kit", product: "Support", module: "Utilities")
+        try Data("bad".utf8).write(to: saved)
+        XCTAssertEqual(try count(), 1)
+        XCTAssertEqual(try Data(contentsOf: saved), Data("bad".utf8))
+        let copy = f.root.appending(path: "copy")
+        try original.write(to: copy)
+        try FileManager.default.removeItem(at: saved)
+        try FileManager.default.createSymbolicLink(at: saved, withDestinationURL: copy)
+        XCTAssertEqual(try count(), 1)
+        XCTAssertEqual(try Data(contentsOf: copy), original)
+        try FileManager.default.removeItem(at: saved)
+        try original.write(to: saved)
+        let moved = f.root.appending(path: "moved")
+        try FileManager.default.moveItem(at: manifests, to: moved)
+        let movedKey = try fingerprint([moved])
+        try FileManager.default.createSymbolicLink(at: manifests, withDestinationURL: moved)
+        XCTAssertEqual(try count(), 1)
+        XCTAssertEqual(try fingerprint([moved]), movedKey)
     }
 
     func testPreflightAndInventoryDoNotEvaluateTheLocalManifest() throws {
@@ -695,6 +750,14 @@ final class LocalPackageTests: XCTestCase {
             try project()
             let app = try await build(
                 Options(["build"] + input + ["--no-profile", "--build-dir", f.root.appending(path: "out").path]))
+            let trusted = try Options(
+                ["inspect"] + input
+                    + ["--preflight", "--evaluate-packages", "--build-dir", f.root.appending(path: "out").path])
+            let evaluations = try evaluations {
+                let checks = try WorkspacePreflight.inspect(trusted)
+                XCTAssertTrue(checks.ready, checks.review)
+            }
+            XCTAssertEqual(evaluations, 0)
             let copies = try ["Client", "Frameworks/Kit.framework/Kit"].filter {
                 try runner.execute("/usr/bin/nm", ["-U", app.appending(path: $0).path], capture: true)
                     .contains("_$s5Model6SampleCMn")

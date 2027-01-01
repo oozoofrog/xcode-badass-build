@@ -135,7 +135,9 @@ final class RemotePackages {
         self.trace = trace
     }
 
-    func checkout(_ package: RemotePackage) throws -> URL {
+    func checkout(
+        _ package: RemotePackage, borrowing prior: URL? = nil, hasManifest: (URL) -> Bool = { _ in false }
+    ) throws -> URL {
         let name = try component(package.identity)
         let (revision, location) = try pin(package)
         // The commit is part of the path, so a new pin never reuses old sources or objects.
@@ -143,6 +145,24 @@ final class RemotePackages {
         let destination = parent.appending(path: name, directoryHint: .isDirectory)
         if verified.contains(destination) { return destination }
         let files = FileManager.default
+        if let prior {
+            let saved = prior.appending(path: revision).appending(path: name, directoryHint: .isDirectory)
+            if verified.contains(saved) { return saved }
+            var info = stat()
+            let git = Git(directory: saved, trace: trace)
+            if saved.resolvingSymlinksInPath().path == saved.path,
+                lstat(saved.appending(path: ".git").path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                lstat(saved.appending(path: "Package.swift").path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                lstat(saved.appending(path: ".gitmodules").path, &info) == -1, errno == ENOENT,
+                let status = try? git.run([
+                    "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignored=matching",
+                ]), Self.clean(status, at: revision), hasManifest(saved)
+            {
+                verified.insert(saved)
+                return saved
+            }
+            // Only our temporary checkout below may be created or replaced.
+        }
         if files.fileExists(atPath: destination.path) {
             let git = Git(directory: destination, usesUserConfiguration: true, trace: trace)
             if let status = try? git.run(["status", "--porcelain=v2", "--branch", "--untracked-files=normal"]),

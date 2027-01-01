@@ -251,7 +251,8 @@ extension WorkspaceGraph {
             }
             if evaluate {
                 let packages = LocalPackages(
-                    tools: platform, runner: runner, scratch: options.output, options: options,
+                    tools: platform, runner: runner,
+                    scratch: stateDirectory(for: options.output).appending(path: "manifests"), options: options,
                     modernTargets: modernProjects[project] == nil ? nil : targets)
                 planned = try Array(packages.expand(targets, context: context).suffix(targets.count))
             }
@@ -367,7 +368,7 @@ extension WorkspaceGraph {
         var checks = [WorkspacePreflight.Check]()
         _ = try plan(
             root: root, options: options, tools: tools, directory: options.output,
-            state: options.output.appending(path: ".xbb-state")
+            state: stateDirectory(for: options.output)
         ) { destination, job, error, context in
             let id = destination.target
             let key = nodes[id]

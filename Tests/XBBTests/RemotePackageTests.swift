@@ -158,6 +158,47 @@ final class RemotePackageTests: XCTestCase {
             try runner.execute(member.appending(path: "Contents/MacOS/Client").path, [], capture: true), "43")
     }
 
+    @MainActor func testPreflightOnlyBorrowsCleanPinnedCheckoutsWithCachedManifests() async throws {
+        let f = try fixture()
+        try f.app(version: ["version": "1.2.0"])
+        let base = try f.commit("Shared", manifest: shared, source: "public let base = 40")
+        let revision = try f.commit(
+            "Online", manifest: online, source: "import Shared\npublic func answer() -> Int { base + 2 }")
+        try f.pin([
+            "Online": ["revision": revision, "version": "1.2.0"], "Shared": ["revision": base, "version": "2.0.0"],
+        ])
+        _ = try await build(f.options())
+        let request = try f.options("inspect", flags: ["--preflight", "--evaluate-packages"])
+        let checkout = stateDirectory(for: request.output).appending(path: "manifests/checkouts/\(revision)/online")
+        let index = checkout.appending(path: ".git/index")
+        let original = try Data(contentsOf: index)
+        func inspect(_ count: Int) throws {
+            let trace = BuildTrace([])
+            let plan = try Runner.$fallbackTrace.withValue(trace) { try WorkspacePreflight.inspect(request) }
+            XCTAssertTrue(plan.ready, plan.review)
+            XCTAssertEqual(trace.snapshot().0.filter { $0.tool == "swift-package" }.count, count)
+            XCTAssertEqual(try Data(contentsOf: index), original)
+        }
+        try inspect(0)
+        let extra = checkout.appending(path: "untracked")
+        try Data("sentinel".utf8).write(to: extra)
+        try inspect(1)
+        XCTAssertEqual(try Data(contentsOf: extra), Data("sentinel".utf8))
+        try Data("untracked\n".utf8).write(to: checkout.appending(path: ".git/info/exclude"))
+        try inspect(1)
+        XCTAssertEqual(try Data(contentsOf: extra), Data("sentinel".utf8))
+        try FileManager.default.removeItem(at: extra)
+        try inspect(0)
+        let manifest = checkout.appending(path: "Package.swift")
+        try Data("INVALID".utf8).write(to: manifest)
+        try inspect(1)
+        XCTAssertEqual(try Data(contentsOf: manifest), Data("INVALID".utf8))
+        try f.pin(["Online": ["revision": revision, "version": "1.2.1"]])
+        let refused = try WorkspacePreflight.inspect(request)
+        XCTAssertFalse(refused.ready)
+        XCTAssertTrue(refused.checks.first?.detail?.contains("does not satisfy") == true, refused.review)
+    }
+
     func testVerifyEachCheckoutOncePerPlanButCheckEveryRequirement() throws {
         let f = try fixture()
         let revision = try f.commit("Shared", manifest: shared, source: "public let number = 1")
