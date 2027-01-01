@@ -520,6 +520,7 @@ final class ProjectTests: XCTestCase {
                     projectDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
                         PRODUCT_NAME = "$(TARGET_NAME)";
                         SDKROOT = iphoneos;
+                        SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
                         OTHER_SWIFT_FLAGS = "-D BASE";
                         "OTHER_SWIFT_FLAGS[sdk=macosx*]" = "$(inherited) -D MAC";
                         "OTHER_SWIFT_FLAGS[sdk=iphoneos*]" = "$(inherited) -D DEVICE";
