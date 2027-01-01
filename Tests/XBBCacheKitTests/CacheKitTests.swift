@@ -13,7 +13,9 @@ final class CacheKitTests: XCTestCase {
 
     override func setUpWithError() throws {
         let parent = ProcessInfo.processInfo.environment["EYEBUILD_ROOT"] ?? fm.temporaryDirectory.path
-        root = URL(fileURLWithPath: parent).resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let directory = try XCTUnwrap(realpath(parent, nil))
+        defer { free(directory) }
+        root = URL(fileURLWithPath: String(cString: directory)).appending(path: UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
 

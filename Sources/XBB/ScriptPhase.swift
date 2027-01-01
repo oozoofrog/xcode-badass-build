@@ -241,11 +241,17 @@ extension Compiler {
         guard inputs.contains(where: { $0.path == folder.path || $0.path.hasPrefix(folder.path + "/") }) else {
             return nil
         }
-        guard target.isApp, !target.isHostTool, !target.isStaticFramework, name.hasSuffix(".dSYM"),
-            !name.contains("/"), !name.contains("\0"),
+        guard name.hasSuffix(".dSYM"), !name.contains("/"), !name.contains("\0") else { return nil }
+        // A plain DWARF build exposes the paths, but does not supply a dSYM.
+        guard emitsScriptSymbols else { return folder }
+        guard target.isApp, !target.isHostTool, !target.isStaticFramework,
             folder.path.hasPrefix(URL(fileURLWithPath: products).standardizedFileURL.path + "/")
         else { throw ProjectError.unsupported("Script dSYM input \(name) in \(target.name)") }
         return folder
+    }
+
+    private var emitsScriptSymbols: Bool {
+        settings["DEBUG_INFORMATION_FORMAT"] == "dwarf-with-dsym" && settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO"
     }
 
     // Only explicit dependencies may supply an input next to the staged
@@ -294,7 +300,7 @@ extension Compiler {
             }
             if let folder = product?.deletingLastPathComponent() {
                 if let symbols = try scriptSymbols(files.inputs, environment: env),
-                    produced.insert(symbols.path).inserted, let path = env["EXECUTABLE_PATH"]
+                    produced.insert(symbols.path).inserted, emitsScriptSymbols, let path = env["EXECUTABLE_PATH"]
                 {
                     let executable = folder.appending(path: path)
                     try mkdir(symbols.deletingLastPathComponent())

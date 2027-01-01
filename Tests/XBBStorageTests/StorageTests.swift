@@ -16,7 +16,8 @@ final class StorageTests: XCTestCase {
     override func setUpWithError() throws {
         let repo = URL(
             fileURLWithPath: ProcessInfo.processInfo.environment["EYEBUILD_ROOT"] ?? fm.temporaryDirectory.path)
-        sandbox = repo.resolvingSymlinksInPath().appendingPathComponent("ledger-tests-" + UUID().uuidString).path
+        sandbox = URL(fileURLWithPath: Paths.realpathOrStandardized(repo.path))
+            .appendingPathComponent("ledger-tests-" + UUID().uuidString).path
         config = EyebuildConfig(environment: ["EYEBUILD_ROOT": sandbox + "/root", "EYEBUILD_MIN_FREE_GB": "0"])
         try mkdir(config.rootPath)
     }
