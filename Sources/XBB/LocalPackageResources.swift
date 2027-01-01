@@ -48,7 +48,7 @@ struct PackageInputs {
                 switch type {
                 case .typeDirectory: try validateContents(child)
                 case .typeRegular: break
-                default: throw BuildError("Unsupported package input or symlink: \(child.path)")
+                default: throw BuildError("Unsupported package input or symlink: \(child.path)", result: .unsupported)
                 }
             }
         }
@@ -61,7 +61,7 @@ struct PackageInputs {
             else { throw BuildError("Source outside package or symlink: \(path)") }
             let metadata = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard metadata.isSymbolicLink != true, metadata.isDirectory == true || metadata.isRegularFile == true
-            else { throw BuildError("Unsupported package input: \(path)") }
+            else { throw BuildError("Unsupported package input: \(path)", result: .unsupported) }
             let ext = url.pathExtension.lowercased()
             let process =
                 resources
@@ -109,7 +109,7 @@ struct PackageInputs {
             } else if let process = resource.rule.process, process.localization == nil {
                 try walk(url, resources: true)
             } else {
-                throw BuildError("Unsupported Swift package resource rule for \(url.path)")
+                throw BuildError("Unsupported Swift package resource rule for \(url.path)", result: .unsupported)
             }
         }
         let ignored = excluded.union(resourcePaths)

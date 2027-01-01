@@ -224,7 +224,7 @@ extension Compiler {
             do {
                 _ = try runner.execute(phase.shell, [script.path], capture: false, environment: env, script: true)
             } catch {
-                throw BuildError("Script \(phase.name) in \(target.name) failed: \(error)")
+                throw BuildError("Script \(phase.name) in \(target.name) failed: \(error)", result: .script)
             }
             if let input, (try? fingerprint(files.inputs)) == input, let output = try? fingerprint(files.outputs) {
                 try Record(input: token, output: output).write(to: stamp)

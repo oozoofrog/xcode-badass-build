@@ -43,7 +43,12 @@ struct WorkspacePreflight: Codable {
             case .configuration: self = .configuration
             case .target: self = .target
             case .unsupported: self = .unsupported
-            case nil: self = .error
+            case nil:
+                switch (error as? BuildError)?.result {
+                case .unsupported: self = .unsupported
+                case .project, .compiler, .script: self = .invalid
+                default: self = .error
+                }
             }
         }
     }

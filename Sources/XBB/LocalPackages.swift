@@ -60,7 +60,7 @@ final class LocalPackages {
             if let value = manifests[directory] { return value }
             let file = directory.appending(path: "Package.swift")
             guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            else { throw BuildError("Package.swift missing in \(directory.path)") }
+            else { throw BuildError("Package.swift missing in \(directory.path)", result: .project) }
             // SwiftPM starts slowly. A manifest that only describes its package gives the same answer until its text,
             // its place or the tools change. Any other import, and `Context`, can read something else.
             let texts = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -128,7 +128,9 @@ final class LocalPackages {
             guard let product = value.products.first(where: { $0.name == reference.product }),
                 let linkage = product.type.library?.first, ["automatic", "static"].contains(linkage),
                 !product.targets.isEmpty
-            else { throw BuildError("Expected a static Swift package library: \(reference.product)") }
+            else {
+                throw BuildError("Expected a static Swift package library: \(reference.product)", result: .unsupported)
+            }
             return try product.targets.map {
                 try visit(Module(directory: directory, name: $0, destination: destination))
             }
@@ -140,17 +142,23 @@ final class LocalPackages {
             let name = module.name
             let destination = module.destination
             let sdk = destination.sdk
-            guard visiting.insert(module).inserted else { throw BuildError("Package dependency cycle at \(name)") }
+            guard visiting.insert(module).inserted else {
+                throw BuildError("Package dependency cycle at \(name)", result: .project)
+            }
             defer { visiting.remove(module) }
             let manifest = try manifest(at: directory)
             try validate(manifest, for: destination)
             guard let target = manifest.targets.first(where: { $0.name == name }), target.type == "regular",
                 target.pluginUsages?.isEmpty != false
-            else { throw BuildError("Expected a local Swift library target without plugins: \(name)") }
+            else {
+                throw BuildError("Expected a local Swift library target without plugins: \(name)", result: .unsupported)
+            }
             var dependencies = [String]()
             for edge in target.dependencies {
                 guard try edge.condition?.matches(sdk.packagePlatform, debug: debug) != false else { continue }
-                guard edge.aliases == nil else { throw BuildError("Unsupported module aliases in \(name)") }
+                guard edge.aliases == nil else {
+                    throw BuildError("Unsupported module aliases in \(name)", result: .unsupported)
+                }
                 let resolved: [String]
                 if edge.kind == .target || (edge.kind == .byName && manifest.targets.contains { $0.name == edge.name })
                 {
@@ -165,7 +173,7 @@ final class LocalPackages {
                         throw BuildError("Unresolved Swift package product \(edge.name) in \(name)")
                     }
                     guard !sources.contains(where: { $0.traits?.contains { $0.name != "default" } == true }) else {
-                        throw BuildError("Unsupported dependency traits for \(edge.name)")
+                        throw BuildError("Unsupported dependency traits for \(edge.name)", result: .unsupported)
                     }
                     let reference = LocalProduct(
                         candidates: sources.compactMap(\.path).map {
@@ -269,7 +277,7 @@ final class LocalPackages {
 
     private func validate(_ manifest: PackageManifest, for destination: Destination) throws {
         guard manifest.traits?.isEmpty != false else {
-            throw BuildError("Unsupported Swift package traits in \(manifest.name)")
+            throw BuildError("Unsupported Swift package traits in \(manifest.name)", result: .unsupported)
         }
         let platform = destination.sdk.packagePlatform
         func components(_ version: String) -> [Int] {
@@ -279,7 +287,9 @@ final class LocalPackages {
         if let version = manifest.platforms.first(where: { $0.platformName == platform })?.version,
             components(destination.minimumOS).lexicographicallyPrecedes(components(version))
         {
-            throw BuildError("\(manifest.name) requires \(platform) \(version), app targets \(destination.minimumOS)")
+            throw BuildError(
+                "\(manifest.name) requires \(platform) \(version), app targets \(destination.minimumOS)",
+                result: .project)
         }
     }
 }

@@ -42,7 +42,7 @@ struct PackageManifest: Decodable {
 
         func matches(_ platform: String, debug: Bool) throws -> Bool {
             guard traits?.isEmpty != false, config == nil || config == "debug" || config == "release" else {
-                throw BuildError("Unsupported Swift package build condition")
+                throw BuildError("Unsupported Swift package build condition", result: .unsupported)
             }
             if let config, (config == "debug") != debug { return false }
             return platformNames?.isEmpty != false || platformNames?.contains(platform) == true
@@ -61,7 +61,7 @@ struct PackageManifest: Decodable {
             init(from decoder: Decoder) throws {
                 let edge = try decoder.container(keyedBy: Kind.self)
                 guard let kind = edge.allKeys.first, edge.allKeys.count == 1 else {
-                    throw BuildError("Invalid Swift package dependency")
+                    throw BuildError("Invalid Swift package dependency", result: .project)
                 }
                 self.kind = kind
                 var parts = try edge.nestedUnkeyedContainer(forKey: kind)
@@ -139,7 +139,7 @@ struct PackageSettings {
             manifest.swiftLanguageVersions?.last ?? (manifest.toolsVersion._version.hasPrefix("6.") ? "6" : "5")
         let module = target.name.replacingOccurrences(of: "-", with: "_")
         guard module.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else {
-            throw BuildError("Unsupported Swift package module name \(target.name)")
+            throw BuildError("Unsupported Swift package module name \(target.name)", result: .unsupported)
         }
         values = [
             "PRODUCT_MODULE_NAME": module, "SWIFT_VERSION": language,

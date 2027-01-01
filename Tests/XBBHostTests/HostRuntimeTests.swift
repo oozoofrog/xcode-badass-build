@@ -134,6 +134,52 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(child.stdout, Data("37\n".utf8))
     }
 
+    func testDirectNativeBuildWaitsAndNestedBuildReusesItsLock() throws {
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let project = path("Sample.xcodeproj")
+        try FileManager.default.createDirectory(atPath: project, withIntermediateDirectories: true)
+        let data = #"{"configurations":["Debug"],"targets":[],"files":[]}"#
+        try data.write(toFile: project + "/project.xcproj", atomically: true, encoding: .utf8)
+        let args = ["build", "--project", project, "--target", "Unknown", "--diagnostics"]
+        for seat in ["global", "sample"] {
+            let env = ["EYEBUILD_SEAT": seat, "EYEBUILD_NO_GLOBAL_LOCK": "1"]
+            let marker = path(UUID().uuidString)
+            let holder = try start(
+                ["lock", "holder", "--", "/bin/sh", "-c",
+                    "touch '\(marker)'; while [ ! -e '\(marker).go' ]; do sleep 0.02; done"], tool: xbb, env: env)
+            defer { holder.stop() }
+            try waitUntil { access(marker, F_OK) == 0 }
+            var stale = env
+            stale["EYEBUILD_GLOBAL_LOCK_HELD"] = "1"
+            stale["EYEBUILD_GLOBAL_LOCK_TOKEN"] = "obsolete"
+            let contender = try start(args, tool: xbb, env: stale)
+            defer { contender.stop() }
+            try waitUntil { contender.stderr.contains("waiting for lock ") }
+            XCTAssertTrue(contender.process.isRunning)
+            try Data().write(to: URL(fileURLWithPath: marker + ".go"))
+            XCTAssertEqual(holder.finish(), 0, holder.stderr)
+            XCTAssertEqual(contender.finish(20), 64, contender.stderr)
+            let nested = try start(["lock", "outer", "--", xbb] + args, tool: xbb, env: env)
+            XCTAssertEqual(nested.finish(20), 64, nested.stderr)
+            XCTAssertFalse(nested.stderr.contains("waiting for lock "))
+            XCTAssertEqual(nested.stderr.components(separatedBy: "engine=xbb ").count, 2)
+            XCTAssertTrue(nested.stderr.hasSuffix("result=failed reason=usage\n"))
+        }
+    }
+
+    func testManagedAliasesAndVersion() throws {
+        let version = try start(["--version"], tool: xbb)
+        XCTAssertEqual(version.finish(), 0)
+        XCTAssertTrue(String(decoding: version.stdout, as: UTF8.self).hasPrefix("xbb commit="))
+        for name in ["swift", "xcodebuild"] {
+            try script(name, #"printf '%s\n' "$@"; exit 23"#)
+            let child = try start([name, "sample", "--", "build", "--help"], tool: xbb)
+            XCTAssertEqual(child.finish(), 23, child.stderr)
+            XCTAssertTrue(String(decoding: child.stdout, as: UTF8.self).contains("--help"))
+        }
+    }
+
     func testNestedLockPreservesJobFlagsAndCap() throws {
         let release = try isolateExistingBuilds()
         defer { release() }

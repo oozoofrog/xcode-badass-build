@@ -38,7 +38,9 @@ struct Metal {
         var flags = ["-target", triple]
         if let root = settings["SDKROOT"], root.hasPrefix("/") { flags += ["-isysroot", root] }
         for path in try words(settings["MTL_HEADER_SEARCH_PATHS"] ?? "") {
-            guard !path.contains("**") else { throw BuildError("Recursive MTL_HEADER_SEARCH_PATHS is unsupported") }
+            guard !path.contains("**") else {
+                throw BuildError("Recursive MTL_HEADER_SEARCH_PATHS is unsupported", result: .unsupported)
+            }
             flags += ["-I", path]
         }
         flags += try words(settings["MTL_PREPROCESSOR_DEFINITIONS"] ?? "").map { "-D" + $0 }
@@ -61,7 +63,7 @@ struct Metal {
             guard revision.hasPrefix("Metal") || revision == "iOSMetal10",
                 version.count == 2, version.allSatisfy(\.isASCII), version.allSatisfy(\.isNumber)
             else {
-                throw BuildError("Unsupported MTL_LANGUAGE_REVISION \(revision)")
+                throw BuildError("Unsupported MTL_LANGUAGE_REVISION \(revision)", result: .unsupported)
             }
             let dialect = version.first == "1" || version.first == "2" ? (platform == .macosx ? "macos-" : "ios-") : ""
             flags.append("-std=\(dialect)metal\(version.prefix(1)).\(version.suffix(1))")

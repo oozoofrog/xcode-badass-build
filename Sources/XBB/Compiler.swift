@@ -141,7 +141,9 @@ struct Compiler {
 
     private func searchPaths(_ key: String, _ flag: String) throws -> [String] {
         try list(key).flatMap { path -> [String] in
-            guard !path.contains("**") else { throw BuildError("Recursive \(key) is unsupported") }
+            guard !path.contains("**") else {
+                throw BuildError("Recursive \(key) is unsupported", result: .unsupported)
+            }
             return [flag, path]
         }
     }
@@ -202,7 +204,7 @@ struct Compiler {
         let sources = target.sources.filter { $0.pathExtension != "intentdefinition" } + generated
         if settings["XBB_WATCH_CONTAINER"] == "YES" {
             guard tools.sdk == .watchsimulator, sources.isEmpty, !target.embeddedProducts.isEmpty else {
-                throw BuildError("Expected a WatchKit container with an extension and no code")
+                throw BuildError("Expected a WatchKit container with an extension and no code", result: .unsupported)
             }
             let stub = URL(fileURLWithPath: tools.root).appending(path: "Library/Application Support/WatchKit/WK")
                 .resolvingSymlinksInPath()
@@ -211,10 +213,10 @@ struct Compiler {
                 frameworks: [], usesCxx: false)
         }
         let swift = sources.filter { $0.pathExtension == "swift" }
-        guard !sources.isEmpty else { throw BuildError("No sources for \(target.name)") }
+        guard !sources.isEmpty else { throw BuildError("No sources for \(target.name)", result: .project) }
         let other = try sources.filter { $0.pathExtension != "swift" } + versionSources()
         guard Set(swift.map(\.lastPathComponent)).count == swift.count else {
-            throw BuildError("Duplicate Swift filename in \(target.name)")
+            throw BuildError("Duplicate Swift filename in \(target.name)", result: .project)
         }
         let product = settings["PRODUCT_NAME"] ?? target.name
         let name = try component(

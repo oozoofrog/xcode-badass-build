@@ -81,7 +81,10 @@ struct Runner: Sendable {
         let tool = URL(fileURLWithPath: command).lastPathComponent
         if verbose { print("[\(tool)] \(start.duration(to: .now))") }
         guard process.terminationStatus == 0 else {
-            throw BuildError("\(tool) exited with \(process.terminationStatus)")
+            let result: NativeResult =
+                process.terminationReason == .exit
+                ? .toolFailure(tool, arguments: arguments, script: script) : .internalError
+            throw BuildError("\(tool) exited with \(process.terminationStatus)", result: result)
         }
         return data.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
     }

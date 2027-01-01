@@ -3,11 +3,13 @@ import XBBHost
 
 struct BuildError: Error, CustomStringConvertible {
     let description: String
+    let result: NativeResult
     let file: String
     let line: Int
 
-    init(_ message: String, file: String = #fileID, line: Int = #line) {
+    init(_ message: String, result: NativeResult = .internalError, file: String = #fileID, line: Int = #line) {
         description = message
+        self.result = result
         self.file = file
         self.line = line
     }
@@ -59,6 +61,9 @@ struct Options {
                     [--probe Relative/File.swift] [--probe-kind declaration|body] [--check-load]
         xbb export  --to NEW_DIRECTORY
         xbb review  --report DIRECTORY_OR_REPORT_JSON [--compare NEW_REPORT]
+        xbb build | inspect --preflight [--diagnostics]  Report the engine and exit with 64, 65, 69 or 70 on failure.
+        xbb lock | swift | xcodebuild                    Same managed commands as eyebuild.
+        xbb --version
 
         Select a workspace target explicitly. A project defaults to its only app.
         For project.pbxproj builds, pass build settings such as BUILD_FLAVOR=ON after the command.
@@ -291,6 +296,13 @@ enum CLI {
         if (CommandLine.arguments[0] as NSString).lastPathComponent == "eyebuild" {
             exit(CommandRunner.run(arguments: args))
         }
+        if let first = args.first, ["lock", "swift", "xcodebuild"].contains(first) {
+            exit(CommandRunner.run(arguments: args))
+        }
+        if args == ["--version"] {
+            print("xbb commit=\(NativeResult.revision)")
+            return
+        }
         if args.first == "host" {
             exit(CommandRunner.run(arguments: Array(args.dropFirst()), readOnly: true))
         }
@@ -305,13 +317,29 @@ enum CLI {
             print(XBBHost.CLI.usageText())
             return
         }
+        let diagnostics = args.contains("--diagnostics")
+        var parsing = true
         do {
-            if args.first == "project" {
+            var nativeArgs = args
+            if let index = nativeArgs.firstIndex(of: "--diagnostics") {
+                guard args.first == "build" || (args.first == "inspect" && args.contains("--preflight")) else {
+                    throw BuildError("--diagnostics requires build or inspect --preflight")
+                }
+                nativeArgs.remove(at: index)
+            }
+            if nativeArgs.first == "project" {
                 try ProjectCommand.run(Array(args.dropFirst()))
                 return
             }
             let start = ContinuousClock.now
-            let options = try Options(args)
+            let options = try Options(nativeArgs)
+            parsing = false
+            if options.command == .build {
+                guard let executable = Bundle.main.executableURL else { throw BuildError("Missing xbb executable") }
+                if let status = try CommandRunner.superviseNativeBuild(executable: executable.path, arguments: args) {
+                    exit(status)
+                }
+            }
             if options.inventory {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -323,8 +351,7 @@ enum CLI {
                     } else {
                         print(String(decoding: try encoder.encode(check), as: UTF8.self))
                     }
-                    if !check.ready { exit(1) }
-                    return
+                    NativeResult(preflight: check).finish(diagnostics: diagnostics)
                 }
                 if options.project.pathExtension == "xcworkspace" {
                     let graph = try WorkspaceGraph(options.project, overrides: options.overrides)
@@ -350,9 +377,11 @@ enum CLI {
 
             let product = try await build(options)
             print("\(product.path) (\(start.duration(to: .now)))")
+            NativeResult.built.finish(diagnostics: diagnostics)
         } catch {
             FileHandle.standardError.write(Data("xbb: \(error)\n".utf8))
-            exit(1)
+            let result = parsing ? NativeResult.usage : NativeResult(error: error)
+            result.finish(diagnostics: diagnostics)
         }
     }
 }

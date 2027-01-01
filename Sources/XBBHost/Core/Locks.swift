@@ -498,6 +498,10 @@ public enum LockManager {
 
     private struct NestedGlobalLock { let token: String? }
 
+    static func inheritsSeat(config: EyebuildConfig, seat: String?, env: [String: String]) -> Bool {
+        env["EYEBUILD_GLOBAL_LOCK_HELD"] == "1" && validatedNestedSeatLock(config: config, seat: seat, env: env) != nil
+    }
+
     /// Returns the token to propagate when `EYEBUILD_GLOBAL_LOCK_HELD=1` is genuine for this exact seat.
     private static func validatedNestedSeatLock(config: EyebuildConfig, seat: String?, env: [String: String]) -> NestedGlobalLock? {
         let expectedLockName = config.seatLockName(seat: seat)
