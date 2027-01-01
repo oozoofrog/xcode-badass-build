@@ -179,6 +179,91 @@ final class SwiftArchiveTests: XCTestCase {
         XCTAssertNotEqual(original.key, try withMacros().key)
     }
 
+    func testCxxLinkProofRequiresOnlyTheSDKStubAndNoNewLibrary() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sdk = root.appending(path: "Platform.sdk")
+        let lib = sdk.appending(path: "usr/lib")
+        try mkdir(lib)
+        let stub = lib.appending(path: "libc++.tbd")
+        let earlier = root.appending(path: "libc++.a")
+        let output = root.appending(path: "app")
+        let versioned = lib.appending(path: "libc++.1.tbd")
+        try Data().write(to: versioned)
+        try FileManager.default.createSymbolicLink(at: stub, withDestinationURL: versioned)
+        func proof(_ inputs: [URL], missing: URL? = nil) -> Bool {
+            let files = inputs.map { "\u{10}\($0.path)\0" }.joined()
+            let search = missing.map { "\u{11}\($0.path)\0" } ?? ""
+            let bytes = Data("\0@(#)PROGRAM:ld test\0\(files)\(search)@\(output.path)\0".utf8)
+            return Compiler.linkedSDKCxx(bytes, output: output, sdk: sdk.path)
+        }
+        XCTAssertTrue(proof([stub], missing: earlier))
+        XCTAssertFalse(proof([versioned]))
+        XCTAssertFalse(Compiler.linkedSDKCxx(Data(), output: output, sdk: sdk.path))
+        try Data().write(to: earlier)
+        XCTAssertFalse(proof([stub], missing: earlier))
+        XCTAssertFalse(proof([stub, earlier]))
+        XCTAssertFalse(proof([earlier]))
+        try FileManager.default.removeItem(at: stub)
+        try FileManager.default.createSymbolicLink(at: stub, withDestinationURL: earlier)
+        XCTAssertFalse(proof([stub]))
+    }
+
+    @MainActor func testSDKCxxRuntimeKeepsBridgeDependenciesAndRejectsExtraSearchPaths() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appending(path: "Client.xcodeproj")
+        try mkdir(project)
+        let sources = root.appending(path: "Sources")
+        try mkdir(sources)
+        try """
+        {"configurations":["Debug"],"files":[{"kind":"folder","path":"Sources","target-membership":["Client"]}],
+         "targets":[{"name":"Client","product":"Products/Client.app","product-type":"application",
+         "build-phases":["compile-sources","frameworks","resources"],
+         "build-settings":{"PRODUCT_BUNDLE_IDENTIFIER":"org.example.Client","SDKROOT":"iphonesimulator",
+         "SWIFT_OBJC_BRIDGING_HEADER":"Bridge.h","OTHER_LDFLAGS":["-lc++"]}}]}
+        """.write(to: project.appending(path: "project.xcproj"), atomically: true, encoding: .utf8)
+        try Data("print(answer())".utf8).write(to: sources.appending(path: "main.swift"))
+        try Data("#include \"Number.h\"\n".utf8).write(to: root.appending(path: "Bridge.h"))
+        let header = root.appending(path: "Number.h")
+        try Data("static inline int answer(void) { return 3; }\n".utf8).write(to: header)
+        let args = [
+            "build", "--project", project.path, "--sdk", "iphonesimulator",
+            "--build-dir", root.appending(path: "out").path, "--no-profile",
+        ]
+        func run() async throws -> String? {
+            var options = try Options(args)
+            let trace = BuildTrace(["Client"])
+            options.trace = trace
+            let app = try await build(options)
+            let runner = Runner(directory: root, verbose: false)
+            try runner.run("/usr/bin/codesign", ["--verify", "--strict", app.path])
+            let loaded = try runner.execute(
+                "/usr/bin/xcrun", ["otool", "-L", app.appending(path: "Client").path], capture: true)
+            XCTAssertTrue(loaded.contains("/usr/lib/libc++.1.dylib"), loaded)
+            return trace.snapshot().1.first?.reason
+        }
+        _ = try await run()
+        let second = try await run()
+        XCTAssertEqual(second, "unchanged")
+        try Data("static inline int answer(void) { return 4; }\n".utf8).write(to: header)
+        let edit = try await run()
+        XCTAssertNotEqual(edit, "unchanged")
+        do {
+            setenv("LIBRARY_PATH", root.path, 1)
+            defer { unsetenv("LIBRARY_PATH") }
+            let inherited = try await run()
+            XCTAssertEqual(inherited, "external-inputs")
+        }
+        let file = project.appending(path: "project.xcproj")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        try text.replacingOccurrences(
+            of: "\"-lc++\"]", with: "\"-lc++\"],\"LIBRARY_SEARCH_PATHS\":[\"\(root.path)\"]"
+        ).write(to: file, atomically: true, encoding: .utf8)
+        let custom = try await run()
+        XCTAssertEqual(custom, "external-inputs")
+    }
+
     @MainActor func testNoChangeRequiresAnUnchangedArchiveAndAllModules() async throws {
         let files = FileManager.default
         let parent = URL(fileURLWithPath: Paths.realpathOrStandardized(files.temporaryDirectory.path))

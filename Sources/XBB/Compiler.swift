@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A running driver cannot lower its -j when another target arrives. Account for
@@ -86,6 +87,28 @@ struct Compiler {
             }
         }
         return (arguments, selfContained)
+    }
+
+    // Keep -lc++ on the command line. Only trust a previous link to the SDK
+    // stub while none of the linker's earlier candidates has appeared.
+    static func linkedSDKCxx(_ data: Data, output: URL, sdk: String) -> Bool {
+        let stub = sdk + "/usr/lib/libc++.tbd"
+        let real = URL(fileURLWithPath: stub).resolvingSymlinksInPath()
+        let root = URL(fileURLWithPath: sdk).resolvingSymlinksInPath()
+        func runtime(_ path: String) -> Bool {
+            path.split(separator: "/").last?.hasPrefix("libc++.") == true
+        }
+        guard real.path.hasPrefix(root.path + "/usr/lib/"),
+            (try? real.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+            let inputs = linkerInputs(
+                data, output: output,
+                allowMissing: { path in
+                    guard runtime(path) else { return true }
+                    var info = stat()
+                    return lstat(path, &info) == -1 && errno == ENOENT
+                })
+        else { return false }
+        return inputs.filter(runtime) == [stub]
     }
 
     static func selfContainedBridge(_ text: String) -> Bool {
@@ -288,8 +311,13 @@ struct Compiler {
                 binaries: modules)
         }
         let (bridgeKey, maps) = try importPlan()
+        let sdkCxx =
+            flags == ["-lc++"] && tools.sdk == .iphonesimulator && options.configuration == "Debug"
+            && target.reportKind == "app" && !swift.isEmpty && !target.isXcodeExtension
+            && Self.selfContainedSwiftFlags(extraSwift) && plugins.isEmpty
+            && Toolchain.searchEnvironment.allSatisfy { (ProcessInfo.processInfo.environment[$0] ?? "").isEmpty }
         let cacheable =
-            linker.selfContained && bridgeKey != nil && search.isEmpty
+            (linker.selfContained || sdkCxx) && bridgeKey != nil && search.isEmpty
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
         // A standalone Swift archive can be checked on a no-change build,
@@ -471,7 +499,7 @@ struct Compiler {
             canRelink
             ? Set(importedFrameworks).subtracting(target.linkedFrameworks).subtracting(runtimeLibraries.keys) : []
         let linksIntents = !archive && !swift.isEmpty && settings["XBB_INTENTS"] == "YES"
-        if linksIntents || !indirectFrameworks.isEmpty || !packageImages.isEmpty {
+        if linksIntents || !indirectFrameworks.isEmpty || !packageImages.isEmpty || sdkCxx {
             link += ["-Xlinker", "-dependency_info", "-Xlinker", dependencies.path]
         }
         let linkInputs =
@@ -504,7 +532,11 @@ struct Compiler {
         let compilePlan = try library.map { try digest([plan, $0.key]) } ?? plan
         let key = try digest([compilePlan] + inputs.prefix(canRelink ? swift.count : inputs.count))
         let paths = [dir]
-        let healthy = (cacheable || library != nil) && previous != nil && (try? fingerprint(paths)) == previous?.output
+        let healthy =
+            (cacheable || library != nil) && previous != nil && (try? fingerprint(paths)) == previous?.output
+            && (!sdkCxx
+                || (try? Data(contentsOf: dependencies)).map { Self.linkedSDKCxx($0, output: binary, sdk: tools.root) }
+                    == true)
         let sameCompilation = healthy && previous?.input == key
         if sameCompilation, let previous, previous.linkKey == (try linkKey()) {
             if let library, library != swiftArchive() {
@@ -542,7 +574,7 @@ struct Compiler {
         }
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
-        if reuseGraph, !indirectFrameworks.isEmpty || !packageImages.isEmpty,
+        if reuseGraph, !indirectFrameworks.isEmpty || !packageImages.isEmpty || sdkCxx,
             FileManager.default.fileExists(atPath: dependencies.path)
         {
             try FileManager.default.removeItem(at: dependencies)
