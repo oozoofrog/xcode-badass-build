@@ -338,6 +338,35 @@ final class BundleTests: XCTestCase {
         }
     }
 
+    func testSimulatorExpandsTeamAndBundleInBothInfoAndEntitlements() throws {
+        try withFixture { root in
+            let group = "$(AppIdentifierPrefix)org.example.shared"
+            let values: [String: Any] = [
+                "keychain-access-groups": [group],
+                "com.apple.developer.ubiquity-kvstore-identifier": "$(TeamIdentifierPrefix)$(CFBundleIdentifier)",
+            ]
+            _ = try writePlist(["AccessGroup": group], "Source.plist", in: root)
+            let app = root.appending(path: "Client.app")
+            let builder = BundleBuilder(
+                sdk: "iphonesimulator", minimumOS: "17.0", product: "Client",
+                settings: [
+                    "SRCROOT": root.path, "INFOPLIST_FILE": "Source.plist", "DEVELOPMENT_TEAM": "TEAM123456",
+                    "PRODUCT_BUNDLE_IDENTIFIER": "org.example.Client",
+                ],
+                resources: [], app: app, work: root.appending(path: "work"), run: runTool)
+            try builder.prepareResources()
+            try builder.finish(executable: URL(fileURLWithPath: "/usr/bin/true"))
+            let info = try readPlist(app.appending(path: "Info.plist"))
+            let access = try XCTUnwrap(info["AccessGroup"] as? String)
+            XCTAssertEqual(access, "TEAM123456.org.example.shared")
+            let entitlements = values.mapValues(builder.expandPlistValue)
+            XCTAssertEqual(entitlements["keychain-access-groups"] as? [String], [access])
+            XCTAssertEqual(
+                entitlements["com.apple.developer.ubiquity-kvstore-identifier"] as? String,
+                "TEAM123456.org.example.Client")
+        }
+    }
+
     func testSimulatorPackagesAndSignsExtensions() throws {
         try withFixture { root in
             let plist = try writePlist(

@@ -37,18 +37,18 @@ extension Compiler {
         if let path = settings["CODE_SIGN_ENTITLEMENTS"], settings["XBB_SIMULATED_ENTITLEMENTS"] == "YES" {
             let source = URL(fileURLWithPath: path, relativeTo: runner.directory)
             guard
-                var content = try PropertyListSerialization.propertyList(from: Data(contentsOf: source), format: nil)
+                let sourceValues = try PropertyListSerialization.propertyList(
+                    from: Data(contentsOf: source), format: nil)
                     as? [String: Any],
-                let team = settings["DEVELOPMENT_TEAM"], let bundle = settings["PRODUCT_BUNDLE_IDENTIFIER"]
+                let identifier = settings["PRODUCT_BUNDLE_IDENTIFIER"], !identifier.isEmpty
             else {
-                throw BuildError("Invalid simulator entitlements for \(target.name)")
+                throw BuildError("Invalid simulator entitlements for \(target.name)", result: .project)
             }
-            content["application-identifier"] = team + "." + bundle
-            if let groups = content["keychain-access-groups"] as? [String] {
-                var values = settings
-                values["AppIdentifierPrefix"] = team + "."
-                content["keychain-access-groups"] = groups.map { BuildSettings.substitute($0, values: values) }
-            }
+            // A keychain group used in Info.plist must match the group in
+            // the executable. Use the same substitutions in nested values.
+            let builder = bundle(at: template)
+            var content = sourceValues.mapValues(builder.expandPlistValue)
+            content["application-identifier"] = builder.expandPlistValue("$(AppIdentifierPrefix)" + identifier)
             let xml = dir.appendingPathComponent("simulated.xcent")
             let der = xml.appendingPathExtension("der")
             try PropertyListSerialization.data(fromPropertyList: content, format: .xml, options: 0).write(to: xml)

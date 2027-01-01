@@ -593,7 +593,7 @@ struct BundleBuilder {
         value(key).map { URL(fileURLWithPath: expand($0), relativeTo: sourceRoot).standardizedFileURL }
     }
 
-    private func expandPlistValue(_ value: Any) -> Any {
+    func expandPlistValue(_ value: Any) -> Any {
         switch value {
         case let string as String:
             return expand(string)
@@ -620,6 +620,9 @@ struct BundleBuilder {
                     "EXECUTABLE_NAME": executableName,
                     "PRODUCT_NAME": product,
                     "DEVELOPMENT_LANGUAGE": "en",
+                    "CFBundleIdentifier": value("PRODUCT_BUNDLE_IDENTIFIER") ?? "",
+                    "AppIdentifierPrefix": value("DEVELOPMENT_TEAM").map { $0 + "." } ?? "",
+                    "TeamIdentifierPrefix": value("DEVELOPMENT_TEAM").map { $0 + "." } ?? "",
                 ][key] ?? ""
             result += parts.dropFirst().reduce(base) { plistModifier($1, $0) }
             previous = match.range.upperBound
