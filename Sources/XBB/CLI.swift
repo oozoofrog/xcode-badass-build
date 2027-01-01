@@ -296,8 +296,11 @@ enum CLI {
         if (CommandLine.arguments[0] as NSString).lastPathComponent == "eyebuild" {
             exit(CommandRunner.run(arguments: args))
         }
-        if let first = args.first, ["lock", "swift", "xcodebuild"].contains(first) {
-            exit(CommandRunner.run(arguments: args))
+        var host = args[...]
+        while let first = host.first, ["-p", "--project", "--seat"].contains(first) { host = host.dropFirst(2) }
+        if ["lock", "swift", "xcodebuild"].contains(host.first ?? "") || args == ["clean", "--background"] {
+            let executable = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
+            exit(CommandRunner.run(arguments: args, executablePath: executable))
         }
         if args == ["--version"] {
             print("xbb commit=\(NativeResult.revision)")
@@ -336,7 +339,10 @@ enum CLI {
             parsing = false
             if options.command == .build {
                 guard let executable = Bundle.main.executableURL else { throw BuildError("Missing xbb executable") }
-                if let status = try CommandRunner.superviseNativeBuild(executable: executable.path, arguments: args) {
+                if let status = try CommandRunner.superviseNativeBuild(
+                    executable: executable.path, arguments: args,
+                    projectDirectory: options.project.deletingLastPathComponent().path)
+                {
                     exit(status)
                 }
             }
@@ -378,6 +384,11 @@ enum CLI {
             let product = try await build(options)
             print("\(product.path) (\(start.duration(to: .now)))")
             NativeResult.built.finish(diagnostics: diagnostics)
+        } catch let error as EyebuildError {
+            FileHandle.standardError.write(Data((error.stderrLine + "\n").utf8))
+            if error.exitCode >= 128 { exit(error.exitCode) }
+            if case .usage = error { NativeResult.usage.finish(diagnostics: diagnostics) }
+            NativeResult.internalError.finish(diagnostics: diagnostics)
         } catch {
             FileHandle.standardError.write(Data("xbb: \(error)\n".utf8))
             let result = parsing ? NativeResult.usage : NativeResult(error: error)

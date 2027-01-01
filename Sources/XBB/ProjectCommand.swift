@@ -67,7 +67,8 @@ enum ProjectCommand {
             guard name.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9 _-]*/#) != nil,
                 name.last != " ", identifier.wholeMatch(of: #/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/#) != nil
             else { throw BuildError("Specify an app name and a reverse-DNS bundle identifier") }
-            let path = flags["--sources"] ?? name
+            var path = flags["--sources"] ?? name
+            while path.hasSuffix("/") { path.removeLast() }
             var folder = root
             for part in path.components(separatedBy: "/") {
                 folder.append(path: try component(part))
@@ -138,22 +139,23 @@ enum ProjectCommand {
     }
 
     private static func template(name: String, identifier: String, sdk: SDK, path: String) throws -> Data {
-        let (family, minimum) =
+        let (family, minimum, devices) =
             switch sdk {
-            case .macosx: ("macosx", "14.0")
-            case .iphonesimulator: ("iphoneos", "17.0")
-            case .watchsimulator: ("watchos", "10.0")
-            case .appletvsimulator: ("appletvos", "17.0")
-            case .xrsimulator: ("xros", "1.0")
+            case .macosx: ("macosx", "14.0", "")
+            case .iphonesimulator: ("iphoneos", "17.0", "1,2")
+            case .watchsimulator: ("watchos", "10.0", "4")
+            case .appletvsimulator: ("appletvos", "17.0", "3")
+            case .xrsimulator: ("xros", "1.0", "7")
             }
         func id() -> String { String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24)) }
-        let settings = [
+        var settings = [
             "ALWAYS_SEARCH_USER_PATHS": "NO",
             "GENERATE_INFOPLIST_FILE": "YES", "PRODUCT_NAME": "$(TARGET_NAME)",
             "PRODUCT_BUNDLE_IDENTIFIER": identifier, "MARKETING_VERSION": "1.0", "CURRENT_PROJECT_VERSION": "1",
             "SDKROOT": family, sdk.platform.deployment: minimum, "SWIFT_VERSION": "5.0",
             "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
         ]
+        if !devices.isEmpty { settings["TARGETED_DEVICE_FAMILY"] = devices }
         let product: Object = [
             "path": "<PRODUCTS>/\(name).app", "type": "wrapper.application", "index": false, "id": id(),
         ]

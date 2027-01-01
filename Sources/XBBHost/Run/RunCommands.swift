@@ -518,16 +518,17 @@ public enum CommandRunner {
     /// signal handling and log as an explicit lock. A validated child proceeds
     /// in place. Never trust a marker or an environment flag alone.
     public static func superviseNativeBuild(
-        executable: String, arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment,
+        executable: String, arguments: [String], projectDirectory: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
         cwd: String = FileManager.default.currentDirectoryPath
     ) throws -> Int32? {
         let config = EyebuildConfig(environment: environment)
         // A standalone checkout without a configured build root uses the
         // native output-directory locks and its local .xbb directory.
         guard config.explicitRoot || Paths.isVolumeMounted() else { return nil }
-        let project = (try? Paths.resolveProjectName(override: nil, cwd: cwd)) ?? "global"
+        let project = (try? Paths.resolveProjectName(override: nil, cwd: projectDirectory)) ?? "global"
         let seat = try LockManager.resolveSeat(config: config, cliSeatOverride: nil, project: project)
-        if LockManager.inheritsSeat(config: config, seat: seat, env: environment) { return nil }
+        if try LockManager.inheritsSeat(config: config, seat: seat, env: environment) { return nil }
         // If the owner vanished or the mapping changed, fail closed rather
         // than re-entering the supervisor while the parent is waiting for us.
         guard environment["XBB_NATIVE_SUPERVISOR"] != String(getppid()) else {

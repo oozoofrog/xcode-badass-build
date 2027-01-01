@@ -203,7 +203,9 @@ private func prepareProvenance(_ compilers: [Compiler]) async throws -> [String:
 
 private func runLint(ifNeeded: Bool, runner: Runner) throws {
     guard ifNeeded else { return }
-    try runner.run(runner.directory.appendingPathComponent("Scripts/run_swiftlint.sh").path, ["--reporter", "xcode"])
+    _ = try runner.execute(
+        runner.directory.appendingPathComponent("Scripts/run_swiftlint.sh").path, ["--reporter", "xcode"],
+        capture: false, script: true)
 }
 
 private func packClips(_ compilers: [Compiler], base: URL) throws -> URL? {
@@ -230,6 +232,6 @@ extension Compiler {
         env["UNLOCALIZED_RESOURCES_FOLDER_PATH"] = bundle.lastPathComponent
         env["TMPDIR"] = work.path
         let script = runner.directory.appendingPathComponent("Scripts/" + name)
-        _ = try runner.execute(script.path, [], capture: false, environment: env)
+        _ = try runner.execute(script.path, [], capture: false, environment: env, script: true)
     }
 }

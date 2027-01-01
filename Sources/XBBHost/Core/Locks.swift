@@ -498,8 +498,25 @@ public enum LockManager {
 
     private struct NestedGlobalLock { let token: String? }
 
-    static func inheritsSeat(config: EyebuildConfig, seat: String?, env: [String: String]) -> Bool {
-        env["EYEBUILD_GLOBAL_LOCK_HELD"] == "1" && validatedNestedSeatLock(config: config, seat: seat, env: env) != nil
+    /// A nested build may reuse a live, authenticated owner, but must never
+    /// wait on a second seat while its caller is holding the first.
+    static func inheritsSeat(config: EyebuildConfig, seat: String?, env: [String: String]) throws -> Bool {
+        guard env["EYEBUILD_GLOBAL_LOCK_HELD"] == "1" else { return false }
+        let name = env["EYEBUILD_LOCK_SEAT"] ?? "global-build.lock"
+        let inherited: String?
+        if name == "global-build.lock" {
+            inherited = nil
+        } else {
+            guard name.hasPrefix("seat-"), name.hasSuffix(".lock") else { return false }
+            let value = String(name.dropFirst(5).dropLast(5))
+            guard (try? Paths.validateName(value)) != nil else { return false }
+            inherited = value
+        }
+        guard validatedNestedSeatLock(config: config, seat: inherited, env: env) != nil else { return false }
+        guard inherited == seat else {
+            throw EyebuildError.usage("nested xbb build would switch seats. Run xbb build directly from the project")
+        }
+        return true
     }
 
     /// Returns the token to propagate when `EYEBUILD_GLOBAL_LOCK_HELD=1` is genuine for this exact seat.

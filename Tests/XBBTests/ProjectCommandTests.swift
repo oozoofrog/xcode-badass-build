@@ -26,7 +26,7 @@ final class ProjectCommandTests: XCTestCase {
         let phone = root.appending(path: "Mobile.xcodeproj")
         try ProjectCommand.run([
             "init", phone.path, "--target", "Phone", "--sdk", "iphonesimulator", "--bundle-id", "org.example.Client",
-            "--sources", "Shared/Sources",
+            "--sources", "Shared/Sources/",
         ])
         let mobile = try XCTUnwrap(
             ModernProject.load(phone, target: "Phone", configuration: "Release", sdk: "iphonesimulator").first)

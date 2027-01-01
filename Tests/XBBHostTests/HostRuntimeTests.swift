@@ -174,10 +174,42 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertTrue(String(decoding: version.stdout, as: UTF8.self).hasPrefix("xbb commit="))
         for name in ["swift", "xcodebuild"] {
             try script(name, #"printf '%s\n' "$@"; exit 23"#)
-            let child = try start([name, "sample", "--", "build", "--help"], tool: xbb)
+            let child = try start(["--seat", "lane", "-p", "entry", name, "sample", "--", "build", "--help"], tool: xbb)
             XCTAssertEqual(child.finish(), 23, child.stderr)
             XCTAssertTrue(String(decoding: child.stdout, as: UTF8.self).contains("--help"))
         }
+    }
+
+    func testNativeSeatFollowsProjectAndReturnsSignalOnWait() throws {
+        let folder = path("Project")
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        XCTAssertEqual(try start(["seat", "add", "selected", "Project"]).finish(), 0)
+        let args = ["build", "--project", folder + "/Sample.xcodeproj", "--diagnostics"]
+        let lock = try LockManager.acquire(
+            config: config, takeGlobal: true, seat: "selected", label: "held", purposeContext: nil)
+        defer { lock.release() }
+        let waiting = try start(args, tool: xbb)
+        defer { waiting.stop() }
+        try waitUntil { waiting.stderr.contains("waiting for lock " + self.config.seatLockPath(seat: "selected")) }
+        waiting.process.terminate()
+        XCTAssertEqual(waiting.finish(), 143, waiting.stderr)
+        XCTAssertFalse(waiting.stderr.contains("reason=internal"))
+        let env = ["EYEBUILD_GLOBAL_LOCK_HELD": "1", "EYEBUILD_LOCK_SEAT": "seat-selected.lock",
+                   "EYEBUILD_GLOBAL_LOCK_TOKEN": try XCTUnwrap(lock.globalToken), "EYEBUILD_SEAT": "other"]
+        let nested = try start(args, tool: xbb, env: env)
+        XCTAssertEqual(nested.finish(), 64, nested.stderr)
+        XCTAssertTrue(nested.stderr.contains("switch seats"))
+        XCTAssertFalse(nested.stderr.contains("waiting for lock "))
+    }
+
+    func testSwiftAliasLaunchesTheBackgroundCleanerWithTheSameRoot() throws {
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        ledger.setMeta("last_clean_at", value: "0")
+        try script("swift", "exit 0")
+        let child = try start(["swift", "sample", "--", "build"], tool: xbb)
+        XCTAssertEqual(child.finish(), 0, child.stderr)
+        try waitUntil { (ledger.getMeta("last_clean_at").flatMap(Double.init) ?? 0) > 0 }
+        XCTAssertFalse((try String(contentsOfFile: config.cleanLogPath, encoding: .utf8)).contains("xbb:"))
     }
 
     func testNestedLockPreservesJobFlagsAndCap() throws {
