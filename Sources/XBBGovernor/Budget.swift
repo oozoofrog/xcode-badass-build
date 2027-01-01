@@ -68,11 +68,7 @@ public enum Budget {
         let cores = max(1, host.performanceCores + host.efficiencyCores)
         guard settings.enabled else { return JobBudget(cap: cores, jobs: cores, inject: false) }
         let cap = max(1, min(cores, settings.jobsMax ?? cores))
-        let others = otherLeaseJobs.filter { $0 > 0 }
-        // The first of two builds may have reserved the whole machine just before the second starts.
-        let floor = others.count == 1 ? max(constants.sharedCPUFloor, cap / 2) : constants.sharedCPUFloor
-        let remaining = others.reduce(cap) { max(0, $0 - $1) }
-        let cpuBudget = max(min(cap, floor), remaining)
+        let cpuBudget = availableJobs(cap: cap, otherLeaseJobs: otherLeaseJobs, constants: constants)
 
         // Free + inactive + purgeable omits clean file cache that macOS can reclaim.
         var memBudget = cap
@@ -83,6 +79,18 @@ public enum Budget {
         let scaled = (Double(min(cpuBudget, memBudget)) * factor(host: host, constants: constants)).rounded(.down)
         let jobs = min(cap, max(constants.minimumJobs, Int(scaled)))
         return JobBudget(cap: cap, jobs: jobs, inject: jobs < cores)
+    }
+
+    /// A supervised native build tracks memory and thermal changes itself.
+    /// Only the competing leases need to constrain it for the whole run.
+    package static func availableJobs(
+        cap: Int, otherLeaseJobs: [Int], constants: BudgetConstants = .default
+    ) -> Int {
+        let others = otherLeaseJobs.filter { $0 > 0 }
+        // The first of two builds may have reserved the whole machine just before the second starts.
+        let floor = others.count == 1 ? max(constants.sharedCPUFloor, cap / 2) : constants.sharedCPUFloor
+        let remaining = others.reduce(cap) { max(0, $0 - $1) }
+        return max(min(cap, floor), remaining)
     }
 
     /// `k` of the formula.

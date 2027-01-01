@@ -514,8 +514,8 @@ public enum CommandRunner {
 
     // MARK: - Explicit Lock Run
 
-    /// A native CLI launched directly uses exactly the same admission, lease,
-    /// signal handling and log as an explicit lock. A validated child proceeds
+    /// A native CLI launched directly uses the same seat, lease, signal
+    /// handling and log as an explicit lock. A validated child proceeds
     /// in place. Never trust a marker or an environment flag alone.
     public static func superviseNativeBuild(
         executable: String, arguments: [String], projectDirectory: String,
@@ -538,7 +538,7 @@ public enum CommandRunner {
         env["XBB_NATIVE_SUPERVISOR"] = String(getpid())
         return try runExplicitLock(
             label: "xbb build \(project)", args: [executable] + arguments, projectOverride: project,
-            seatOverride: seat ?? "global", config: config, environment: env, cwd: cwd)
+            seatOverride: seat ?? "global", config: config, environment: env, cwd: cwd, native: true)
     }
 
     private static func runExplicitLock(
@@ -548,7 +548,8 @@ public enum CommandRunner {
         seatOverride: String?,
         config: EyebuildConfig,
         environment: [String: String],
-        cwd: String
+        cwd: String,
+        native: Bool = false
     ) throws -> Int32 {
         _ = try Paths.requireRoot(config)
         let project = (try? Paths.resolveProjectName(override: projectOverride, cwd: cwd)) ?? "global"
@@ -572,7 +573,9 @@ public enum CommandRunner {
             label: label,
             purposeContext: nil,
             extraLockPaths: [],
-            waitForExternalBuilds: true,
+            // Match managed Swift and Xcode runs. An explicit lock still
+            // waits for builds started outside the managed seats.
+            waitForExternalBuilds: !native,
             env: environment,
             ledger: ledger,
             interruptible: true,
@@ -599,8 +602,9 @@ public enum CommandRunner {
                 ))
             }
         )
-        let budget = Governor.budget(
-            BudgetRequest(environment: environment, otherLeaseJobs: otherLeaseJobs(ledger, held: held, seat: seat)))
+        let others = otherLeaseJobs(ledger, held: held, seat: seat)
+        let request = BudgetRequest(environment: environment, otherLeaseJobs: others)
+        let budget = Governor.decide(request, host: .live, admit: !native).budget
         ledger?.register(ManagedLease(pid: selfPid, pidStart: selfStart, seat: seat ?? "global",
                                       kind: .lock, jobs: budget.jobs,
                                       destination: nil))
@@ -642,7 +646,18 @@ public enum CommandRunner {
             runId: runId,
             pooledGoCache: nil
         )
-        childEnv["XBB_JOBS"] = environment["XBB_JOBS"] ?? String(budget.jobs)
+        if native {
+            // LiveGovernor reads pressure and power events throughout this
+            // build. Do not freeze transient throttling at admission.
+            childEnv["XBB_JOBS"] = environment["XBB_JOBS"]
+            if !others.isEmpty, GovernorSettings(environment: environment).enabled {
+                let share = Budget.availableJobs(cap: budget.cap, otherLeaseJobs: others)
+                let limit = environment["XBB_JOBS"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+                childEnv["XBB_JOBS"] = String(min(limit ?? share, share))
+            }
+        } else {
+            childEnv["XBB_JOBS"] = environment["XBB_JOBS"] ?? String(budget.jobs)
+        }
 
         let isTTY = (isatty(STDOUT_FILENO) == 1) || (isatty(STDERR_FILENO) == 1)
         let shouldCapture = !isTTY && !config.rawPassthrough

@@ -134,6 +134,33 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(child.stdout, Data("37\n".utf8))
     }
 
+    func testNativeSupervisorLeavesLivePressureToTheChildButPreservesLeases() throws {
+        func ceiling(_ limit: String? = nil) throws -> String {
+            let file = path("native-limit")
+            var env = [
+                "EYEBUILD_ROOT": root, "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin",
+                "XBB_GOVERNOR": "1", "XBB_JOBS_MAX": "4",
+            ]
+            env["XBB_JOBS"] = limit
+            let code = try CommandRunner.superviseNativeBuild(
+                executable: "/bin/sh", arguments: ["-c", #"printf '%s' "$XBB_JOBS" > "$1""#, "probe", file],
+                projectDirectory: tmp, environment: env, cwd: tmp)
+            XCTAssertEqual(code, 0)
+            return try String(contentsOfFile: file, encoding: .utf8)
+        }
+        XCTAssertEqual(try ceiling(), "")
+        XCTAssertEqual(try ceiling("3"), "3")
+        let parent = getppid()
+        try XCTSkipIf(parent <= 1 || ProcessInfo.processInfo.activeProcessorCount < 2, "no competitor")
+        let start = try XCTUnwrap(ProcessInspect.processStartTime(pid: parent))
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        ledger.register(.init(pid: parent, pidStart: start, seat: "other", kind: .swift, jobs: 4, destination: nil))
+        defer { ledger.unregister(pid: parent, start: start) }
+        XCTAssertEqual(try ceiling(), "2")
+        XCTAssertEqual(try ceiling("1"), "1")
+        XCTAssertEqual(try ceiling("4"), "2")
+    }
+
     func testDirectNativeBuildWaitsAndNestedBuildReusesItsLock() throws {
         let release = try isolateExistingBuilds()
         defer { release() }

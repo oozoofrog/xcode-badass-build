@@ -518,6 +518,8 @@ final class GitProbe: @unchecked Sendable {
         process.standardError = FileHandle.nullDevice
         guard let pipe = try? Pipe.closeOnExec() else { return }
         process.standardOutput = pipe
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
         do { try process.run() } catch { return }
         DispatchQueue.global(qos: .utility).async(group: group) { [self] in
             var data = Data()
@@ -537,7 +539,7 @@ final class GitProbe: @unchecked Sendable {
                 }
             }
             try? input.close()
-            process.waitUntilExit()
+            done.wait()
             if total <= limit && process.terminationStatus == 0 { output = data }
         }
     }
