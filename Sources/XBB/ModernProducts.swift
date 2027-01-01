@@ -131,7 +131,7 @@ struct ModernProducts: Sendable, Encodable {
         switch (type, copy) {
         case ("framework", .frameworks): destination = .framework
         case ("application", .watch): destination = .watch
-        case ("app-extension", .plugIns): destination = .plugIn
+        case ("app-extension", .plugIns), ("xcode-extension", .plugIns): destination = .plugIn
         case ("tool", .executables) where !membership.removeHeaders: destination = .executable
         case (_, .install): return
         default: throw ProjectError.unsupported("Product \(name) in \(host)/\(membership.phase)")

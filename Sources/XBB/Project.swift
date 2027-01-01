@@ -84,6 +84,7 @@ struct BuildTarget: Sendable {
     var packages: [LocalProduct]
     let isApp: Bool
     var isHostTool = false
+    var isXcodeExtension = false
 
     var isResourceBundle: Bool { isApp && settings["WRAPPER_EXTENSION"] == "bundle" }
     var isFramework: Bool { isApp && settings["WRAPPER_EXTENSION"] == "framework" }

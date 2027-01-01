@@ -251,7 +251,21 @@ struct Compiler {
         let frameworkLinks = binaryLinks.filter(\.framework).map(\.library)
         let allFrameworks = importedFrameworks + binaries.filter(\.framework).map(\.library)
         let search = try unmanagedFrameworkPaths()
-        let frameworkPaths = try Self.frameworkSearchPaths(allFrameworks, in: work) + search
+        var frameworkPaths = try Self.frameworkSearchPaths(allFrameworks, in: work) + search
+        // Xcode loads its source editor extensions with its own XcodeKit.
+        // Neither this framework nor the entry archive belongs in the app.
+        var extensionFlags: [String] = []
+        var extensionInputs: [URL] = []
+        if target.isXcodeExtension {
+            let developer = (0..<4).reduce(tools.bin) { url, _ in url.deletingLastPathComponent() }
+            let frameworks = developer.appending(path: "Library/Frameworks")
+            let libraries = developer.appending(path: "usr/lib")
+            frameworkPaths += ["-F", frameworks.path]
+            extensionFlags = ["-L", libraries.path, "-lXcodeExtension"]
+            extensionInputs = [
+                frameworks.appending(path: "XcodeKit.framework"), libraries.appending(path: "libXcodeExtension.a"),
+            ]
+        }
         let extraSwift = try swift.isEmpty ? [] : swiftImportFlags()
         func importPlan() throws -> (key: String?, maps: ModuleMaps) {
             try clangImports(
@@ -317,7 +331,7 @@ struct Compiler {
                 frameworks: target.frameworkNames, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
                 headers: headers, binaryLinks: binaryLinks, linkage: target.linkage)
         }
-        var link = frameworkPaths
+        var link = frameworkPaths + extensionFlags
         if !archive {
             if target.isHostTool {
                 if usesToolchainSyntax {
@@ -396,7 +410,10 @@ struct Compiler {
         let pluginInputs =
             pluginLibraries.union(plugins.values).sorted { $0.path < $1.path }
             + [pluginSupport].compactMap { $0 }
-        let pluginKey = try fingerprint(pluginInputs)
+        func pluginFingerprint() throws -> String {
+            try fingerprint(pluginInputs) + (extensionInputs.isEmpty ? "" : fingerprint(extensionInputs, links: true))
+        }
+        let pluginKey = try pluginFingerprint()
         var clangSearch = frameworkPaths
         if !swift.isEmpty, other.contains(where: { ["m", "mm"].contains($0.pathExtension) }) {
             let key = try digest([
@@ -499,7 +516,7 @@ struct Compiler {
                 let watch = settings["XBB_WATCH_EXTENSION"] == "YES"
                 imageFlags += [
                     "-application-extension", "-Xlinker", "-e", "-Xlinker",
-                    watch ? "_WKExtensionMain" : "_NSExtensionMain",
+                    target.isXcodeExtension ? "_XCExtensionMain" : (watch ? "_WKExtensionMain" : "_NSExtensionMain"),
                 ]
                 if watch { imageFlags += ["-framework", "WatchKit"] }
             }
@@ -606,7 +623,7 @@ struct Compiler {
         }
         let signature = try fingerprint(paths)
         guard try (swift + other).map({ try fingerprint([$0]) }) == inputs,
-            try importPlan().key == bridgeKey, try fingerprint(pluginInputs) == pluginKey,
+            try importPlan().key == bridgeKey, try pluginFingerprint() == pluginKey,
             try BinaryModules(binaries).key == modules.key
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")

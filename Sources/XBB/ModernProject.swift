@@ -197,7 +197,7 @@ struct ModernProject {
             if built.contains(name) { return }
             guard visiting.insert(name).inserted else { throw ProjectError.invalid("Dependency cycle at \(name)") }
             guard let definition = named[name], let type = definition["product-type"] as? String,
-                ["application", "app-extension", "framework", "tool"].contains(type)
+                ["application", "app-extension", "framework", "tool", "xcode-extension"].contains(type)
             else { throw ProjectError.unsupported("Target \(name)") }
             context?.stage = .packages
             let (dependencies, packages) = try targetDependencies(definition, in: name, consent: consent)
@@ -214,6 +214,9 @@ struct ModernProject {
                 name: name, type: type, project: project, configuration: configuration,
                 platform: platform, embedded: name != selected, language: language,
                 layers: [projectSettings, targetSettings])
+            if type == "xcode-extension", settings["PLATFORM_NAME"] != "macosx" {
+                throw ProjectError.unsupported("Xcode extensions require a macOS destination")
+            }
             context?.sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
             var inputs = Inputs()
             for (file, path) in entries {
@@ -239,6 +242,12 @@ struct ModernProject {
                             child, type: named[child]?["product-type"] as? String, membership: entry,
                             copy: phases.copies[entry.phase], host: name)
                     }
+                } else if type == "xcode-extension", path == "<DEVELOPER>/Library/Frameworks/XcodeKit.framework" {
+                    context?.stage = .links
+                    guard memberships == ["frameworks"], phases.names.contains("frameworks") else {
+                        throw ProjectError.unsupported("Framework membership for \(path)")
+                    }
+                    inputs.frameworks.append("XcodeKit")
                 } else if let match = path.wholeMatch(
                     of: #/(?:<SDK>)?/System/Library/Frameworks/([A-Za-z_][A-Za-z0-9_]*)\.framework/#
                 ) {
@@ -301,13 +310,16 @@ struct ModernProject {
             context?.stage = .embed
             try inputs.products.validate(
                 host: name, type: type, settings: settings, children: result, scripts: phases.scripts)
+            if type == "xcode-extension", !inputs.sources.contains(where: { $0.pathExtension == "swift" }) {
+                throw ProjectError.unsupported("Xcode extensions require Swift sources in \(name)")
+            }
             result.append(
                 BuildTarget(
                     name: name, settings: settings, sources: inputs.sources.sorted { $0.path < $1.path },
                     resources: inputs.resources.sorted { $0.path < $1.path }, copies: inputs.copies,
                     frameworks: inputs.frameworks, modernScripts: phases.scripts, modernProducts: inputs.products,
                     dependencies: inputs.products.dependencies, packages: packages, isApp: true,
-                    isHostTool: type == "tool"))
+                    isHostTool: type == "tool", isXcodeExtension: type == "xcode-extension"))
             visiting.remove(name)
             built.insert(name)
         }
@@ -380,12 +392,15 @@ struct ModernProject {
             id: name,
             fields: [
                 "name": name, "isa": "PBXNativeTarget",
-                "productType": "com.apple.product-type." + type,
+                "productType": "com.apple.product-type." + (type == "xcode-extension" ? "app-extension" : type),
             ])
         var resolver = BuildSettings(
             root: project.deletingLastPathComponent(), file: project,
             target: owner, configuration: configuration, sdk: platform)
         resolver.assign(.scalar(language), to: "DEVELOPMENT_LANGUAGE")
+        if type == "xcode-extension" {
+            resolver.assign(.scalar("@loader_path/../Frameworks"), to: "LD_RUNPATH_SEARCH_PATHS")
+        }
         for layer in layers { try layer.apply(to: &resolver, sdk: platform) }
         let declared = try resolver.resolve()["SDKROOT"] ?? platform
         switch (declared, platform) {

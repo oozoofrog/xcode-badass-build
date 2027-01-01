@@ -239,6 +239,58 @@ final class ModernProductTests: XCTestCase {
         }
     }
 
+    @MainActor func testSourceEditorExtensionLinksTheXcodeEntryPoint() async throws {
+        let project = try project()
+        let root = project.deletingLastPathComponent()
+        try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
+        try Data("import XcodeKit\nfinal class Editor: NSObject, XCSourceEditorExtension {}".utf8)
+            .write(to: root.appending(path: "Editor.swift"))
+        let json = """
+            {"configurations":["Debug"],"build-settings":{
+                "MACOSX_DEPLOYMENT_TARGET":"14.0","SWIFT_VERSION":"5.0","ENABLE_APP_SANDBOX":"YES",
+                "PRODUCT_BUNDLE_IDENTIFIER":"org.example.$(TARGET_NAME)"},
+             "files":[{"path":"main.swift","target-membership":["Client/compile-sources"]},
+                      {"path":"Editor.swift","target-membership":["Editor/compile-sources"]},
+                      {"path":"<DEVELOPER>/Library/Frameworks/XcodeKit.framework","target-membership":["Editor/frameworks"]},
+                      {"path":"<PRODUCTS>/Editor.appex","target-membership":[
+                        {"build-phase":"Client/copy/Extensions","header-preservation":"remove-on-copy"}]}],
+             "targets":[{"name":"Client","product":"Products/Client.app","product-type":"application",
+                 "build-phases":["compile-sources",{"kind":"copy","name":"Extensions","bundle-base-path":"plugins-directory"}]},
+                 {"name":"Editor","product":"Products/Editor.appex","product-type":"xcode-extension",
+                  "build-phases":["compile-sources","frameworks"]}]}
+            """
+        let file = project.appending(path: "project.xcproj")
+        try Data(json.utf8).write(to: file)
+        XCTAssertThrowsError(
+            try ModernProject.load(project, target: nil, configuration: "Debug", sdk: "iphonesimulator"))
+        let options = try Options([
+            "build", "--project", project.path, "--sdk", "macosx", "--no-profile",
+            "--build-dir", root.appending(path: "out").path,
+        ])
+        let app = try await build(options)
+        let runner = Runner(directory: root, verbose: false)
+        try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+        let child = app.appending(path: "Contents/PlugIns/Editor.appex")
+        let binary = child.appending(path: "Contents/MacOS/Editor")
+        XCTAssertTrue(
+            try runner.execute("/usr/bin/nm", ["-U", binary.path], capture: true).contains("_XCExtensionMain"))
+        XCTAssertTrue(
+            try runner.execute("/usr/bin/otool", ["-L", binary.path], capture: true).contains(
+                "@rpath/XcodeKit.framework"))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: child.appending(path: "Contents/Frameworks/XcodeKit.framework").path)
+        )
+        XCTAssertTrue(
+            try runner.execute(
+                "/usr/bin/codesign", ["--display", "--xml", "--entitlements", "-", child.path], capture: true
+            ).contains("com.apple.security.app-sandbox"))
+        let packaged = try number(app)
+        _ = try await build(options)
+        XCTAssertEqual(try number(app), packaged)
+        try Data(json.replacingOccurrences(of: "XcodeKit.framework", with: "Other.framework").utf8).write(to: file)
+        XCTAssertThrowsError(try ModernProject.load(project, target: nil, configuration: "Debug", sdk: "macosx"))
+    }
+
     @MainActor func testSignedExtensionRetainsSandboxAndEntitlementFileAfterCopy() async throws {
         let project = try project()
         let root = project.deletingLastPathComponent()
