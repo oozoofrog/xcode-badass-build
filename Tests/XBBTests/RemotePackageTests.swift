@@ -294,6 +294,7 @@ final class RemotePackageTests: XCTestCase {
         ]
         let missing = try WorkspacePreflight.inspect(Options(flags))
         XCTAssertFalse(missing.ready, missing.review)
+        XCTAssertEqual(NativeResult(preflight: missing), .packageResolution)
         try parent.pin(
             ["Shared": ["revision": first, "version": "2.0.0"]],
             in: workspace.appending(path: "xcshareddata/swiftpm/Package.resolved"))
@@ -380,10 +381,15 @@ final class RemotePackageTests: XCTestCase {
         let base = try f.commit("Shared", manifest: shared, source: "public let base = 40")
         let commit = try f.commit(
             "Online", manifest: online, source: "import Shared\npublic func answer() -> Int { base }")
-        func reason() throws -> String? {
+        func reason(_ request: ProjectError.Request? = nil) throws -> String? {
             let check = try WorkspacePreflight.inspect(
                 f.options("inspect", flags: ["--preflight", "--evaluate-packages"]))
             XCTAssertFalse(FileManager.default.fileExists(atPath: f.root.appending(path: "out").path))
+            XCTAssertEqual(check.checks.first?.request, request, check.review)
+            if request == .packageResolution {
+                XCTAssertEqual(NativeResult(preflight: check), .packageResolution)
+                XCTAssertNil(check.legacyOutput.checks.first?.request)
+            }
             return check.ready ? nil : check.checks.first?.detail ?? ""
         }
         func pin(_ state: [String: String], format: Int = 3, kind: String = "remoteSourceControl") throws {
@@ -392,11 +398,15 @@ final class RemotePackageTests: XCTestCase {
                 format: format, kind: kind)
         }
         try f.app(version: ["version": "1.2.0"])
-        XCTAssertTrue(try XCTUnwrap(reason()).contains("without"))
+        XCTAssertTrue(try XCTUnwrap(reason(.packageResolution)).contains("without"))
+        try mkdir(f.resolved.deletingLastPathComponent())
+        try FileManager.default.createSymbolicLink(at: f.resolved, withDestinationURL: f.root.appending(path: "absent"))
+        XCTAssertTrue(try XCTUnwrap(reason()).contains("Cannot read"))
+        try FileManager.default.removeItem(at: f.resolved)
         try f.pin(["Shared": ["revision": base]])
-        XCTAssertTrue(try XCTUnwrap(reason()).contains("not in Package.resolved"))
+        XCTAssertTrue(try XCTUnwrap(reason(.packageResolution)).contains("not in Package.resolved"))
         try f.pin(["Online": ["revision": commit, "version": "1.2.0"]])
-        XCTAssertTrue(try XCTUnwrap(reason()).contains("package shared is not in Package.resolved"))
+        XCTAssertTrue(try XCTUnwrap(reason(.packageResolution)).contains("package shared is not in Package.resolved"))
         try pin(["version": "1.2.0"], format: 1)
         XCTAssertTrue(try XCTUnwrap(reason()).contains("Package.resolved version 1"))
         try pin(["version": "1.2.0"], kind: "registry")
@@ -424,7 +434,7 @@ final class RemotePackageTests: XCTestCase {
         ] as [([String: String], [String: String], Bool)] {
             try f.app(version: requirement)
             try pin(state)
-            let detail = try reason()
+            let detail = try reason(current ? nil : .packageResolution)
             XCTAssertEqual(detail == nil, current, "\(requirement) \(state) \(detail ?? "")")
             if let detail { XCTAssertTrue(detail.contains("does not satisfy"), detail) }
         }
@@ -433,7 +443,7 @@ final class RemotePackageTests: XCTestCase {
         try f.pin([
             "Online": ["revision": commit, "branch": "main"], "Shared": ["revision": base, "version": "1.9.0"],
         ])
-        XCTAssertTrue(try XCTUnwrap(reason()).contains("requirement for shared"))
+        XCTAssertTrue(try XCTUnwrap(reason(.packageResolution)).contains("requirement for shared"))
         try f.pin(["Online": ["revision": commit, "branch": "main"], "Shared": ["revision": base, "branch": "next"]])
         XCTAssertNil(try reason())
         try f.app(version: ["branch": "main"], repository: "https://example.invalid/Fork/Online.git")

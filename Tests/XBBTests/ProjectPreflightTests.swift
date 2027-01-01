@@ -83,6 +83,7 @@ final class ProjectPreflightTests: XCTestCase {
                 XCTFail("Untrusted build succeeded")
             } catch {
                 XCTAssertTrue(String(describing: error).contains("Pack Mate Clips"), "\(error)")
+                XCTAssertEqual(NativeResult(error: error), .scriptConsent)
                 XCTAssertTrue(String(describing: error).contains("--allow-scripts"))
             }
         }
@@ -198,6 +199,7 @@ final class ProjectPreflightTests: XCTestCase {
                 XCTFail("Expected rejection")
             } catch {
                 XCTAssertTrue(String(describing: error).contains("--allow-scripts"), "\(error)")
+                XCTAssertEqual(NativeResult(error: error), .scriptConsent)
                 XCTAssertTrue(String(describing: error).contains("Relay"))
             }
         }

@@ -80,6 +80,21 @@ struct WorkspacePreflight: Codable {
     var setupFailure: SetupFailure?
     var ready: Bool { !checks.isEmpty && checks.allSatisfy { $0.status == .planned } }
 
+    // The v1 offline reader decodes request as a closed enum. Keep new hints
+    // on the diagnostic channel without making existing readers reject a report.
+    var legacyOutput: Self {
+        func diagnosticOnly(_ request: ProjectError.Request?) -> Bool {
+            request == .scriptConsent || request == .packageResolution
+        }
+        guard diagnosticOnly(setupFailure?.request) || checks.contains(where: { diagnosticOnly($0.request) })
+        else { return self }
+        var rows = checks
+        var failure = setupFailure
+        for i in rows.indices where diagnosticOnly(rows[i].request) { rows[i].request = nil }
+        if diagnosticOnly(failure?.request) { failure?.request = nil }
+        return Self(format: format, checks: rows, xbbID: xbbID, setupFailure: failure)
+    }
+
     static func inspect(_ options: Options) throws -> Self {
         let report: Self
         var workspace: WorkspaceGraph?
@@ -108,7 +123,7 @@ struct WorkspacePreflight: Codable {
             text += "Run `xbb review --report .` to review the checks offline. "
             text += "Use the matching XBB revision for source lines. Blocked targets can share several causes.\n"
             if let summary { text += summary.markdown }
-            try exportReview(report, review: text, inventory: summary, to: destination)
+            try exportReview(report.legacyOutput, review: text, inventory: summary, to: destination)
         }
         return report
     }

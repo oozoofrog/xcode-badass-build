@@ -11,7 +11,7 @@ enum ScriptConsent {
     func require(_ phase: String, in target: String) throws {
         guard self == .allowed else {
             throw ProjectError.unsupported(
-                "\(phase) in \(target). Use --allow-scripts only for trusted builds.")
+                "\(phase) in \(target). Use --allow-scripts only for trusted builds.", request: .scriptConsent)
         }
     }
 }

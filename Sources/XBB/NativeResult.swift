@@ -5,6 +5,8 @@ import Foundation
 enum NativeResult: String, Sendable {
     case built, ready, usage, destination, project, compiler, script, unsupported
     case packageConsent = "package-consent"
+    case scriptConsent = "script-consent"
+    case packageResolution = "package-resolution"
     case internalError = "internal"
 
     // git archive substitutes the commit. A working tree might contain edits,
@@ -20,7 +22,7 @@ enum NativeResult: String, Sendable {
         case .built, .ready: 0
         case .usage, .destination: 64
         case .project, .compiler, .script: 65
-        case .unsupported, .packageConsent: 69
+        case .unsupported, .packageConsent, .scriptConsent, .packageResolution: 69
         case .internalError: 70
         }
     }
@@ -29,7 +31,7 @@ enum NativeResult: String, Sendable {
         let result =
             switch self {
             case .built, .ready, .unsupported: rawValue
-            case .packageConsent: "unsupported"
+            case .packageConsent, .scriptConsent, .packageResolution: "unsupported"
             default: "failed"
             }
         return "engine=xbb commit=\(Self.revision) result=\(result) reason=\(code == 0 ? "none" : rawValue)"
@@ -58,6 +60,8 @@ enum NativeResult: String, Sendable {
             switch request {
             case .destination: self = .destination
             case .packageConsent: self = .packageConsent
+            case .scriptConsent: self = .scriptConsent
+            case .packageResolution: self = .packageResolution
             case nil: self = .unsupported
             }
         }
@@ -74,14 +78,13 @@ enum NativeResult: String, Sendable {
             let statuses = Set(preflight.checks.map(\.status))
             let root = [WorkspacePreflight.Status.target, .configuration, .invalid, .error, .unsupported]
                 .first { statuses.contains($0) }
-            // Report deferred evaluation only when it is the sole blocker.
-            // A real unsupported sibling still requires another build engine.
+            // Only suggest a consent or resolution step when all affected rows agree.
             let failures = preflight.checks.filter { $0.status == .unsupported }
             let request: ProjectError.Request?
             if failures.contains(where: { $0.request == .destination }) {
                 request = .destination
-            } else if !failures.isEmpty && failures.allSatisfy({ $0.request == .packageConsent }) {
-                request = .packageConsent
+            } else if let first = failures.first?.request, failures.allSatisfy({ $0.request == first }) {
+                request = first
             } else {
                 request = nil
             }

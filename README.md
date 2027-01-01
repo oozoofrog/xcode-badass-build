@@ -44,8 +44,12 @@ xbb build --project Example.xcodeproj --target Example --sdk iphonesimulator
 | 64 | 옵션, 타깃 또는 구성 오류 | 호출 인자를 확인한다. |
 | 65 | 프로젝트, 컴파일 또는 스크립트 오류 | 진단과 원본 로그를 확인한다. |
 | 69 | `reason=package-consent` | 매니페스트를 검토하고 신뢰할 수 있을 때만 `--evaluate-packages`로 다시 확인한다. |
+| 69 | `reason=script-consent` | 먼저 `--preflight`로 지원 여부를 확인한다. 표시된 스크립트와 호출하는 파일을 검토하고 신뢰할 때만 빌드에 `--allow-scripts`를 붙인다. |
+| 69 | `reason=package-resolution` | `Package.resolved`가 없거나 필요한 항목이 빠졌거나 버전 조건이 맞지 않는다. 신뢰한 프로젝트에서 패키지 버전을 다시 결정하고 변경 내역을 검토한 뒤 사전 검사를 반복한다. |
 | 69 | XBB 미지원 | 같은 구성으로 Apple 도구를 사용한다. |
 | 70 | 내부 오류 또는 분류하지 못한 도구 실패 | 명령, 버전, 로그를 보존하고 Apple 도구로 비교한다. |
+
+스크립트 실행 동의 요청은 그 스크립트를 XBB가 지원한다는 보장이 아니다. 패키지 저장소 주소가 다르거나 잠금 파일을 읽을 수 없으면 먼저 원인을 확인한다. 진단용 사유 `script-consent`와 `package-resolution`은 이전 버전도 읽을 수 있도록 `--to`로 저장하는 사전 검사 보고서에서 생략한다.
 
 ## 빌드 전에 프로젝트 구조 확인하기
 

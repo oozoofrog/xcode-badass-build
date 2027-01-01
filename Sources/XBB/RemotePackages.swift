@@ -212,13 +212,19 @@ final class RemotePackages {
         let name = package.identity
         let advice = "Resolve packages in Xcode or with xcodebuild -resolvePackageDependencies first"
         guard let resolved = try resolved?.get() else {
-            throw ProjectError.unsupported("Remote Swift package \(name) without \(file.path). \(advice)")
+            var info = stat()
+            guard lstat(file.path, &info) == -1, errno == ENOENT else {
+                throw ProjectError.unsupported("Cannot read \(file.path) for remote Swift package \(name)")
+            }
+            throw ProjectError.unsupported(
+                "Remote Swift package \(name) without \(file.path). \(advice)", request: .packageResolution)
         }
         guard [2, 3].contains(resolved.version), let pins = resolved.pins else {
             throw ProjectError.unsupported("Package.resolved version \(resolved.version)")
         }
         guard let pin = pins.first(where: { $0.identity == name }) else {
-            throw ProjectError.unsupported("Remote Swift package \(name) is not in Package.resolved. \(advice)")
+            throw ProjectError.unsupported(
+                "Remote Swift package \(name) is not in Package.resolved. \(advice)", request: .packageResolution)
         }
         guard pin.kind == "remoteSourceControl", let revision = pin.state.revision,
             revision.wholeMatch(of: /[0-9a-f]{40}|[0-9a-f]{64}/) != nil
@@ -240,15 +246,15 @@ final class RemotePackages {
                         && value.lexicographicallyPrecedes(versionComponents(high))
                 } ?? false
             }
-        let current =
-            if let repository = package.repository {
-                satisfied && repository == RemotePackage.repository(pin.location)
-            } else {
-                satisfied || pin.state.version == nil
-            }
-        guard current else {
+        // Never recommend an automatic resolve for a different repository with the same identity.
+        if let repository = package.repository, repository != RemotePackage.repository(pin.location) {
             throw ProjectError.unsupported(
-                "Package.resolved does not satisfy the project's requirement for \(name). \(advice)")
+                "Package.resolved does not satisfy the project's requirement for \(name). Check the repository URL")
+        }
+        guard satisfied || (package.repository == nil && pin.state.version == nil) else {
+            throw ProjectError.unsupported(
+                "Package.resolved does not satisfy the project's requirement for \(name). \(advice)",
+                request: .packageResolution)
         }
         return (revision, pin.location)
     }

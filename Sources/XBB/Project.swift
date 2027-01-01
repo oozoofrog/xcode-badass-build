@@ -134,6 +134,8 @@ enum ProjectError: LocalizedError, CustomStringConvertible {
     enum Request: String, Codable {
         case destination
         case packageConsent = "package-consent"
+        case scriptConsent = "script-consent"
+        case packageResolution = "package-resolution"
     }
 
     var request: Request? {

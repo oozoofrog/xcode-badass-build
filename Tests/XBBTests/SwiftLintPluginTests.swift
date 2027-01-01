@@ -40,7 +40,9 @@ final class SwiftLintPluginTests: XCTestCase {
         let package = try SwiftLintPlugin(executable: tool, root: root, targetDirectory: library, sources: [swift])
         XCTAssertEqual(app.workspace.path, folder.path)
         XCTAssertEqual(package.workspace.path, folder.path)
-        XCTAssertThrowsError(try app.run(in: work, runner: runner, consent: .denied))
+        XCTAssertThrowsError(try app.run(in: work, runner: runner, consent: .denied)) {
+            XCTAssertEqual(NativeResult(error: $0), .scriptConsent)
+        }
         XCTAssertFalse(fm.fileExists(atPath: output.path))
         try app.run(in: work, runner: runner, consent: .allowed)
         let actual = try String(contentsOf: output, encoding: .utf8).split(separator: "\n").map(String.init)
