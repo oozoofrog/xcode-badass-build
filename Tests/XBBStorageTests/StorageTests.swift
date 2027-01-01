@@ -16,7 +16,7 @@ final class StorageTests: XCTestCase {
     override func setUpWithError() throws {
         let repo = URL(
             fileURLWithPath: ProcessInfo.processInfo.environment["EYEBUILD_ROOT"] ?? fm.temporaryDirectory.path)
-        sandbox = repo.appendingPathComponent("ledger-tests-" + UUID().uuidString).path
+        sandbox = repo.resolvingSymlinksInPath().appendingPathComponent("ledger-tests-" + UUID().uuidString).path
         config = EyebuildConfig(environment: ["EYEBUILD_ROOT": sandbox + "/root", "EYEBUILD_MIN_FREE_GB": "0"])
         try mkdir(config.rootPath)
     }
@@ -490,23 +490,16 @@ final class StorageTests: XCTestCase {
         try check(12)
     }
 
-    private func command(_ args: [String], installed: Bool = false, exit: Int32 = 0) throws -> (
+    private func command(_ args: [String], reference: String? = nil, exit: Int32 = 0) throws -> (
         out: String, err: String
     ) {
-        if installed {
-            let reference = NSHomeDirectory() + "/.local/bin/eyebuild"
-            try XCTSkipUnless(
-                fm.isExecutableFile(atPath: reference)
-                    && URL(fileURLWithPath: Paths.realpathOrStandardized(reference)).lastPathComponent != "xbb",
-                "Original eyebuild is unavailable or already replaced by the shim")
-        }
         let shim = sandbox + "/eyebuild"
         if !fm.fileExists(atPath: shim) {
             let xbb = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appending(path: "xbb")
             try fm.createSymbolicLink(atPath: shim, withDestinationPath: xbb.path)
         }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: installed ? NSHomeDirectory() + "/.local/bin/eyebuild" : shim)
+        process.executableURL = URL(fileURLWithPath: reference ?? shim)
         process.currentDirectoryURL = URL(fileURLWithPath: sandbox)
         process.arguments = ["-p", "Demo"] + args
         process.environment = [
@@ -526,13 +519,24 @@ final class StorageTests: XCTestCase {
         return (String(decoding: out, as: UTF8.self), text)
     }
 
+    func testOriginalEyebuildParity() throws {
+        let reference = ProcessInfo.processInfo.environment["XBB_TEST_EYEBUILD"] ?? NSHomeDirectory() + "/.local/bin/eyebuild"
+        try XCTSkipUnless(
+            fm.isExecutableFile(atPath: reference)
+                && URL(fileURLWithPath: Paths.realpathOrStandardized(reference)).lastPathComponent != "xbb",
+            "Set XBB_TEST_EYEBUILD to the original eyebuild executable")
+        _ = try managed("old")
+        for args in [["list"], ["list", "--all", "--json"]] {
+            XCTAssertEqual(try command(args).out, try command(args, reference: reference).out)
+        }
+        XCTAssertEqual(
+            try command(["rm", "xcode"], exit: 1).err, try command(["rm", "xcode"], reference: reference, exit: 1).err)
+    }
+
     func testShimParityAndExitCodes() throws {
         let path = try managed("old")
         let size = Paths.formatHumanSize(StorageSizes.walk(path))
         let list = try command(["list"])
-        XCTAssertEqual(list.out, try command(["list"], installed: true).out)
-        XCTAssertEqual(
-            try command(["list", "--all", "--json"]).out, try command(["list", "--all", "--json"], installed: true).out)
         XCTAssertTrue(list.out.hasSuffix("  Demo/old\n"))
         let usage = try command(["usage", "--json"])
         let rows = try JSONDecoder().decode(StorageCommands.UsageJSON.self, from: Data(usage.out.utf8))
@@ -550,8 +554,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(
             try command(["rm", "old", "absent"]).out, "removed \(path)\nnot found: \(config.rootPath)/Demo/absent\n")
         XCTAssertEqual(try command(["list"]).out, "no managed build directories for Demo\n")
-        XCTAssertEqual(
-            try command(["rm", "xcode"], exit: 1).err, try command(["rm", "xcode"], installed: true, exit: 1).err)
+        _ = try command(["rm", "xcode"], exit: 1)
         let doctor = try command(["doctor", "--json"])
         let report = try JSONDecoder().decode(DoctorReport.self, from: Data(doctor.out.utf8))
         XCTAssertTrue(report.ok)

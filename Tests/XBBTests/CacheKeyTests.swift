@@ -13,7 +13,7 @@ final class CacheKeyTests: XCTestCase {
 
     override func setUpWithError() throws {
         let parent = ProcessInfo.processInfo.environment["EYEBUILD_ROOT"] ?? fm.temporaryDirectory.path
-        root = URL(fileURLWithPath: parent).appending(path: "cache-" + UUID().uuidString)
+        root = URL(fileURLWithPath: parent).resolvingSymlinksInPath().appending(path: "cache-" + UUID().uuidString)
         try mkdir(root)
     }
 

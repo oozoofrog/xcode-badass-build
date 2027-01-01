@@ -5,7 +5,16 @@ import XCTest
 @testable import XBBHost
 
 final class HostRuntimeTests: RuntimeTestCase {
-    private var installed: String { NSHomeDirectory() + "/.local/bin/eyebuild" }
+    private var installed: String {
+        ProcessInfo.processInfo.environment["XBB_TEST_EYEBUILD"] ?? NSHomeDirectory() + "/.local/bin/eyebuild"
+    }
+
+    private func requireLegacyWriter() throws {
+        try XCTSkipUnless(
+            FileManager.default.isExecutableFile(atPath: installed)
+                && URL(fileURLWithPath: Paths.realpathOrStandardized(installed)).lastPathComponent != "xbb",
+            "Set XBB_TEST_EYEBUILD to the original eyebuild executable")
+    }
     private var xbb: String { Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("xbb").path }
     private var shim: String { path("eyebuild") }
     private var root: String { path("root") }
@@ -331,6 +340,7 @@ final class HostRuntimeTests: RuntimeTestCase {
     }
 
     func testInstalledParityAndReadOnlyPersonality() throws {
+        try requireLegacyWriter()
         try script("xcodebuild", #"printf '%s\0' "$@""#)
         try parity(["swift", "p", "--", "--version"])
         try script("swift", #"printf '%s\0' "$@""#)
@@ -343,6 +353,9 @@ final class HostRuntimeTests: RuntimeTestCase {
         ] { try parity(args) }
         try parity(["status", "--json"], env: ["EYEBUILD_DOCTOR_SKIP_LAUNCHCTL": "0"])
         try parity(["unknown"], code: 2)
+    }
+
+    func testReadOnlyHostPersonality() throws {
         for args in [["swift", "p", "--", "test"], ["xcodebuild", "p", "--", "build"],
                      ["run", "p", "--", "/usr/bin/true"], ["lock", "l", "--", "/usr/bin/true"],
                      ["doctor", "--fix"], ["seat", "add", "lane"], ["dir", "p"]] {
@@ -573,7 +586,7 @@ final class HostRuntimeTests: RuntimeTestCase {
     }
 
     func testV1SchemaAndLegacyWriterSurviveHostMigration() throws {
-        guard FileManager.default.isExecutableFile(atPath: installed) else { throw XCTSkip("installed eyebuild required") }
+        try requireLegacyWriter()
         let oldRoot = path("v1")
         let env = ["EYEBUILD_ROOT": oldRoot]
         let cfg = EyebuildConfig(environment: env)
