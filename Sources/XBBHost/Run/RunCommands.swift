@@ -232,6 +232,18 @@ public enum CommandRunner {
         }
     }
 
+    static func otherLeaseJobs(_ ledger: Ledger?, held: HeldLocks, seat: String?) -> [Int] {
+        // liveLeases verifies PID and start time. Only skip wrappers on our own branch of the reused lock.
+        ledger?.liveLeases().compactMap { lease in
+            if held.globalReused, lease.kind == .lock, lease.seat == (seat ?? "global"),
+                lease.pid > 1, ProcessInspect.isAncestor(pid: lease.pid)
+            {
+                return nil
+            }
+            return lease.jobs
+        } ?? []
+    }
+
     private static func runManagedBuild(
         mode: RunKind,
         purpose: String,
@@ -318,8 +330,8 @@ public enum CommandRunner {
         if isQuery || isSession {
             budget = JobBudget(cap: max(1, ProcessInfo.processInfo.activeProcessorCount), jobs: 0, inject: false)
         } else {
-            budget = Governor.budget(BudgetRequest(
-                environment: environment, otherLeaseJobs: ledger?.liveLeases().map(\.jobs) ?? []))
+            budget = Governor.budget(
+                BudgetRequest(environment: environment, otherLeaseJobs: otherLeaseJobs(ledger, held: held, seat: seat)))
         }
         ledger?.register(ManagedLease(pid: selfPid, pidStart: selfStart, seat: seat ?? "global",
                                       kind: runKind, jobs: budget.jobs,
@@ -560,8 +572,8 @@ public enum CommandRunner {
                 ))
             }
         )
-        let budget = Governor.budget(BudgetRequest(
-            environment: environment, otherLeaseJobs: ledger?.liveLeases().map(\.jobs) ?? []))
+        let budget = Governor.budget(
+            BudgetRequest(environment: environment, otherLeaseJobs: otherLeaseJobs(ledger, held: held, seat: seat)))
         ledger?.register(ManagedLease(pid: selfPid, pidStart: selfStart, seat: seat ?? "global",
                                       kind: .lock, jobs: budget.jobs,
                                       destination: nil))

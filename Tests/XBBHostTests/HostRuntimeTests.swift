@@ -134,6 +134,67 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(child.stdout, Data("37\n".utf8))
     }
 
+    func testNestedLockPreservesJobFlagsAndCap() throws {
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let env = ["XBB_GOVERNOR": "1", "XBB_JOBS_MAX": "1", "XBB_PRESSURE_WAIT_MAX": "0"]
+        let prefix = ["lock", "outer", "--", shim, "lock", "inner", "--", shim]
+        for (tool, flag) in [("swift", "--jobs"), ("xcodebuild", "-jobs")] {
+            try script(tool, #"printf '%s\n' "$XBB_JOBS" "$@""#)
+            let nested = try start(prefix + [tool, "build", "--", "build", flag, "7"], env: env)
+            XCTAssertEqual(nested.finish(), 0, nested.stderr)
+            let lines = String(decoding: nested.stdout, as: UTF8.self).split(separator: "\n")
+            XCTAssertEqual(lines.first, "1")
+            XCTAssertEqual(lines.filter { $0 == flag || $0 == "7" }, [Substring(flag), "7"])
+        }
+        let run = try start(prefix + ["run", "r", "--", "/usr/bin/printenv", "XBB_JOBS"], env: env)
+        XCTAssertEqual(run.finish(), 0, run.stderr)
+        XCTAssertEqual(run.stdout, Data("1\n".utf8))
+    }
+
+    func testOnlyReusedLockAncestorsAreExcludedFromBudget() throws {
+        let parent = getppid()
+        try XCTSkipIf(parent <= 1, "no parent process")
+        let wrapper = try XCTUnwrap(ProcessInspect.parentPID(of: parent))
+        try XCTSkipIf(wrapper <= 1, "no grandparent process")
+        let release = try isolateExistingBuilds()
+        defer { release() }
+        let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        let owner = try LockManager.acquire(config: config, takeGlobal: true, label: "outer", purposeContext: nil)
+        defer { owner.release() }
+        let env = [
+            "EYEBUILD_GLOBAL_LOCK_HELD": "1", "EYEBUILD_GLOBAL_LOCK_TOKEN": try XCTUnwrap(owner.globalToken),
+            "EYEBUILD_RUN_ID": "invalid",
+        ]
+        let reused = try LockManager.acquire(
+            config: config, takeGlobal: true, label: "inner", purposeContext: nil, env: env)
+        defer { reused.release() }
+        let peer = try start(
+            ["lock", "peer", "--", "/bin/sh", "-c", "while [ ! -f done ]; do sleep 0.05; done"], env: env)
+        defer {
+            FileManager.default.createFile(atPath: path("done"), contents: nil)
+            XCTAssertEqual(peer.finish(), 0, peer.stderr)
+        }
+        try waitUntil { !ledger.liveLeases().isEmpty }
+        let jobs = try XCTUnwrap(ledger.liveLeases().first?.jobs)
+        func register(_ pid: Int32, _ kind: RunKind, _ jobs: Int, seat: String = "global") throws {
+            let start = try XCTUnwrap(ProcessInspect.processStartTime(pid: pid))
+            ledger.register(.init(pid: pid, pidStart: start, seat: seat, kind: kind, jobs: jobs, destination: nil))
+        }
+        try register(wrapper, .lock, 8)
+        try register(parent, .lock, 6)
+        let all = [jobs, 6, 8].sorted()
+        XCTAssertEqual(CommandRunner.otherLeaseJobs(ledger, held: owner, seat: nil).sorted(), all)
+        XCTAssertEqual(CommandRunner.otherLeaseJobs(ledger, held: reused, seat: nil), [jobs])
+        XCTAssertEqual(ledger.liveLeases().count, 3)
+
+        try register(wrapper, .lock, 8, seat: "other")
+        for kind in [RunKind.swift, .run, .xcodebuild] {
+            try register(parent, kind, 6)
+            XCTAssertEqual(CommandRunner.otherLeaseJobs(ledger, held: reused, seat: nil).sorted(), all)
+        }
+    }
+
     func testStatusTracksActiveSegmentWithoutRollover() throws {
         let held = try LockManager.acquire(config: config, takeGlobal: true, label: "active", purposeContext: nil)
         defer { held.release() }
