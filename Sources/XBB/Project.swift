@@ -1443,6 +1443,7 @@ struct BuildSettings {
     }
 
     private var assignments: [String: Assignment] = [:]
+    private static let maxExpansionDepth = 64
 
     init(root: URL, file: URL, target: PBXObject, configuration: String, sdk: String) {
         let defaults = [
@@ -1548,12 +1549,22 @@ struct BuildSettings {
     func resolve() throws -> [String: String] {
         var resolved: [String: String] = [:]
         var active: Set<String> = []
+        var depth = 0
 
         func render(_ assignment: Assignment?) throws -> String {
             guard case .value(let value, let previous) = assignment else { return "" }
+            guard depth < Self.maxExpansionDepth else {
+                throw ProjectError.invalid("Build setting expansion is too deep")
+            }
+            depth += 1
+            defer { depth -= 1 }
+            var inherited: String?
             func expand(_ expression: String) throws -> String {
                 try Self.replaceVariables(in: expression) { token in
-                    if token == "inherited" { return try render(previous) }
+                    if token == "inherited" {
+                        if inherited == nil { inherited = try render(previous) }
+                        return inherited
+                    }
                     return try Self.expand(token, lookup: resolveKey)
                 }
             }
@@ -1615,6 +1626,8 @@ struct BuildSettings {
         guard expression.contains("$") else { return expression }
         var input = expression[...]
         var stack = [(prefix: String, start: String.Index, close: Character)]()
+        // Keep excessive expansions unresolved rather than truncating a path.
+        var remainingBytes = 1 << 20
         var result = ""
         while let c = input.first {
             let start = input.startIndex
@@ -1626,6 +1639,7 @@ struct BuildSettings {
                 result = outer.prefix
                 reference = outer.start
             } else if c == "$", let next = input.first, next == "(" || next == "{" {
+                guard stack.count < maxExpansionDepth else { return expression }
                 stack.append((result, start, next == "(" ? ")" : "}"))
                 result = ""
                 input.removeFirst()
@@ -1639,8 +1653,12 @@ struct BuildSettings {
                 continue
             }
             if let value = try lookup(token) {
+                remainingBytes -= value.utf8.count
+                guard remainingBytes >= 0 else { return expression }
                 result += value
-            } else if stack.isEmpty || token.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil {
+            } else if stack.isEmpty || result.contains(":default=")
+                || token.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil
+            {
                 // A missing selector inside $(NAME_$(SELECTOR)) selects NAME_.
                 // Keep unresolved outer references visible to input validation.
                 result += expression[reference..<input.startIndex]
@@ -1651,10 +1669,16 @@ struct BuildSettings {
     }
 
     private static func expand(_ token: String, lookup: (String) throws -> String?) rethrows -> String? {
+        guard !token.contains("$("), !token.contains("${") else { return nil }
         let parts = token.split(separator: ":", omittingEmptySubsequences: false)
-        guard let key = parts.first, var value = try lookup(String(key)) else { return nil }
+        guard let key = parts.first, !key.isEmpty else { return nil }
+        let resolved = try lookup(String(key))
+        guard resolved != nil || parts.dropFirst().contains(where: { $0.hasPrefix("default=") }) else { return nil }
+        var value = resolved ?? ""
         for modifier in parts.dropFirst() {
             switch modifier {
+            case let fallback where fallback.hasPrefix("default="):
+                if value.isEmpty { value = String(fallback.dropFirst("default=".count)) }
             case "lower": value = value.lowercased()
             case "upper": value = value.uppercased()
             case "identifier", "c99extidentifier":
