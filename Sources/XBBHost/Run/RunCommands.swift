@@ -650,7 +650,7 @@ public enum CommandRunner {
             // LiveGovernor reads pressure and power events throughout this
             // build. Do not freeze transient throttling at admission.
             childEnv["XBB_JOBS"] = environment["XBB_JOBS"]
-            if !others.isEmpty, GovernorSettings(environment: environment).enabled {
+            if others.contains(where: { $0 > 0 }), GovernorSettings(environment: environment).enabled {
                 let share = Budget.availableJobs(cap: budget.cap, otherLeaseJobs: others)
                 let limit = environment["XBB_JOBS"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
                 childEnv["XBB_JOBS"] = String(min(limit ?? share, share))

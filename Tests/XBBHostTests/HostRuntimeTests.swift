@@ -154,6 +154,10 @@ final class HostRuntimeTests: RuntimeTestCase {
         try XCTSkipIf(parent <= 1 || ProcessInfo.processInfo.activeProcessorCount < 2, "no competitor")
         let start = try XCTUnwrap(ProcessInspect.processStartTime(pid: parent))
         let ledger = try XCTUnwrap(Ledger.openBestEffort(config: config))
+        ledger.register(.init(pid: parent, pidStart: start, seat: "other", kind: .session, jobs: 0, destination: nil))
+        XCTAssertEqual(try ceiling(), "")
+        XCTAssertEqual(try ceiling("3"), "3")
+        ledger.unregister(pid: parent, start: start)
         ledger.register(.init(pid: parent, pidStart: start, seat: "other", kind: .swift, jobs: 4, destination: nil))
         defer { ledger.unregister(pid: parent, start: start) }
         XCTAssertEqual(try ceiling(), "2")
