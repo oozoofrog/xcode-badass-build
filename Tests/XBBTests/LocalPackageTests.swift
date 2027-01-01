@@ -637,6 +637,66 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasSuffix(".manifest.json") })
     }
 
+    @MainActor func testSinglePBXAppPreflightReusesTheBuildManifestThroughEitherContainer() async throws {
+        let f = try fixture()
+        try f.manifest("First", name: "Kit", product: "Support", module: "Support")
+        try f.write("main.swift", "import Support\nprint(answer)")
+        try f.write(
+            "Client.xcworkspace/contents.xcworkspacedata",
+            #"<Workspace><FileRef location="group:App.xcodeproj"/></Workspace>"#)
+        try f.write(
+            "App.xcodeproj/project.pbxproj",
+            """
+            { rootObject = p; objects = {
+                p = { isa = PBXProject; mainGroup = g; targets = (app); buildConfigurationList = list;
+                    packageReferences = (local); };
+                g = { isa = PBXGroup; };
+                list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                    SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 6;
+                    PRODUCT_BUNDLE_IDENTIFIER = org.example.Client; }; };
+                app = { isa = PBXNativeTarget; name = Client; productType = "com.apple.product-type.application";
+                    buildConfigurationList = list; buildPhases = (src); packageProductDependencies = (support); };
+                local = { isa = XCLocalSwiftPackageReference; relativePath = First; };
+                support = { isa = XCSwiftPackageProductDependency; package = local; productName = Support; };
+                src = { isa = PBXSourcesBuildPhase; files = (input); };
+                input = { isa = PBXBuildFile; fileRef = main; };
+                main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+            }; }
+            """)
+        let flags = ["--preflight", "--evaluate-packages"]
+        let project = try f.options("inspect", flags: flags)
+        let workspace = try Options(
+            [
+                "inspect", "--workspace", f.root.appending(path: "Client.xcworkspace").path,
+                "--target", "Client", "--sdk", "macosx", "--build-dir", project.output.path,
+            ] + flags)
+        func count(_ request: Options) throws -> Int {
+            try evaluations {
+                let result = try WorkspacePreflight.inspect(request)
+                XCTAssertTrue(result.ready, result.review)
+            }
+        }
+        XCTAssertEqual(try count(project), 1)
+        _ = try await build(f.options())
+        let state = stateDirectory(for: project.output)
+        let manifests = state.appending(path: "manifests")
+        let before = try fingerprint([manifests])
+        XCTAssertEqual(try count(project), 0)
+        XCTAssertEqual(try count(workspace), 0)
+        let denied = try WorkspacePreflight.inspect(f.options("inspect", flags: ["--preflight"]))
+        XCTAssertEqual(denied.checks.first?.request, .packageConsent)
+        let fd = open(state.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertEqual(try count(project), 1)
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        try f.manifest("First", name: "Changed", product: "Support", module: "Support")
+        XCTAssertEqual(try count(workspace), 1)
+        XCTAssertEqual(try fingerprint([manifests]), before)
+    }
+
     @MainActor func testTrustedPreflightOnlyReadsAnIdleBuildsMatchingManifest() async throws {
         let f = try fixture()
         try f.modern(products: [["product-name": "Support"]], directories: ["First"])
@@ -958,6 +1018,15 @@ final class LocalPackageTests: XCTestCase {
             let observed = try XCTUnwrap(BuildReport.readIfPresent(report))
             XCTAssertEqual(observed.targets.count, 4)
             XCTAssertEqual(observed.targets.compactMap(\.workspaceID).count, 2)
+            let request = try Options([
+                "inspect", flag, path.path, "--target", "Client", "--sdk", "macosx",
+                "--build-dir", f.root.appending(path: "output").path, "--preflight", "--evaluate-packages",
+            ])
+            let count = try evaluations {
+                let result = try WorkspacePreflight.inspect(request)
+                XCTAssertTrue(result.ready, result.review)
+            }
+            XCTAssertEqual(count, 0)
             try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
             XCTAssertEqual(
                 try runner.execute(app.appending(path: "Contents/MacOS/Client").path, [], capture: true), "21" + value)
