@@ -1492,6 +1492,7 @@ struct BuildSettings {
         for (key, value) in defaults {
             assign(.scalar(value), to: key)
         }
+        if target.isApplication { assign(.scalar("APPL"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE") }
         if target.isResourceBundle {
             assign(.scalar("BNDL"), to: "PRODUCT_BUNDLE_PACKAGE_TYPE")
             assign(.scalar(""), to: "EXECUTABLE_NAME")

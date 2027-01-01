@@ -76,6 +76,8 @@ final class ProjectTests: XCTestCase {
                     root.appending(path: "Files/en.lproj/Localizable.strings").path,
                 ])
             XCTAssertEqual(app.settings["PRODUCT_NAME"], "Example App")
+            XCTAssertEqual(app.settings["PRODUCT_BUNDLE_PACKAGE_TYPE"], "APPL")
+            XCTAssertNil(targets[0].settings["PRODUCT_BUNDLE_PACKAGE_TYPE"])
             XCTAssertEqual(app.settings["APP_PATH"], root.appending(path: "Example App.app").path)
             XCTAssertEqual(app.settings["OTHER_SWIFT_FLAGS"], "-D BASE -D MAC '-DSPACE=two words' -D APP")
             XCTAssertEqual(app.settings["SDKROOT"], "macosx")

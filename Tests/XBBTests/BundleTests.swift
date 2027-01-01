@@ -367,6 +367,27 @@ final class BundleTests: XCTestCase {
         }
     }
 
+    func testRejectsMismatchedAppAndExtensionPackageTypesBeforeSigning() throws {
+        try withFixture { root in
+            for (suffix, invalid) in [("app", ""), ("appex", "APPL")] {
+                let plist = try writePlist(["CFBundlePackageType": invalid], "\(suffix).plist", in: root)
+                let builder = BundleBuilder(
+                    sdk: "iphonesimulator", minimumOS: "17.0", product: "Client",
+                    settings: [
+                        "SRCROOT": root.path, "INFOPLIST_FILE": plist.lastPathComponent,
+                        "PRODUCT_BUNDLE_IDENTIFIER": "org.example.Client",
+                    ], resources: [], app: root.appending(path: "Client.\(suffix)"),
+                    work: root.appending(path: "work-\(suffix)"), run: { tool, _ in XCTFail("Unexpected tool \(tool)") }
+                )
+                try builder.prepareResources()
+                XCTAssertThrowsError(try builder.finish(executable: URL(fileURLWithPath: "/usr/bin/true"))) {
+                    XCTAssertTrue(String(describing: $0).contains("Expected CFBundlePackageType"))
+                }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: builder.infoPlistURL.path))
+            }
+        }
+    }
+
     func testSimulatorPackagesAndSignsExtensions() throws {
         try withFixture { root in
             let plist = try writePlist(

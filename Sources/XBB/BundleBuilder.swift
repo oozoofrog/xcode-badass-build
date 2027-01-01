@@ -461,7 +461,7 @@ struct BundleBuilder {
         guard let identifier = plist["CFBundleIdentifier"] as? String, !identifier.isEmpty else {
             throw BundleBuildError.missingBundleIdentifier
         }
-        if ["FMWK", "BNDL"].contains(packageType), plist["CFBundlePackageType"] as? String != packageType {
+        if plist["CFBundlePackageType"] as? String != packageType {
             throw BuildError("Expected CFBundlePackageType \(packageType) for \(app.lastPathComponent)")
         }
         if packageType == "BNDL" {

@@ -12,6 +12,7 @@ final class ModernProjectTests: XCTestCase {
         XCTAssertEqual(
             targets.map { $0.settings["PLATFORM_NAME"] }, ["watchsimulator", "watchsimulator", "iphonesimulator"])
         XCTAssertEqual(targets.map(\.dependencies), [[], ["Watch Widget"], ["Watch"]])
+        XCTAssertEqual(targets.map { $0.settings["PRODUCT_BUNDLE_PACKAGE_TYPE"] }, ["XPC!", "APPL", "APPL"])
         XCTAssertEqual(targets[0].sources.map(\.lastPathComponent), ["Included.swift"])
         XCTAssertEqual(targets[0].settings["WRAPPER_EXTENSION"], "appex")
         XCTAssertEqual(targets[0].settings["PRODUCT_MODULE_NAME"], "Watch_Widget")
@@ -25,6 +26,29 @@ final class ModernProjectTests: XCTestCase {
         XCTAssertEqual(release[0].sources.map(\.lastPathComponent), ["Included.swift", "New.swift"])
         XCTAssertEqual(release[1].sources.map(\.lastPathComponent), ["Included.swift", "New.swift", "Watch.swift"])
         XCTAssertEqual(release.last?.resources.map(\.lastPathComponent).sorted(), ["Assets.xcassets", "NOTICE.md"])
+    }
+
+    func testSourcePlistUsesApplicationPackageTypeInInfoAndPkgInfo() throws {
+        let project = try makeProject()
+        let root = project.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let targets = try ModernProject.load(project, target: "Phone", configuration: "Debug", sdk: "iphonesimulator")
+        var settings = try XCTUnwrap(targets.last?.settings)
+        settings["INFOPLIST_FILE"] = "Source.plist"
+        let source = ["CFBundlePackageType": "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"]
+        try PropertyListSerialization.data(fromPropertyList: source, format: .xml, options: 0)
+            .write(to: root.appending(path: "Source.plist"))
+        let app = root.appending(path: "Phone.app")
+        let builder = BundleBuilder(
+            sdk: "iphonesimulator", minimumOS: "17.0", product: "Phone", settings: settings, resources: [],
+            app: app, work: root.appending(path: "work"), run: { tool, _ in XCTFail("Unexpected tool \(tool)") })
+        try builder.prepareResources()
+        try builder.finish(executable: URL(fileURLWithPath: "/usr/bin/true"), signProduct: false)
+        let info =
+            try PropertyListSerialization.propertyList(
+                from: Data(contentsOf: builder.infoPlistURL), format: nil) as? [String: Any]
+        XCTAssertEqual(info?["CFBundlePackageType"] as? String, "APPL")
+        XCTAssertEqual(try Data(contentsOf: app.appending(path: "PkgInfo")), Data("APPL????".utf8))
     }
 
     func testRejectsUnrecognizedScriptEvenWithKnownName() throws {
