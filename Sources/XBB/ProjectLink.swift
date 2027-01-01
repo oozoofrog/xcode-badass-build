@@ -15,12 +15,28 @@ func projectLink(_ input: URL, top: URL, root: URL) throws -> (file: URL, paths:
             URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath()
         } ?? project
     let logical = input.deletingLastPathComponent().standardizedFileURL
-    let prefix = root.standardizedFileURL.path
+    // A project opened via an alias of the checkout can reference a
+    // sibling directory. Translate that alias only after verifying it.
+    // Never resolve a linked parent inside the checkout as part of this.
+    var prefix = root.standardizedFileURL
+    var base = project
+    if logical.path != prefix.path, !logical.path.hasPrefix(prefix.path + "/"),
+        project.path.hasPrefix(checkout.path + "/")
+    {
+        for _ in checkout.pathComponents.count..<project.pathComponents.count {
+            prefix.deleteLastPathComponent()
+        }
+        if prefix.resolvingSymlinksInPath().path == checkout.path {
+            base = checkout
+        } else {
+            prefix = root.standardizedFileURL
+        }
+    }
     let parent =
-        logical.path == prefix
-        ? project
-        : logical.path.hasPrefix(prefix + "/")
-            ? project.appending(path: String(logical.path.dropFirst(prefix.count + 1)))
+        logical.path == prefix.path
+        ? base
+        : logical.path.hasPrefix(prefix.path + "/")
+            ? base.appending(path: String(logical.path.dropFirst(prefix.path.count + 1)))
             : logical
     guard project.path == checkout.path || project.path.hasPrefix(checkout.path + "/"),
         parent.path == checkout.path || parent.path.hasPrefix(checkout.path + "/"),
@@ -77,7 +93,12 @@ extension BuildTarget {
         func inspect(_ url: URL, top: URL?) throws {
             var info = stat()
             // Preflight does not require files that a declared script may generate.
-            guard lstat(url.path, &info) == 0 else { return }
+            guard lstat(url.path, &info) == 0 else {
+                if url == top, url.pathExtension == "xcassets", !scripts.contains(where: { !$0.post }) {
+                    throw ProjectError.invalid("Missing asset catalog \(url.path)")
+                }
+                return
+            }
             switch info.st_mode & S_IFMT {
             case S_IFLNK:
                 guard let top else { throw ProjectError.unsupported("Unsupported project link \(url.path)") }

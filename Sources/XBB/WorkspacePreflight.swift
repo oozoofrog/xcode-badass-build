@@ -229,7 +229,10 @@ extension WorkspaceGraph {
         let evaluate = options.evaluatePackages && targets.contains(where: { !$0.packages.isEmpty })
         let editor = targets.first(where: \.isXcodeExtension)
         if evaluate || editor != nil {
-            let runner = Runner(directory: options.project.deletingLastPathComponent(), verbose: false)
+            // Lint and source paths belong to the member project. The
+            // workspace still owns Package.resolved through options.project.
+            let container = modernProjects[project]?.project ?? options.project
+            let runner = Runner(directory: container.deletingLastPathComponent(), verbose: false)
             let platform: Toolchain
             if let tools {
                 platform = tools

@@ -546,6 +546,9 @@ struct Project {
         let dependency = try object(id, kind: "XCSwiftPackageProductDependency")
         try dependency.rejectPlatformFilters()
         let product = try dependency.requiredString("productName")
+        guard !product.hasPrefix("plugin:") else {
+            throw ProjectError.unsupported("PBX package build tool \(product)")
+        }
         func directory(_ reference: PBXObject) throws -> URL {
             guard reference.isa == "XCLocalSwiftPackageReference" else {
                 throw ProjectError.unsupported("\(reference.isa) for Swift package product \(product)")

@@ -80,6 +80,34 @@ final class SwiftLintPluginTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("modified".utf8))
     }
 
+    func testPBXPluginIsUnsupportedBeforePackageResolution() throws {
+        let root = try fixture()
+        let project = root.appending(path: "Client.xcodeproj")
+        try mkdir(project)
+        try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
+        let contents = """
+            { rootObject = p; objects = {
+                p = { isa = PBXProject; mainGroup = g; targets = (app); buildConfigurationList = list; };
+                g = { isa = PBXGroup; };
+                list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                    SDKROOT = macosx; PRODUCT_BUNDLE_IDENTIFIER = org.example.Client; }; };
+                app = { isa = PBXNativeTarget; name = Client; productType = "com.apple.product-type.application";
+                    buildConfigurationList = list; buildPhases = (src); dependencies = (dependency); };
+                dependency = { isa = PBXTargetDependency; productRef = plugin; };
+                plugin = { isa = XCSwiftPackageProductDependency; productName = "plugin:SwiftLintBuildToolPlugin"; };
+                src = { isa = PBXSourcesBuildPhase; files = (input); };
+                input = { isa = PBXBuildFile; fileRef = main; };
+                main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+            }; }
+            """
+        try Data(contents.utf8).write(to: project.appending(path: "project.pbxproj"))
+        let args = ["inspect", "--project", project.path, "--target", "Client", "--sdk", "macosx", "--preflight"]
+        let plan = try WorkspacePreflight.inspect(Options(args + ["--evaluate-packages"]))
+        XCTAssertEqual(NativeResult(preflight: plan).code, 69, plan.review)
+        XCTAssertTrue(plan.checks.first?.detail?.contains("plugin:SwiftLintBuildToolPlugin") == true, plan.review)
+    }
+
     func testUnknownPluginAndUnapprovedPluginCannotReachBuild() throws {
         let root = try fixture()
         let project = root.appending(path: "Client.xcodeproj")

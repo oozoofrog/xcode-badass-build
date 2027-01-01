@@ -95,6 +95,35 @@ final class ProjectLinkTests: XCTestCase {
         XCTAssertNotEqual(try fingerprint([source], project: project), initial)
     }
 
+    func testCheckoutAliasCanReferenceASiblingLinkButNotALinkedDirectory() throws {
+        let root = try fixture()
+        let alias = root.deletingLastPathComponent().appending(path: "Alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: root)
+        let app = alias.appending(path: "App")
+        let source = alias.appending(path: "Shared/Alias.swift")
+        let link = try projectLink(source, top: source, root: app)
+        XCTAssertEqual(link.file.path, root.resolvingSymlinksInPath().appending(path: "Shared/Source.swift").path)
+        XCTAssertEqual(link.paths, ["Source.swift"])
+        let document = app.appending(path: "Client.xcodeproj/project.xcproj")
+        let contents = try String(contentsOf: document, encoding: .utf8)
+        try Data(contents.replacingOccurrences(of: "main.swift", with: "../Shared/Alias.swift").utf8).write(
+            to: document)
+        let report = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + arguments(alias)))
+        XCTAssertTrue(report.ready, report.review)
+        try fm.createSymbolicLink(atPath: root.appending(path: "Redirect").path, withDestinationPath: "Shared")
+        let redirected = alias.appending(path: "Redirect/Alias.swift")
+        XCTAssertThrowsError(try projectLink(redirected, top: redirected, root: app))
+    }
+
+    func testPreflightRejectsMissingAssetCatalog() throws {
+        let root = try fixture()
+        try fm.removeItem(at: root.appending(path: "App/Colors.xcassets"))
+        let report = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + arguments(root)))
+        XCTAssertFalse(report.ready)
+        XCTAssertEqual(report.checks.first?.stage, .resources, report.review)
+        XCTAssertTrue(report.checks.first?.detail?.contains("Missing asset catalog") == true, report.review)
+    }
+
     func testPreflightRejectsUnsupportedInputsAndLinkedParents() throws {
         let root = try fixture()
         let app = root.appending(path: "App")
