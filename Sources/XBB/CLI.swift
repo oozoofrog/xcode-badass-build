@@ -295,12 +295,21 @@ enum CLI {
             exit(CommandRunner.run(arguments: Array(args.dropFirst()), readOnly: true))
         }
         if args.contains("--help") || args.contains("-h") {
+            if args.first == "project" {
+                print(ProjectCommand.usage)
+                return
+            }
             print(Options.usage)
+            print(ProjectCommand.usage)
             print("xbb host <help|status|list|usage|last|history|insights|doctor|lock status|seat list>")
             print(XBBHost.CLI.usageText())
             return
         }
         do {
+            if args.first == "project" {
+                try ProjectCommand.run(Array(args.dropFirst()))
+                return
+            }
             let start = ContinuousClock.now
             let options = try Options(args)
             if options.inventory {
