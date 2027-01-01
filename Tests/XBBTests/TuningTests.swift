@@ -37,6 +37,10 @@ final class TuningTests: XCTestCase {
         XCTAssertEqual(first, try identity(flags.reversed()))
         XCTAssertNotEqual(first, try identity(["SWIFT_ACTIVE_COMPILATION_CONDITIONS=TWO", "BUILD_FLAVOR=ON"]))
         XCTAssertNotEqual(first, try identity([]))
+        for directory in [project.deletingLastPathComponent(), scratch.appending(path: "Missing")] {
+            XCTAssertNoThrow(
+                try identity(["SWIFT_INCLUDE_PATHS=" + directory.path, "LIBRARY_SEARCH_PATHS=" + directory.path]))
+        }
     }
 
     func testOriginalAndCopyMustBothMatchRecordedInputs() throws {
