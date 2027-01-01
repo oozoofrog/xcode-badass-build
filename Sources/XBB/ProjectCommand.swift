@@ -148,6 +148,7 @@ enum ProjectCommand {
             }
         func id() -> String { String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24)) }
         let settings = [
+            "ALWAYS_SEARCH_USER_PATHS": "NO",
             "GENERATE_INFOPLIST_FILE": "YES", "PRODUCT_NAME": "$(TARGET_NAME)",
             "PRODUCT_BUNDLE_IDENTIFIER": identifier, "MARKETING_VERSION": "1.0", "CURRENT_PROJECT_VERSION": "1",
             "SDKROOT": family, sdk.platform.deployment: minimum, "SWIFT_VERSION": "5.0",
