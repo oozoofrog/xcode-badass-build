@@ -76,6 +76,25 @@ final class CacheKitTests: XCTestCase {
         XCTAssertEqual(plan(.swift, ["--version"]), CacheInjection())
     }
 
+    func testStatementReuseNeverMixesKeysAcrossHitsAndMisses() throws {
+        let cache = StatCache(layout: layout)
+        let inputs = (0..<40).map { root.appending(path: "source-\($0)") }
+        var reads = 0
+        for index in inputs.indices {
+            let input = inputs[index]
+            let contents = Data("source-\(index)".utf8)
+            try contents.write(to: input)
+            for item in [input, inputs[index / 2], inputs[0], input] {
+                let actual = try cache.hash(item) {
+                    reads += 1
+                    return try Data(contentsOf: item)
+                }
+                XCTAssertEqual(actual, Data(SHA256.hash(data: Data(item.lastPathComponent.utf8))))
+            }
+        }
+        XCTAssertEqual(reads, inputs.count)
+    }
+
     func testStatCacheRestoredMtime() throws {
         let file = root.appending(path: "input")
         let time = Date(timeIntervalSince1970: 1000)

@@ -40,26 +40,30 @@ func fingerprint(_ files: [URL], relativeTo base: URL? = nil, links: Bool = fals
         portable?.update(data: data)
     }
     func visit(_ url: URL) throws {
-        let info = try FileManager.default.attributesOfItem(atPath: url.path)
-        let mode = (info[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        // The same no-follow read supplies type, permissions and the cache key.
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: url.path])
+        }
+        let mode = info.st_mode & 0o7777
         let path = base.map { String(url.path.dropFirst($0.path.count)) } ?? url.path
         hash.update(data: Data("\(path)\0\(mode)\0".utf8))
         if let root, portable != nil {
             let relative = path.dropFirst(root.count)
             portable?.update(data: Data("\(relative)\0\(mode)\0".utf8))
         }
-        switch info[.type] as? FileAttributeType {
-        case .typeSymbolicLink where links:
+        switch info.st_mode & S_IFMT {
+        case S_IFLNK where links:
             update(Data([2]))
             update(Data(try FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8))
-        case .typeDirectory:
+        case S_IFDIR:
             update(Data([0]))
             let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
             for child in children.sorted(by: { $0.path < $1.path }) { try visit(child) }
-        case .typeRegular:
+        case S_IFREG:
             update(Data([1]))
             func read() throws -> Data { try Data(contentsOf: url, options: .mappedIfSafe) }
-            try update(cache?.stat.hash(url, read: read) ?? Data(SHA256.hash(data: read())))
+            try update(cache?.stat.hash(url, before: info, read: read) ?? Data(SHA256.hash(data: read())))
         default:
             throw BuildError("Expected regular file or directory, found \(url.path)")
         }

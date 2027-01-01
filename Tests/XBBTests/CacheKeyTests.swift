@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XBBCacheKit
 import XBBHost
@@ -17,6 +18,42 @@ final class CacheKeyTests: XCTestCase {
     }
 
     override func tearDownWithError() throws { try fm.removeItem(at: root) }
+
+    func testFingerprintPreservesPermissionsAndNeverFollowsLinks() throws {
+        let file = root.appending(path: "Payload")
+        let data = Data("example".utf8)
+        try data.write(to: file)
+        let cache = NativeCache(layout: layout, identity: "metadata")
+        for mode in [0o644, 0o755, 0o600] {
+            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+            let permissions = try XCTUnwrap(fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)
+            let header = Data("\(file.path)\0\(permissions.intValue)\0".utf8) + Data([1])
+            let expected = hex(SHA256.hash(data: header + Data(SHA256.hash(data: data))))
+            XCTAssertEqual(try fingerprint([file]), expected)
+            try NativeCache.$current.withValue(cache) {
+                XCTAssertEqual(try fingerprint([file]), expected)
+                XCTAssertEqual(try fingerprint([file]), expected)
+            }
+        }
+        let link = root.appending(path: "Link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertThrowsError(try fingerprint([link]))
+        let original = try fingerprint([link], links: true)
+        try fm.removeItem(at: file)
+        XCTAssertEqual(try fingerprint([link], links: true), original)
+        XCTAssertThrowsError(try fingerprint([file]))
+    }
+
+    @MainActor func testWorkersInheritOnlyTheCurrentPlansCache() async throws {
+        let cache = NativeCache(layout: layout, identity: "worker")
+        let workers = BuildWorkers(2)
+        let first = try await NativeCache.$current.withValue(cache) {
+            try await workers.map(Array(0..<12)) { _ in NativeCache.current === cache }
+        }
+        let next = try await workers.map(Array(0..<4)) { _ in NativeCache.current == nil }
+        XCTAssertTrue(first.allSatisfy { $0 })
+        XCTAssertTrue(next.allSatisfy { $0 })
+    }
 
     func testDefaultAndExplicitOutput() throws {
         XCTAssertTrue(Options.usage.contains("<root>/<project>/xbb-<sha8>-<configuration>-<sdk>"))

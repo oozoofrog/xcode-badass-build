@@ -35,6 +35,8 @@ struct BuildWorkers: Sendable {
         _ sources: [Input], _ operation: @escaping @Sendable (Input) throws -> Output
     ) async throws -> [Output] {
         let queue = pool.queue
+        // OperationQueue does not inherit the task's file hash cache.
+        let cache = NativeCache.current
         return try await withThrowingTaskGroup(of: (Int, Output).self) { group in
             var outputs = [Output?](repeating: nil, count: sources.count)
             var next = 0
@@ -48,7 +50,10 @@ struct BuildWorkers: Sendable {
                         try Task.checkCancellation()
                         let output: Output = try await withCheckedThrowingContinuation { continuation in
                             queue.addOperation {
-                                continuation.resume(with: Result { try operation(sources[index]) })
+                                let result = Result {
+                                    try NativeCache.$current.withValue(cache) { try operation(sources[index]) }
+                                }
+                                continuation.resume(with: result)
                             }
                         }
                         return (index, output)
