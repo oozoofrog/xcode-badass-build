@@ -52,6 +52,9 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(swift.arguments, ["-Xlinker", "-interposable", "-Xclang-linker", "-fprofile-instr-generate"])
         XCTAssertTrue(swift.selfContained)
         XCTAssertEqual(Compiler.linkerFlags(flags, swift: false).arguments, flags)
+        XCTAssertEqual(Compiler.linkerFlags(["-ObjC"], swift: true).arguments, ["-Xlinker", "-ObjC"])
+        XCTAssertEqual(Compiler.linkerFlags(["-ObjC"], swift: false).arguments, ["-ObjC"])
+        XCTAssertEqual(Compiler.linkerFlags(["-Xlinker", "-ObjC"], swift: true).arguments, ["-Xlinker", "-ObjC"])
         for other in [
             ["-Xlinker"], ["-Xlinker", "-fprofile-instr-generate"], ["-Xclang-linker", "-fprofile-instr-generate"],
             ["-lOther"], ["@args"],

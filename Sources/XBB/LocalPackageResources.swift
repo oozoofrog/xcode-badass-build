@@ -14,6 +14,10 @@ struct LocalPackageResources: Sendable {
 
     var inputs: [URL] { processed + copied.filter { !$0.directory }.map(\.source) }
     var layout: [String] { copied.map { $0.path + ($0.directory ? "/" : "") } }
+
+    func bundle(in work: URL) -> URL {
+        work.appending(path: "package-resources").appending(path: name + ".bundle")
+    }
 }
 
 struct PackageInputs {
@@ -160,7 +164,7 @@ extension Compiler {
         let data = Data(source.utf8)
         if (try? Data(contentsOf: accessor)) != data { try data.write(to: accessor, options: .atomic) }
         let output = work.appending(path: "package-resources")
-        let bundle = output.appending(path: resources.name + ".bundle")
+        let bundle = resources.bundle(in: work)
         let receipt = work.appending(path: "package-resources.json")
         let minimum = tools.minimumOS(settings)
         let input = try fingerprint(resources.inputs)

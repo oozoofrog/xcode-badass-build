@@ -67,7 +67,10 @@ struct Compiler {
                 arguments.append(flag)
                 guard let value = tokens.next() else { return (arguments, false) }
                 arguments.append(value)
-                if flag != "-Xlinker" || value != "-interposable" { selfContained = false }
+                if flag != "-Xlinker" || !["-interposable", "-ObjC"].contains(value) { selfContained = false }
+            } else if flag == "-ObjC" {
+                if swift { arguments.append("-Xlinker") }
+                arguments.append(flag)
             } else if flag == "-fprofile-instr-generate" {
                 if swift { arguments.append("-Xclang-linker") }
                 arguments.append(flag)
@@ -128,6 +131,8 @@ struct Compiler {
     var workspaceSchedule: Schedule?
     var inheritedBinaries: [BinarySlice] = []
     var plugins = [String: URL]()
+    var scriptProducts = Set<URL>()
+    var packageImages: [(framework: String?, name: String, modules: Set<String>)] = []
     var pluginLibraries = Set<URL>()
     var pluginSupport: URL?
 
@@ -312,7 +317,17 @@ struct Compiler {
         let imports = moduleLibraries.compactMap(\.moduleKey)
         // cacheable requires a verified dependency scan for any bridging header.
         let separateLink = !swift.isEmpty && cacheable && imports.count == moduleLibraries.count
+        let dependencies = dir.appending(path: "dependencies.dat")
         func artifact(_ signature: String) throws -> Artifact {
+            if !packageImages.isEmpty {
+                // Unknown linker formats must fail closed, including on reuse.
+                let loaded = (try? Data(contentsOf: dependencies)).flatMap { Self.loadedFrameworks($0, output: binary) }
+                try LocalPackages.requireSingleCopies(
+                    packageImages.compactMap { image in
+                        if let name = image.framework, loaded?.contains(name) == false { return nil }
+                        return (image.name, image.modules)
+                    })
+            }
             let headers = try moduleHeaders()
             var moduleKey: String?
             if !target.isApp && cacheable {
@@ -432,8 +447,7 @@ struct Compiler {
             canRelink
             ? Set(importedFrameworks).subtracting(target.linkedFrameworks).subtracting(runtimeLibraries.keys) : []
         let linksIntents = !archive && !swift.isEmpty && settings["XBB_INTENTS"] == "YES"
-        let dependencies = dir.appending(path: "dependencies.dat")
-        if linksIntents || !indirectFrameworks.isEmpty {
+        if linksIntents || !indirectFrameworks.isEmpty || !packageImages.isEmpty {
             link += ["-Xlinker", "-dependency_info", "-Xlinker", dependencies.path]
         }
         let linkInputs =
@@ -497,7 +511,9 @@ struct Compiler {
         }
         let before = objectStamps()
         if FileManager.default.fileExists(atPath: shape.path) { try FileManager.default.removeItem(at: shape) }
-        if reuseGraph, !indirectFrameworks.isEmpty, FileManager.default.fileExists(atPath: dependencies.path) {
+        if reuseGraph, !indirectFrameworks.isEmpty || !packageImages.isEmpty,
+            FileManager.default.fileExists(atPath: dependencies.path)
+        {
             try FileManager.default.removeItem(at: dependencies)
         }
         let objects = try driverInputs(

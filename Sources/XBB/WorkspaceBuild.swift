@@ -297,6 +297,7 @@ extension WorkspaceGraph {
             var binaryImports = Set<BinarySlice>()
             var required = Set<URL>()
             var plugins = [String: URL]()
+            var scriptProducts = Set<URL>()
             var pluginLibraries = Set<URL>()
             func register(_ module: String, _ url: URL) throws {
                 if let old = plugins[module], old != url { throw BuildError("Conflicting macro \(module)") }
@@ -333,8 +334,15 @@ extension WorkspaceGraph {
                     }
                     continue
                 }
-                guard edge.kind == "explicit" || edge.reference == child.output.lastPathComponent else {
-                    throw ProjectError.invalid("Product name mismatch at \(edge.reference)")
+                if edge.kind != "explicit" && edge.reference != child.output.lastPathComponent {
+                    // Xcode can leave the original target name in a local
+                    // product reference after PRODUCT_NAME has been changed.
+                    // Only an exact reference to the owning extension is safe.
+                    guard edge.kind == "copy", child.output.pathExtension == "appex",
+                        edge.reference.hasSuffix(".appex"), nodes[next].project == nodes[id].project,
+                        let ref = try project.object(edge.objectID).string("fileRef"),
+                        try project.object(nodes[next].id).string("productReference") == ref
+                    else { throw ProjectError.invalid("Product name mismatch at \(edge.reference)") }
                 }
                 dependencies.insert(child.id)
                 if edge.kind != "plugin" { inputs.products[edge.objectID] = child.output }
@@ -347,6 +355,8 @@ extension WorkspaceGraph {
                         try register(
                             child.compiler.settings["PRODUCT_MODULE_NAME"] ?? child.compiler.product, child.output)
                         pluginLibraries.formUnion(child.compiler.runtimeLibraries.values)
+                    } else if edge.kind == "explicit" {
+                        scriptProducts.insert(child.output)
                     }
                     continue
                 }
@@ -354,7 +364,12 @@ extension WorkspaceGraph {
                 if product.emitsArchive { inputs.staticProducts.insert(child.output) }
                 // Install-only inputs expose headers and modules. Only link edges
                 // propagate archive linkage and runtime dependencies.
-                if edge.kind == "link" || (edge.kind == "copy" && product.emitsArchive) {
+                // A Swift import can autolink a copied dynamic framework. Make
+                // its modules visible without forcing a link for unused copies.
+                let orderedLibrary = edge.kind == "explicit" && !product.isApp
+                if edge.kind == "link" || orderedLibrary
+                    || (edge.kind == "copy" && (product.emitsArchive || product.isFramework))
+                {
                     for (module, url) in child.compiler.plugins { try register(module, url) }
                     pluginLibraries.formUnion(child.compiler.pluginLibraries)
                     if product.isFramework {
@@ -449,22 +464,50 @@ extension WorkspaceGraph {
                     jobs[id].compiler.target.sharedPackages.insert(module)
                 }
             }
-            try LocalPackages.requireSingleCopies(
+            let images =
                 [(target.name, Set(packageModules(in: archives).keys))]
-                    + jobs.filter { runtime[$0.output] != nil }.map {
-                        ($0.compiler.target.name, Set(packageModules(in: $0.archives).keys))
-                    })
+                + jobs.filter { runtime[$0.output] != nil }.map {
+                    ($0.compiler.target.name, Set(packageModules(in: $0.archives).keys))
+                }
+            try LocalPackages.requireSingleCopies(images)
             if options.trace != nil { runner.job = jobs.count }
             var compiler = Compiler(
                 target: item, settings: settings, options: local, tools: platform,
                 runner: runner, work: work, triple: sdk.triple(minimum), libraries: [])
             compiler.importedFrameworks = imports.sorted { $0.path < $1.path }
+            // A copied image need not load. Only an actual autolink can
+            // introduce a second copy of one of its package modules.
+            let embedded = Set(item.embeddedFrameworks.map(\.source)).subtracting(runtime.keys)
+            if !embedded.isEmpty {
+                var seen = Set(images.flatMap(\.1))
+                var conflict = false
+                for job in jobs where embedded.contains(job.output) && !job.compiler.target.emitsArchive {
+                    let modules = Set(packageModules(in: job.archives).keys)
+                    if modules.isEmpty { continue }
+                    if !seen.isDisjoint(with: modules) { conflict = true }
+                    seen.formUnion(modules)
+                    compiler.packageImages.append(
+                        (job.output.lastPathComponent.lowercased(), job.compiler.target.name, modules))
+                }
+                if conflict {
+                    compiler.packageImages += images.map { (nil, $0.0, $0.1) }
+                } else {
+                    compiler.packageImages.removeAll()
+                }
+            }
             for slice in item.binaryLinks where slice.dynamic { runtime[slice.library] = slice.binary }
             compiler.runtimeLibraries = runtime
             compiler.linkedStaticFrameworks = archives.sorted().map { jobs[$0].compiler.target }.filter(
                 \.isStaticFramework)
             compiler.inheritedBinaries = Array(binaryImports)
             compiler.plugins = plugins
+            compiler.scriptProducts = scriptProducts
+            for id in archives {
+                let dependency = jobs[id].compiler
+                if let resources = dependency.target.packageResources {
+                    compiler.scriptProducts.insert(resources.bundle(in: dependency.work))
+                }
+            }
             compiler.pluginLibraries = pluginLibraries
             try compiler.validatePBXInputs(context: context)
             if blocked { return nil }

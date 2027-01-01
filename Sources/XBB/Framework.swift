@@ -11,9 +11,10 @@ struct FrameworkSignature: Codable, Sendable {
 
 extension Project {
     static func validateFramework(
-        settings: [String: String], hasSources: Bool, dependencies: [String], packages: [LocalProduct]
+        settings: [String: String], hasSources: Bool, dependencies: [String], packages: [LocalProduct],
+        workspace: Bool = false
     ) throws {
-        guard dependencies.isEmpty, packages.isEmpty else {
+        guard dependencies.isEmpty, packages.isEmpty || (workspace && settings["MACH_O_TYPE"] != "staticlib") else {
             throw ProjectError.unsupported("Framework builds require a standalone target")
         }
         guard hasSources else {

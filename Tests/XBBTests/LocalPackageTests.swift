@@ -328,6 +328,24 @@ final class LocalPackageTests: XCTestCase {
         }
     }
 
+    func testDirectAndTransitiveReferencesToOneLocalDirectoryShareAModule() throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"], ["product-name": "Model"]])
+        try f.write("main.swift", "print(1)")
+        try f.manifest("Second", name: "Model", product: "Model", module: "Model")
+        try f.write(
+            "First/Package.swift",
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "First", products: [.library(name: "Support", targets: ["Support"])],
+                dependencies: [.package(path: "../Second")],
+                targets: [.target(name: "Support", dependencies: [.product(name: "Model", package: "Second")])])
+            """)
+        try f.write("First/Sources/Support/Value.swift", "import Model")
+        XCTAssertEqual(try f.plan().targets.map(\.name), ["Model", "Support", "Client"])
+    }
+
     func testNonSwiftPackageFallsBackWithoutHidingCompilerErrors() throws {
         let f = try fixture()
         try f.modern(products: [["product-name": "Fixed"]], directories: ["First"])
@@ -585,6 +603,20 @@ final class LocalPackageTests: XCTestCase {
             }
             XCTAssertEqual(copies, ["Frameworks/Kit.framework/Kit"])
 
+            // A Swift import changes an embed-only edge into an actual load.
+            if flag == "--project" {
+                try f.write("main.swift", "import Kit\nimport Twin\nprint(Kit.value, Twin.value)")
+                do {
+                    _ = try await build(
+                        Options(
+                            ["build"] + input + ["--no-profile", "--build-dir", f.root.appending(path: "out").path]))
+                    XCTFail("An autolink must not introduce a second copy of Model")
+                } catch {
+                    XCTAssertTrue(String(describing: error).contains("module Model in both "), "\(error)")
+                }
+                try f.write("main.swift", "import Kit\nimport Model\nprint(value, Sample().value)")
+            }
+
             // The app cannot share one copy if two of its frameworks each have their own.
             try project(second: ", linkedTwin")
             let result = try WorkspacePreflight.inspect(
@@ -626,7 +658,7 @@ final class LocalPackageTests: XCTestCase {
                 extInput = { isa = PBXBuildFile; fileRef = widget; };
                 main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
                 widget = { isa = PBXFileReference; path = Widget.swift; sourceTree = SOURCE_ROOT; };
-                product = { isa = PBXFileReference; path = Widget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+                product = { isa = PBXFileReference; path = OriginalWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
                 embed = { isa = PBXCopyFilesBuildPhase; files = (child); dstSubfolderSpec = 13; };
                 child = { isa = PBXBuildFile; fileRef = product; };
                 copy = { isa = PBXCopyFilesBuildPhase; files = (folder,web); dstSubfolderSpec = 7; dstPath = Web; };

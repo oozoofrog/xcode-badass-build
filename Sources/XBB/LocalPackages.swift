@@ -99,7 +99,12 @@ final class LocalPackages {
         func owner(of reference: LocalProduct) throws -> URL {
             if let cached = owners[reference] { return cached }
             func packages(in directories: [URL]) throws -> [URL] {
-                let candidates = Set(directories.map { $0.resolvingSymlinksInPath().standardizedFileURL })
+                // The same checkout can be referenced both directly by PBX
+                // and via a SwiftPM fileSystem edge with a trailing slash.
+                let candidates = Set(
+                    directories.map {
+                        URL(fileURLWithPath: $0.resolvingSymlinksInPath().standardizedFileURL.path, isDirectory: true)
+                    })
                 return try candidates.sorted { $0.path < $1.path }.filter { directory in
                     let value = try manifest(at: directory)
                     if let qualifier = reference.package?.lowercased(),

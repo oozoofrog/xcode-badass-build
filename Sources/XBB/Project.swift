@@ -347,7 +347,7 @@ struct Project {
             context?.stage = .settings
             let targetConfig = try config(for: current, named: configuration)
             let planned = id == target.id ? workspace : nil
-            let settings =
+            var settings =
                 try planned?.settings
                 ?? buildSettings(
                     projectConfig, targetConfig, target: current, configuration: configuration,
@@ -356,6 +356,16 @@ struct Project {
             let inputs = try buildInputs(
                 current, settings: settings, productOwners: productOwners,
                 workspace: planned ?? WorkspaceInputs(), consent: consent, context: context)
+            if current.isStaticLibrary, inputs.scripts.contains(where: \.readsSwiftHeader) {
+                guard inputs.sources.contains(where: { $0.pathExtension == "swift" }),
+                    let module = settings["PRODUCT_MODULE_NAME"], !module.isEmpty
+                else { throw ProjectError.unsupported("Swift header without Swift sources in \(current.name)") }
+                let name = try component(settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"] ?? "\(module)-Swift.h")
+                guard name.hasSuffix(".h"), !name.contains("$") else {
+                    throw ProjectError.unsupported("Invalid generated header in \(current.name)")
+                }
+                settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"] = name
+            }
             context?.stage = .dependencies
             var explicit: [String] = []
             var products = try current.ids("packageProductDependencies") + inputs.linkedProducts
@@ -385,7 +395,7 @@ struct Project {
             if current.isFramework {
                 try Self.validateFramework(
                     settings: settings, hasSources: !inputs.sources.isEmpty || !inputs.codegenModels.isEmpty,
-                    dependencies: dependencies, packages: packages)
+                    dependencies: dependencies, packages: packages, workspace: planned != nil)
             }
             for dependency in dependencies { try visit(dependency) }
             result.append(

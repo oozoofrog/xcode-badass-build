@@ -39,6 +39,17 @@ struct ScriptPhase: Sendable {
     let outputLists: [String]
     let always: Bool
 
+    var readsSwiftHeader: Bool {
+        post
+            && inputs.contains { path in
+                let normalized = path.replacingOccurrences(of: "${", with: "$(").replacingOccurrences(
+                    of: "}", with: ")")
+                return ["DERIVED_SOURCES_DIR", "DERIVED_FILES_DIR", "DERIVED_FILE_DIR"].contains {
+                    normalized == "$(\($0))/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)"
+                }
+            }
+    }
+
     init(_ phase: PBXObject, post: Bool) throws {
         self.id = phase.id
         self.post = post
@@ -136,6 +147,15 @@ extension Compiler {
         var artifact = try await compile(generated: package.map { [$0.accessor] } ?? [])
         artifact.packageBundle = package?.bundle
         if hasPostScripts {
+            if target.scripts.contains(where: \.readsSwiftHeader) {
+                guard let derived = settings["DERIVED_SOURCES_DIR"],
+                    let header = try swiftHeader(in: work.appending(path: "objects"))
+                else { throw ProjectError.unsupported("Unavailable generated Swift header for \(target.name)") }
+                let folder = URL(fileURLWithPath: derived, isDirectory: true)
+                try mkdir(folder)
+                try Data(contentsOf: header).write(
+                    to: folder.appending(path: header.lastPathComponent), options: .atomic)
+            }
             let dir = work.appending(path: "archive-stage")
             try resetDirectory(dir)
             let product = dir.appending(
@@ -192,11 +212,32 @@ extension Compiler {
         let settings = scriptEnvironment(product: nil)
         for phase in target.scripts {
             var env = settings
-            _ = try phase.paths(environment: &env, directory: runner.directory, expandLists: false)
+            let files = try phase.paths(environment: &env, directory: runner.directory, expandLists: false)
+            if phase.post, let path = env["BUILT_PRODUCTS_DIR"] {
+                _ = try scriptDependencies(files.inputs, in: URL(fileURLWithPath: path, isDirectory: true))
+            }
         }
     }
 
+    // Only explicit dependencies may supply an input next to the staged
+    // product. Never expose the full build directory to a copy phase.
+    private func scriptDependencies(_ inputs: [URL], in directory: URL) throws -> [URL] {
+        let parent = directory.standardizedFileURL.path
+        var result = [URL]()
+        for file in inputs where file.deletingLastPathComponent().standardizedFileURL.path == parent {
+            let name = file.lastPathComponent
+            if name == (settings["FULL_PRODUCT_NAME"] ?? wrapper) { continue }
+            let producers = scriptProducts.filter { $0.lastPathComponent == name }
+            guard producers.count == 1, let producer = producers.first else {
+                throw ProjectError.unsupported("Expected one declared script input product \(name) in \(target.name)")
+            }
+            result.append(producer)
+        }
+        return result
+    }
+
     func runScripts(product: URL? = nil) throws {
+        var staged = Set<URL>()
         for phase in target.scripts where phase.post == (product != nil) {
             try options.scriptConsent.require(phase.name, in: target.name)
             guard options.command == .build || options.command == .tune,
@@ -207,6 +248,12 @@ extension Compiler {
             try mkdir(URL(fileURLWithPath: derived))
             if let path = env["TARGET_BUILD_DIR"] { try mkdir(URL(fileURLWithPath: path)) }
             let files = try phase.paths(environment: &env, directory: runner.directory)
+            if let folder = product?.deletingLastPathComponent() {
+                for input in try scriptDependencies(files.inputs, in: folder) where staged.insert(input).inserted {
+                    let destination = folder.appending(path: input.lastPathComponent)
+                    try FileManager.default.copyItem(at: input, to: destination)
+                }
+            }
             let key = try digest(phase.id)
             let script = dir.appending(path: key + ".sh")
             let stamp = dir.appending(path: key + ".json")

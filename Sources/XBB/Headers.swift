@@ -66,9 +66,11 @@ extension Compiler {
     }
 
     func swiftHeader(in directory: URL) throws -> URL? {
-        guard target.isFramework, settings["SWIFT_INSTALL_OBJC_HEADER"] != "NO",
-            settings["SWIFT_INSTALL_OBJC_HEADER"] == "YES" || settings["DEFINES_MODULE"] == "YES"
-                || !target.headers.isEmpty
+        let framework =
+            target.isFramework && settings["SWIFT_INSTALL_OBJC_HEADER"] != "NO"
+            && (settings["SWIFT_INSTALL_OBJC_HEADER"] == "YES" || settings["DEFINES_MODULE"] == "YES"
+                || !target.headers.isEmpty)
+        guard framework || (!target.isApp && target.scripts.contains(where: \.readsSwiftHeader))
         else { return nil }
         let file = try component(settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"] ?? "\(moduleName)-Swift.h")
         guard !file.contains("\""), !file.contains("\\"), !file.contains(where: \.isNewline) else {
