@@ -75,6 +75,8 @@ struct SampleReport: Codable {
     let sample_count: Int
     let observed_process_count: Int
     let missed_proc_reads: Int
+    let other_build_seen: Bool?
+    let prior_builds: [String]?
     let mach_timebase: TimebaseInfo
     let sampler_user_cpu_seconds: Double
     let sampler_system_cpu_seconds: Double
@@ -266,6 +268,7 @@ private func signalHandler(_ sig: Int32) {
 // MARK: - Spawning & Sampling
 
 struct RunOptions {
+    var checkLoad = false
     var intervalMs: Int = 100
     var timeoutSeconds: Double? = nil
     var outputPath: String? = nil
@@ -333,6 +336,15 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     let cArgs = opts.command.map { strdup($0) } + [nil]
     defer { for p in cArgs where p != nil { free(p) } }
 
+    // Reuse the sampler's process snapshots so that even builds starting
+    // and finishing between the caller's two probes can be observed.
+    let buildNames: Set<String> = [
+        "swift-build", "swift-test", "swift-frontend", "swiftc", "clang", "clang++", "ld",
+        "xcodebuild", "SWBBuildService", "XCBBuildService", "xbb",
+    ]
+    let prior = opts.checkLoad ? snapshotUserProcesses() : [:]
+    var otherBuild = opts.checkLoad && prior.isEmpty
+    var owned: [pid_t: Int64] = [:]
     var childPid: pid_t = 0
     let spawnStartNs = monotonicNanoseconds()
     let spawnRc = posix_spawn(&childPid, execPath, &fileActions, nil, cArgs, environ)
@@ -421,6 +433,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
 
     func takeSample() {
         let table = snapshotUserProcesses()
+        if opts.checkLoad && table.isEmpty { otherBuild = true }
         guard let rootEntry = table[childPid] else {
             if let info = readPidRusage(childPid) {
                 sampleCount += 1
@@ -452,6 +465,16 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
             }
         }
 
+        if opts.checkLoad && !otherBuild {
+            for pid in queue { owned[pid] = table[pid]?.startUs }
+            for entry in table.values where buildNames.contains(entry.comm) {
+                if owned[entry.pid] == entry.startUs { continue }
+                if prior[entry.pid]?.startUs != entry.startUs || prior[entry.pid]?.comm != entry.comm {
+                    otherBuild = true
+                    break
+                }
+            }
+        }
         var tickFootprint: UInt64 = 0
         for pid in queue {
             guard let entry = table[pid], let info = readPidRusage(pid) else {
@@ -660,6 +683,9 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
         sample_count: sampleCount,
         observed_process_count: seen.count,
         missed_proc_reads: missedReadCount,
+        other_build_seen: opts.checkLoad ? otherBuild : nil,
+        prior_builds: opts.checkLoad ? prior.values.filter { buildNames.contains($0.comm) }
+            .map { "\($0.comm)/\($0.pid)" }.sorted() : nil,
         mach_timebase: timebase,
         sampler_user_cpu_seconds: samplerUser,
         sampler_system_cpu_seconds: samplerSys,
@@ -873,7 +899,7 @@ private func usage() -> String {
     """
     Usage:
       proctree-sampler --self-test
-      proctree-sampler [--interval-ms N] [--timeout-s N] [--output PATH] [--stdout PATH] [--stderr PATH] [--cwd DIR] -- <cmd> [args...]
+      proctree-sampler [--check-load] [--interval-ms N] [--timeout-s N] [--output PATH] [--stdout PATH] [--stderr PATH] [--cwd DIR] -- <cmd> [args...]
     """
 }
 
@@ -903,6 +929,9 @@ private func main() -> Int32 {
         if arg == "--" {
             opts.command = Array(args[(i + 1)...])
             break
+        } else if arg == "--check-load" {
+            opts.checkLoad = true
+            i += 1
         } else if arg == "--interval-ms", i + 1 < args.count, let v = Int(args[i + 1]), v >= 1, v <= 60_000 {
             opts.intervalMs = v
             i += 2

@@ -6,6 +6,8 @@ XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로
 
 러너스 하트의 arm64 Debug 시뮬레이터 빌드에서는 iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [여섯 쌍씩 측정한 결과](Benchmarks/README.md) 클린 빌드는 17.57초에서 11.33초로, Swift 파일 한 개의 변경·원복은 5.55초에서 1.67초로 줄었다. 무변경 재빌드는 따로 측정했다.
 
+[macOS Debug 비교 절차](Benchmarks/Native.md)는 같은 프로젝트를 XBB와 xcodebuild로 빌드해 경과 시간, CPU 시간, 메모리를 기록한다. 편집, 무변경, 원복을 나눠 측정하고 매번 앱을 실행해 결과를 검사한다.
+
 ## JSON으로 Xcode 프로젝트 만들기
 
 `xbb project init`은 Xcode가 직접 읽는 `Example.xcodeproj/project.xcproj`를 만든다. 아래 명령은 iOS 시뮬레이터용 앱을 만들고, JSON으로 내보낸 뒤 버전 번호를 바꾼다.
@@ -30,6 +32,8 @@ xbb build --project Example.xcodeproj --target Example --sdk iphonesimulator
 `xbb build`는 빌드할 프로젝트의 전용 잠금이나 이 Mac의 공용 잠금을 잡는다. 상위 `eyebuild lock`이나 `xbb lock`이 같은 잠금을 잡고 있으면 재사용한다. `xbb host lock status`로 상태를 확인한다. Apple 도구가 필요한 경우 `xbb xcodebuild <목적> -- …`와 `xbb swift <목적> -- …`가 각각 `xcodebuild`와 SwiftPM을 실행한다.
 
 `xbb --version`은 소스 커밋을 출력한다. `Scripts/build-tool.sh --committed`로 빌드하면 현재 HEAD의 커밋이 들어간다. 작업 폴더에서 직접 빌드한 바이너리는 `commit=development`로 표시한다.
+
+기존 `eyebuild`와 동작을 비교하는 테스트에서는 `XBB_TEST_EYEBUILD`에 원본 실행 파일의 절대 경로를 지정할 수 있다. 원본이 없거나 경로가 XBB를 가리키면 원본 비교 테스트만 건너뛴다.
 
 자동화에서는 `xbb inspect --preflight`와 `xbb build`에 `--diagnostics`를 추가한다. 표준 출력 형식은 유지된다. 표준 오류의 마지막 줄에 `engine=xbb commit=… result=built reason=none` 형식으로 결과가 나온다. 옵션을 생략하면 기존처럼 성공 시 0, 실패 시 1을 반환한다.
 
