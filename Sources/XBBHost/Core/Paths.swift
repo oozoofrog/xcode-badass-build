@@ -130,9 +130,27 @@ public enum Paths {
     }
 
     private static func git(_ cwd: String, _ arguments: [String]) -> String? {
+        guard mayHaveRepository(cwd) else { return nil }
         guard let output = GitProbe(cwd: cwd, arguments: arguments).finish() else { return nil }
         let value = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
+    }
+
+    /// Only reached when the checkout fast path could not answer. A bare repository
+    /// has a HEAD but no .git entry. Leave unusual layouts and errors to Git.
+    private static func mayHaveRepository(_ cwd: String) -> Bool {
+        guard getenv("GIT_DIR") == nil, getenv("GIT_COMMON_DIR") == nil, getenv("GIT_WORK_TREE") == nil,
+              let resolved = realpath(cwd, nil) else { return true }
+        defer { free(resolved) }
+        var directory = URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
+        var info = stat()
+        while true {
+            for marker in [".git", "HEAD"] {
+                if lstat(directory.appendingPathComponent(marker).path, &info) == 0 || errno != ENOENT { return true }
+            }
+            if directory.path == "/" { return false }
+            directory.deleteLastPathComponent()
+        }
     }
 
     private struct Checkout {

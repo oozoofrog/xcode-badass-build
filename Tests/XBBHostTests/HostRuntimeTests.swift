@@ -700,6 +700,33 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertEqual(error, ESRCH)
     }
 
+    func testPlainFolderSkipsGitButBareAndExplicitRepositoriesStillResolve() throws {
+        let plain = path("Plain")
+        let bare = path("Example/Bare")
+        let calls = path("git.log")
+        try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
+        let setup = try start(["init", "--bare", bare], tool: "/usr/bin/git")
+        XCTAssertEqual(setup.finish(), 0, setup.stderr)
+        try script("git", """
+        echo "$@" >> '\(calls)'
+        exec /usr/bin/git "$@"
+        """)
+
+        func check(_ cwd: String, project: String, env: [String: String] = [:]) throws {
+            let child = try start(["dir", "probe"], env: env, cwd: cwd)
+            XCTAssertEqual(child.finish(), 0, child.stderr)
+            XCTAssertEqual(String(decoding: child.stdout, as: UTF8.self), "\(config.rootPath)/\(project)/probe\n")
+        }
+
+        try check(plain, project: "Plain")
+        XCTAssertTrue(readFile(calls).isEmpty)
+        try check(bare + "/objects", project: "Example")
+        try check(plain, project: "Example", env: ["GIT_DIR": bare])
+        let lookup = String(decoding: readFile(calls), as: UTF8.self)
+        XCTAssertTrue(lookup.contains("-C \(bare)/objects rev-parse"))
+        XCTAssertTrue(lookup.contains("-C \(plain) rev-parse"))
+    }
+
     func testGitFastPathForNormalAndLinkedCheckouts() throws {
         let normal = path("project"), linked = path("linked")
         for args in [["init", "-b", "main", normal],
