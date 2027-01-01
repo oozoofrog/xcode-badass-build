@@ -162,6 +162,9 @@ extension Compiler {
             if settings["CLANG_ENABLE_MODULES"] == "YES" {
                 args += ["-fmodules", "-fmodules-validate-input-files-content"]
             }
+            if target.packageManifest != nil, let name = settings["PRODUCT_MODULE_NAME"] {
+                args += ["-fmodule-name=" + name, "-fpascal-strings"]
+            }
             if ["m", "mm"].contains(ext), settings["CLANG_ENABLE_OBJC_ARC"] == "YES" { args.append("-fobjc-arc") }
             if settings["APPLICATION_EXTENSION_API_ONLY"] == "YES" { args.append("-fapplication-extension") }
             if let standard = settings[cxx ? "CLANG_CXX_LANGUAGE_STANDARD" : "GCC_C_LANGUAGE_STANDARD"],

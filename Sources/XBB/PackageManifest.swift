@@ -95,6 +95,7 @@ struct PackageManifest: Decodable {
         }
         let type, name: String
         let path: String?
+        let publicHeadersPath: String?
         let sources: [String]?
         let exclude: [String]
         let dependencies: [Edge]
@@ -121,6 +122,7 @@ struct PackageManifest: Decodable {
     let toolsVersion: ToolsVersion
     let platforms: [Platform]
     let swiftLanguageVersions: [String]?
+    let cLanguageStandard: String?
     let defaultLocalization: String?
     let traits: [Entry]?
 }

@@ -206,7 +206,7 @@ final class LocalPackages {
                 for dependency in resolved where !dependencies.contains(dependency) { dependencies.append(dependency) }
             }
             // ID and work directory must differ for the same library in a phone and a watch app.
-            let settings = try PackageSettings(
+            var settings = try PackageSettings(
                 target: target, manifest: manifest, directory: directory, sdk: sdk, minimumOS: destination.minimumOS,
                 debug: debug)
             let moduleName = settings.values["PRODUCT_MODULE_NAME"] ?? name
@@ -217,6 +217,14 @@ final class LocalPackages {
             let id = previous == nil ? name : "\(name) [\(sdk.rawValue) \(destination.minimumOS)]"
             guard names.insert(id).inserted else { throw BuildError("Duplicate target \(id)", result: .project) }
             let inputs = try PackageInputs(target, in: directory, manifest: manifest)
+            if !inputs.headers.isEmpty {
+                guard debug else { throw ProjectError.unsupported("Clang package \(name) requires Debug") }
+                settings.values["CLANG_ENABLE_MODULES"] = "YES"
+                settings.values["CLANG_ENABLE_OBJC_ARC"] = "YES"
+                settings.values["GCC_PREPROCESSOR_DEFINITIONS"] =
+                    "SWIFT_PACKAGE DEBUG=1 OBJC_OLD_DISPATCH_PROTOTYPES=1 Xcode"
+                settings.values["GCC_OPTIMIZATION_LEVEL"] = "0"
+            }
             var plugin: SwiftLintPlugin?
             if let usages = target.pluginUsages, !usages.isEmpty {
                 let sources = manifest.dependencies.flatMap(\.sources).filter {
@@ -240,7 +248,7 @@ final class LocalPackages {
                     resources: inputs.resources?.inputs ?? [],
                     packageResources: inputs.resources, packageManifest: directory.appending(path: "Package.swift"),
                     frameworks: settings.frameworks, sdkLibraries: settings.libraries, linkage: linkage,
-                    swiftLint: plugin, dependencies: dependencies, packages: [], isApp: false))
+                    swiftLint: plugin, headers: inputs.headers, dependencies: dependencies, packages: [], isApp: false))
             done[module] = id
             return id
         }

@@ -348,7 +348,80 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertEqual(try f.plan().targets.map(\.name), ["Model", "Support", "Client"])
     }
 
-    func testNonSwiftPackageFallsBackWithoutHidingCompilerErrors() throws {
+    @MainActor func testSwiftClientImportsClangPackageAndTracksHeaderAndSourceEdits() async throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Facade"]], directories: ["First"])
+        try f.write("main.swift", "import Facade\nprint(value())")
+        try f.write(
+            "First/Package.swift",
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "First", products: [.library(name:"Facade", targets:["Facade"])],
+              targets: [.target(name: "Bridge", linkerSettings: [.linkedFramework("Foundation")]),
+                        .target(name: "Facade", dependencies: ["Bridge"])])
+            """)
+        try f.write(
+            "First/Sources/Facade/Facade.swift", "import Bridge\npublic func value() -> Int32 { count() + extra() }")
+        let root = "First/Sources/Bridge/"
+        let header = root + "include/Numbers.h"
+        try f.write(header, "int count(void);\nstatic inline int extra(void) { return 2; }\n")
+        let source = """
+            #import "Numbers.h"
+            #import <Foundation/Foundation.h>
+            #if !DEBUG || !SWIFT_PACKAGE || !__has_feature(objc_arc)
+            #error Incorrect Clang package settings
+            #endif
+            int count(void) { return (int)[@"abcd" length]; }
+            """
+        try f.write(root + "Numbers.m", source)
+        let runner = Runner(directory: f.root, verbose: false)
+        let check = try WorkspacePreflight.inspect(f.options("inspect", flags: ["--preflight", "--evaluate-packages"]))
+        XCTAssertEqual(NativeResult(preflight: check).code, 0, check.review)
+        func run(_ expected: String) async throws {
+            let app = try await build(f.options())
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            XCTAssertEqual(
+                try runner.execute(app.appending(path: "Contents/MacOS/Client").path, [], capture: true), expected)
+        }
+        try await run("6")
+        try await run("6")
+        let date = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: f.root.appending(path: header).path)[.modificationDate]
+                as? Date)
+        try f.write(header, "int count(void);\nstatic inline int extra(void) { return 3; }\n")
+        try FileManager.default.setAttributes(
+            [.modificationDate: date], ofItemAtPath: f.root.appending(path: header).path)
+        try await run("7")
+        try f.write(root + "Numbers.m", source.replacingOccurrences(of: "abcd", with: "abc"))
+        try await run("6")
+    }
+
+    func testClangPackageDeclinesCustomMapsAndNonflatPublicHeaders() throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Bridge"]], directories: ["First"])
+        try f.write("main.swift", "import Bridge\nprint(answer())")
+        try f.write(
+            "First/Package.swift",
+            """
+            // swift-tools-version: 5.9
+            import PackageDescription
+            let package = Package(name:"First", products: [.library(name:"Bridge",targets:["Bridge"])],
+              targets: [.target(name:"Bridge")])
+            """)
+        let root = "First/Sources/Bridge/"
+        try f.write(root + "Answer.c", "int answer(void) { return 42; }")
+        try f.write(root + "include/Answer.h", "int answer(void);")
+        XCTAssertEqual(try f.plan().targets.first?.headers.first?.source.lastPathComponent, "Answer.h")
+        for name in ["module.modulemap", "Detail/Other.h", "Info.hpp"] {
+            let path = root + "include/" + name
+            try f.write(path, "")
+            XCTAssertThrowsError(try f.plan()) { XCTAssertEqual(NativeResult(error: $0).code, 69) }
+            try FileManager.default.removeItem(at: f.root.appending(path: path))
+        }
+    }
+
+    func testMixedLanguagePackageFallsBackWithoutHidingCompilerErrors() throws {
         let f = try fixture()
         try f.modern(products: [["product-name": "Fixed"]], directories: ["First"])
         try f.write("main.swift", "print(1)")

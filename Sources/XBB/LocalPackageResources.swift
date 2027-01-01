@@ -22,6 +22,7 @@ struct LocalPackageResources: Sendable {
 
 struct PackageInputs {
     let sources: [URL]
+    let headers: [Header]
     let resources: LocalPackageResources?
 
     init(_ target: PackageManifest.Target, in directory: URL, manifest: PackageManifest) throws {
@@ -40,6 +41,8 @@ struct PackageInputs {
         var processed = [URL]()
         var copied = [LocalPackageResources.Copy]()
         var swift = Set<URL>()
+        var clang = Set<URL>()
+        var includes = Set<URL>()
 
         // Asset catalogs, model packages and bundles are handed to a tool
         // intact. Check their contents without flattening or selecting files.
@@ -97,8 +100,12 @@ struct PackageInputs {
                     return
                 }
                 swift.insert(url)
-            } else if ["m", "mm", "c", "cc", "cpp", "s", "cxx", "h", "modulemap"].contains(ext) {
-                throw BuildError("Non-Swift package source: \(path)", result: .unsupported)
+            } else if ["c", "m"].contains(url.pathExtension) {
+                clang.insert(url)
+            } else if url.pathExtension == "h" {
+                includes.insert(url)
+            } else if ["m", "mm", "c", "cc", "cpp", "s", "cxx", "h", "hh", "hpp", "hxx", "modulemap"].contains(ext) {
+                throw BuildError("Unsupported Clang package input: \(path)", result: .unsupported)
             }
         }
 
@@ -123,6 +130,26 @@ struct PackageInputs {
                 try walk(url, resources: false)
             }
         }
+        // Only the flat public include layout maps directly to the existing
+        // static-library header staging and generated Clang module map.
+        if !clang.isEmpty || !includes.isEmpty {
+            let folder = root.appending(path: "include")
+            guard !clang.isEmpty, swift.isEmpty, processed.isEmpty, copied.isEmpty, !includes.isEmpty,
+                manifest.cLanguageStandard == nil, target.sources == nil, target.exclude.isEmpty,
+                target.pluginUsages?.isEmpty != false, target.dependencies.isEmpty,
+                target.publicHeadersPath == nil || target.publicHeadersPath == "include",
+                target.settings.allSatisfy({ $0.tool == "linker" }),
+                includes.allSatisfy({ $0.deletingLastPathComponent().path == folder.path }),
+                clang.allSatisfy({ !$0.path.hasPrefix(folder.path + "/") })
+            else {
+                throw BuildError("Unsupported Clang package layout or settings in \(name)", result: .unsupported)
+            }
+            headers = try includes.sorted { $0.path < $1.path }.map { try Header($0, attributes: ["Public"]) }
+            sources = clang.sorted { $0.path < $1.path }
+            resources = nil
+            return
+        }
+        headers = []
         sources = swift.sorted { $0.path < $1.path }
         guard !sources.isEmpty || !processed.isEmpty || !copied.isEmpty else {
             throw BuildError("No Swift sources or resources in package target \(name)", result: .project)
