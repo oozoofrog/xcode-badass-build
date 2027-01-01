@@ -248,6 +248,10 @@ struct TuningGraph {
                 try consent.require(target.scriptNames.joined(separator: ", "), in: target.name)
             }
             for phase in target.scripts {
+                if target.modernProducts != nil {
+                    inputs.formUnion(try phase.validateResourceInputs(root: base))
+                    continue
+                }
                 var env = target.settings
                 let files = try phase.paths(environment: &env, directory: base)
                 inputs.formUnion(files.inputs.filter { target.stablePath($0.path) == $0.path })

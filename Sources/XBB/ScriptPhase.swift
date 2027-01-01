@@ -71,6 +71,63 @@ struct ScriptPhase: Sendable {
         else { throw ProjectError.unsupported("Custom shell phase settings in \(name)") }
     }
 
+    private static let resourceOutput = "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/"
+    private static let sourceInput = "$(SRCROOT)/"
+
+    /// JSON projects can declare a resource generator before compilation.
+    /// Its final products are direct children of the staged resource directory.
+    init(resourceGenerator phase: [String: Any], name: String) throws {
+        let allowed = ["kind", "name", "shell", "script", "log-environment-variables", "input-paths", "output-paths"]
+        let script = phase["script"] as? String ?? (phase["script"] as? [String])?.joined(separator: "\n")
+        let error = ProjectError.unsupported("Script phase \(name) requires declared resource inputs and outputs")
+        guard phase.keys.allSatisfy(allowed.contains), phase["shell"] as? String == "/bin/sh",
+            let script, !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let inputs = phase["input-paths"] as? [String], !inputs.isEmpty,
+            let outputs = phase["output-paths"] as? [String],
+            outputs.contains(where: { $0.hasPrefix(Self.resourceOutput) }),
+            Set(outputs.map { $0.lowercased() }).count == outputs.count
+        else { throw error }
+        for path in outputs {
+            let resource = path.hasPrefix(Self.resourceOutput)
+            let prefix = resource ? Self.resourceOutput : "$(DERIVED_FILE_DIR)/"
+            let file = String(path.dropFirst(prefix.count))
+            guard path.hasPrefix(prefix), file.wholeMatch(of: /[A-Za-z0-9_][A-Za-z0-9_. -]*/) != nil,
+                !resource || ["mlmodelc", "json", "txt", "dat", "bin"].contains((file as NSString).pathExtension)
+            else { throw error }
+        }
+        self.id = "resource-generator"
+        self.name = name
+        self.body = script
+        self.shell = "/bin/sh"
+        self.inputs = inputs
+        self.outputs = outputs
+        self.inputLists = []
+        self.outputLists = []
+        self.post = false
+        self.always = false
+    }
+
+    @discardableResult
+    func validateResourceInputs(root: URL) throws -> [URL] {
+        let base = root.resolvingSymlinksInPath()
+        return try inputs.map { path in
+            let relative = String(path.dropFirst(Self.sourceInput.count))
+            let file = base.appending(path: relative)
+            guard path.hasPrefix(Self.sourceInput), !relative.contains("$"), !relative.contains("\0"),
+                !relative.split(separator: "/", omittingEmptySubsequences: false)
+                    .contains(where: { $0.isEmpty || $0 == ".." || $0 == "." }),
+                file.resolvingSymlinksInPath().path.hasPrefix(base.path + "/"),
+                (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            else { throw ProjectError.unsupported("Expected a project file for script input \(path)") }
+            // Keep paths relative to the same spelling of the root used by the tuning graph.
+            return root.appending(path: relative)
+        }
+    }
+
+    var generatedNames: [String] {
+        outputs.filter { $0.hasPrefix(Self.resourceOutput) }.map { String($0.dropFirst(Self.resourceOutput.count)) }
+    }
+
     static func configure(_ settings: inout [String: String], root: URL) {
         let derived = root.appending(path: "DerivedSources").path
         let build = root.appending(path: "Build")
@@ -272,6 +329,51 @@ extension Compiler {
         return result
     }
 
+    func generateResources() throws -> [URL] {
+        let environment = scriptEnvironment(product: nil)
+        let root = work.appending(path: "generation").standardizedFileURL
+        guard let build = environment["TARGET_BUILD_DIR"],
+            let subpath = environment["UNLOCALIZED_RESOURCES_FOLDER_PATH"],
+            environment["TARGET_TEMP_DIR"] == root.path,
+            environment["DERIVED_FILE_DIR"] == root.appending(path: "DerivedSources").path,
+            URL(fileURLWithPath: build).standardizedFileURL.deletingLastPathComponent().path
+                == root.appending(path: "Build").path,
+            subpath == wrapper || subpath == wrapper + "/Contents/Resources"
+        else { throw ProjectError.unsupported("Resource directory for script in \(target.name)") }
+        let directory = URL(fileURLWithPath: build).appending(path: subpath)
+        let resources = target.scripts.flatMap(\.generatedNames).map { directory.appending(path: $0) }
+        try runScripts()
+        // Validation is part of the script result. A rejected generation must
+        // not leave a stamp that can skip the next invocation.
+        var accepted = false
+        defer {
+            if !accepted { try? FileManager.default.removeItem(at: root) }
+        }
+        // Only declared resources will be packaged. Refuse untracked side
+        // effects in the staged products, including on a cache hit.
+        func check(_ folder: URL, names: Set<String>) throws {
+            let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            if let extra = files.first(where: { !names.contains($0) }) {
+                throw BuildError("Undeclared script output \(extra) in \(target.name)", result: .script)
+            }
+        }
+        var parent = URL(fileURLWithPath: build)
+        for name in subpath.components(separatedBy: "/") {
+            try check(parent, names: [name])
+            parent.append(path: name)
+        }
+        try check(directory, names: Set(resources.map(\.lastPathComponent)))
+        for resource in resources {
+            let properties = try? resource.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            guard
+                resource.pathExtension == "mlmodelc"
+                    ? properties?.isDirectory == true : properties?.isRegularFile == true
+            else { throw BuildError("Missing generated resource \(resource.lastPathComponent)", result: .script) }
+        }
+        accepted = true
+        return resources
+    }
+
     func runScripts(product: URL? = nil) throws {
         var staged = Set<URL>()
         var produced = Set<String>()
@@ -327,6 +429,12 @@ extension Compiler {
                 continue
             }
             if FileManager.default.fileExists(atPath: stamp.path) { try FileManager.default.removeItem(at: stamp) }
+            if target.modernProducts != nil {
+                // A previous run must not satisfy an output omitted by this one.
+                try resetDirectory(dir.appending(path: "DerivedSources"))
+                try resetDirectory(dir.appending(path: "Build"))
+                for output in files.outputs { try mkdir(output.deletingLastPathComponent()) }
+            }
             try Data(phase.body.utf8).write(to: script, options: .atomic)
             print("[script] \(target.name) \(phase.name)")
             do {
@@ -336,6 +444,8 @@ extension Compiler {
             }
             if let input, (try? fingerprint(files.inputs)) == input, let output = try? fingerprint(files.outputs) {
                 try Record(input: token, output: output).write(to: stamp)
+            } else if target.modernProducts != nil {
+                throw BuildError("Missing output or changed input for script \(phase.name)", result: .script)
             }
         }
     }

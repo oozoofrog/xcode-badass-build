@@ -6,7 +6,7 @@ func buildModern(
     _ options: Options, graph: TuningGraph, libraries: [String: [Artifact]], base: URL, state: URL, output: URL
 ) async throws -> URL {
     let targets = graph.targets.filter(\.isApp)
-    for target in targets where !target.modernScripts.isEmpty {
+    for target in targets where !target.modernScripts.isEmpty || !target.scripts.isEmpty {
         try options.scriptConsent.require(target.scriptNames.joined(separator: ", "), in: target.name)
     }
     let root = targets.last!
@@ -31,6 +31,9 @@ func buildModern(
         settings["SDK_NAME"] = sdk.rawValue + platform.version
         settings["SDK_VERSION"] = platform.version
         settings["XCODE_PRODUCT_BUILD_VERSION"] = buildVersion
+        if !target.scripts.isEmpty {
+            ScriptPhase.configure(&settings, root: work.appending(path: "generation"))
+        }
         if !target.isFramework && !target.isHostTool { settings["XBB_INTENTS"] = "YES" }
         settings["RH_HOST_EVIDENCE_SHA256"] = ProcessInfo.processInfo.environment["RH_HOST_EVIDENCE_SHA256"] ?? ""
         if let path = settings["CODE_SIGN_ENTITLEMENTS"], !path.isEmpty {
@@ -80,6 +83,10 @@ func buildModern(
         compiler.importOnlyLibraries = importOnly
         compiler.importedFrameworks = visible.sorted { $0.path < $1.path }
         compiler.frameworkSignatures = signatures
+        if !target.scripts.isEmpty {
+            let generated = try compiler.generateResources()
+            compiler.target.resources += generated
+        }
         if target.isFramework || target.isHostTool {
             let directory = work.appending(path: "products")
             try mkdir(directory)

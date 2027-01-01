@@ -112,6 +112,7 @@ struct PackageManifest: Decodable {
         }
         let type, name: String
         let path: String?
+        let url, checksum: String?
         let publicHeadersPath: String?
         let sources: [String]?
         let exclude: [String]

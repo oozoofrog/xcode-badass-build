@@ -218,6 +218,13 @@ struct ModernProject {
                 throw ProjectError.unsupported("Xcode extensions require a macOS destination")
             }
             context?.sdk = SDK(rawValue: settings["PLATFORM_NAME"] ?? "")
+            if let script = phases.generator {
+                context?.stage = .script
+                guard type == "application", phases.names.contains("resources"), phases.scripts.isEmpty,
+                    ["NO", "0", "false", ""].contains(settings["ENABLE_USER_SCRIPT_SANDBOXING"] ?? "")
+                else { throw ProjectError.unsupported("Resource script \(script.name) in \(name)") }
+                try script.validateResourceInputs(root: root)
+            }
             var inputs = Inputs()
             for (file, path) in entries {
                 context?.stage = .sources
@@ -285,6 +292,12 @@ struct ModernProject {
                     }
                 }
             }
+            if let generator = phases.generator {
+                let names = Set(generator.generatedNames.map { $0.lowercased() })
+                if inputs.resources.contains(where: { names.contains($0.lastPathComponent.lowercased()) }) {
+                    throw ProjectError.invalid("Duplicate generated resource in \(name)")
+                }
+            }
             context?.stage = .dependencies
             for dependency in dependencies {
                 if named[dependency]?["kind"] as? String == "aggregate", let aggregate = named[dependency] {
@@ -292,7 +305,8 @@ struct ModernProject {
                     let nested = try targetDependencies(aggregate, in: dependency, consent: consent)
                     let aggregatePhases = try phaseSettings(aggregate, consent: consent, context: context)
                     context?.stage = .dependencies
-                    guard aggregatePhases.scripts == [.lint], aggregatePhases.names.isEmpty,
+                    guard aggregatePhases.scripts == [.lint], aggregatePhases.generator == nil,
+                        aggregatePhases.names.isEmpty,
                         nested.targets.isEmpty, nested.packages.isEmpty
                     else {
                         throw ProjectError.unsupported("Aggregate dependency \(dependency)")
@@ -317,7 +331,8 @@ struct ModernProject {
                 BuildTarget(
                     name: name, settings: settings, sources: inputs.sources.sorted { $0.path < $1.path },
                     resources: inputs.resources.sorted { $0.path < $1.path }, copies: inputs.copies,
-                    frameworks: inputs.frameworks, modernScripts: phases.scripts, modernProducts: inputs.products,
+                    frameworks: inputs.frameworks, scripts: phases.generator.map { [$0] } ?? [],
+                    modernScripts: phases.scripts, modernProducts: inputs.products,
                     dependencies: inputs.products.dependencies, packages: packages, isApp: true,
                     isHostTool: type == "tool", isXcodeExtension: type == "xcode-extension"))
             visiting.remove(name)
@@ -373,23 +388,33 @@ struct ModernProject {
             if member["package"] != nil && package?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 throw ProjectError.invalid("Invalid package qualifier for \(product)")
             }
-            let source = remote.first {
-                guard let package, let location = $0["repository"] as? String else { return false }
-                return RemotePackage(location: location).identity == package.lowercased()
-            }
-            var reference: LocalProduct
-            if let source, let location = source["repository"] as? String {
+            let repositories = try remote.compactMap { source -> RemotePackage? in
+                guard let location = source["repository"] as? String, !location.isEmpty else {
+                    throw ProjectError.invalid("Missing remote Swift package repository in \(name)")
+                }
+                let identity = RemotePackage(location: location).identity
+                if let package, identity != package.lowercased() { return nil }
+                if local.contains(where: { $0.lastPathComponent.lowercased() == identity }) {
+                    throw ProjectError.invalid("Ambiguous local and remote Swift package \(identity) in \(name)")
+                }
                 guard let fields = source["version"] as? [String: String] else {
                     throw ProjectError.invalid("Missing version requirement of \(location)")
                 }
                 let requirement = try RemotePackage.requirement(fields, of: location)
-                reference = LocalProduct(
-                    remotes: [RemotePackage(location: location, requirement: requirement)], product: product)
-                reference.buildTool = plugin
-            } else {
-                guard !plugin else { throw ProjectError.unsupported("Expected a remote SwiftLint plugin") }
-                reference = LocalProduct(candidates: local, product: product, package: package)
+                return RemotePackage(location: location, requirement: requirement)
             }
+            if plugin && repositories.count != 1 {
+                throw ProjectError.unsupported("Expected a remote SwiftLint plugin")
+            }
+            if let package, repositories.count > 1 {
+                throw ProjectError.invalid("Ambiguous Swift package \(package) in \(name)")
+            }
+            let qualifiedRemote = package != nil && !repositories.isEmpty
+            var reference = LocalProduct(
+                candidates: qualifiedRemote ? [] : local, remotes: repositories, product: product,
+                package: qualifiedRemote ? nil : package)
+            reference.checkRemoteOwners = package == nil && !repositories.isEmpty && !local.isEmpty
+            reference.buildTool = plugin
             if !packages.contains(reference) { packages.append(reference) }
         }
         return (targets, packages)
@@ -451,11 +476,12 @@ struct ModernProject {
     }
 
     private func phaseSettings(_ target: Object, consent: ScriptConsent, context: PlanContext?) throws
-        -> (names: Set<String>, scripts: [Script], copies: [String: ModernCopyPhase])
+        -> (names: Set<String>, scripts: [Script], copies: [String: ModernCopyPhase], generator: ScriptPhase?)
     {
         var names: Set<String> = []
         var scripts: [Script] = []
         var copies: [String: ModernCopyPhase] = [:]
+        var generator: ScriptPhase?
         for raw in target["build-phases"] as? [Any] ?? [] {
             if let phase = raw as? String, ["compile-sources", "frameworks", "resources", "headers"].contains(phase) {
                 guard names.insert(phase).inserted else { throw ProjectError.invalid("Duplicate phase \(phase)") }
@@ -490,12 +516,16 @@ struct ModernProject {
                     "Embed Internal Build Provenance", #""${PROJECT_DIR}/Scripts/embed_internal_build_provenance.sh""#
                 ):
                     scripts.append(.provenance)
-                default: throw ProjectError.unsupported("Script phase \(name) in \(target["name"] ?? "")")
+                default:
+                    guard generator == nil, names.isEmpty, scripts.isEmpty,
+                        target["product-type"] as? String == "application"
+                    else { throw ProjectError.unsupported("Script phase \(name) in \(target["name"] ?? "")") }
+                    generator = try ScriptPhase(resourceGenerator: phase, name: name)
                 }
             default: throw ProjectError.unsupported("Build phase \(name)")
             }
         }
-        return (names, scripts, copies)
+        return (names, scripts, copies, generator)
     }
 
     private struct Inputs {

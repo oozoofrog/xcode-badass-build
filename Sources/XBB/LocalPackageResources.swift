@@ -136,7 +136,10 @@ struct PackageInputs {
             let folder = root.appending(path: "include")
             guard !clang.isEmpty, swift.isEmpty, processed.isEmpty, copied.isEmpty, !includes.isEmpty,
                 manifest.cLanguageStandard == nil, target.sources == nil, target.exclude.isEmpty,
-                target.pluginUsages?.isEmpty != false, target.dependencies.isEmpty,
+                target.pluginUsages?.isEmpty != false,
+                target.dependencies.allSatisfy({ edge in
+                    edge.kind != .product && manifest.targets.contains { $0.name == edge.name && $0.type == "binary" }
+                }),
                 target.publicHeadersPath == nil || target.publicHeadersPath == "include",
                 target.settings.allSatisfy({ $0.tool == "linker" }),
                 includes.allSatisfy({ $0.deletingLastPathComponent().path == folder.path }),

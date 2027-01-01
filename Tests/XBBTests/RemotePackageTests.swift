@@ -33,19 +33,24 @@ final class RemotePackageTests: XCTestCase {
             return try git.run(["rev-parse", "HEAD"])
         }
 
-        func app(version: [String: String], repository: String? = nil) throws {
+        func app(
+            version: [String: String], repository: String? = nil, local: String? = nil,
+            members: [[String: String]] = [["product-name": "Online", "package": "Online"]]
+        ) throws {
             let online = root.appending(path: "Repositories/Online").absoluteString
+            var packages: [[String: Any]] = [
+                ["kind": "remote", "repository": repository ?? online, "version": version]
+            ]
+            if let local { packages.append(["kind": "local", "path": local]) }
             let document: [String: Any] = [
                 "configurations": ["Debug", "Release"],
-                "packages": [
-                    ["kind": "remote", "repository": repository ?? online, "version": version]
-                ],
+                "packages": packages,
                 "files": [["path": "main.swift", "target-membership": ["Client/compile-sources"]]],
                 "targets": [
                     [
                         "name": "Client", "product-type": "application", "product": "Products/Client.app",
                         "build-phases": ["compile-sources", "frameworks"],
-                        "package-product-members": [["product-name": "Online", "package": "Online"]],
+                        "package-product-members": members,
                     ]
                 ],
                 "build-settings": [
@@ -264,13 +269,51 @@ final class RemotePackageTests: XCTestCase {
         XCTAssertNotEqual(RemotePackage.repository("file:///One/Kit"), RemotePackage.repository("file:///one/Kit"))
     }
 
+    func testUnqualifiedProductsRequireOneOwnerAcrossLocalAndPinnedPackages() throws {
+        let f = try fixture()
+        let revision = try f.commit(
+            "Online", manifest: shared.replacingOccurrences(of: "Shared", with: "Online"),
+            source: "public func answer() -> Int { 42 }")
+        try f.app(
+            version: ["revision": revision], local: "Kit",
+            members: [["product-name": "Online"], ["product-name": "Shared"]])
+        let header = "// swift-tools-version: 6.0\nimport PackageDescription\n"
+        try f.write("Kit/Package.swift", header + shared)
+        try f.write("Kit/Sources/Shared/Source.swift", "public let base = 1")
+        let flags = ["--preflight", "--evaluate-packages"]
+        func inspect() throws -> WorkspacePreflight {
+            try WorkspacePreflight.inspect(f.options("inspect", flags: flags))
+        }
+        let unpinned = try inspect()
+        XCTAssertFalse(unpinned.ready)
+        XCTAssertTrue(unpinned.checks.first?.detail?.contains("Package.resolved") == true, unpinned.review)
+        try f.pin(["Online": ["revision": revision]])
+        let ready = try inspect()
+        XCTAssertTrue(ready.ready, ready.review)
+        try f.write(
+            "Kit/Package.swift",
+            header
+                + shared.replacingOccurrences(
+                    of: "products: [", with: #"products: [.library(name: "Online", targets: ["Shared"]),"#))
+        let conflict = try inspect()
+        XCTAssertFalse(conflict.ready)
+        XCTAssertTrue(conflict.checks.first?.detail?.contains("Ambiguous owners") == true, conflict.review)
+    }
+
+    func testLocalAndRemoteDeclarationsWithOneIdentityAreAmbiguous() throws {
+        let f = try fixture()
+        for member in [["product-name": "Online"], ["product-name": "Online", "package": "Online"]] {
+            try f.app(version: ["version": "1.0.0"], local: "Online", members: [member])
+            let check = try WorkspacePreflight.inspect(
+                f.options("inspect", flags: ["--preflight", "--evaluate-packages"]))
+            XCTAssertFalse(check.ready)
+            XCTAssertTrue(check.checks.first?.detail?.contains("Ambiguous local and remote") == true, check.review)
+        }
+    }
+
     func testAnUnusedRemoteDependencyNeedsNoPin() throws {
         let f = try fixture()
-        try f.app(version: ["version": "1.2.0"])
-        var text = try String(contentsOf: f.project.appending(path: "project.xcproj"), encoding: .utf8)
-        text = text.replacingOccurrences(of: #""package":"Online""#, with: #""package":"Kit""#)
-            .replacingOccurrences(of: #""packages":["#, with: #""packages":[{"kind":"local","path":"Kit"},"#)
-        try f.write("App.xcodeproj/project.xcproj", text)
+        try f.app(version: ["version": "1.2.0"], local: "Kit", members: [["product-name": "Online", "package": "Kit"]])
         try f.write(
             "Kit/Package.swift",
             """

@@ -149,9 +149,12 @@ extension Compiler {
     func bundleKey(_ built: PreparedBundle, products: [String: URL], inputs: [URL]) throws -> String {
         let copies = target.modernProducts?.copies ?? []
         let plist = [bundle(at: template).sourcePlist].compactMap { $0 }
+        // The linked executable already covers the archive. Only these
+        // metadata files are copied into the resource framework.
+        let metadata = binaryLinks.flatMap(\.packageResourceFiles)
         return try digest([
             built.code.signature, built.resourceKey, built.resources.output, String(describing: copies),
-            fingerprint(copies.compactMap { products[$0.name] } + inputs + plist, links: true),
+            fingerprint(copies.compactMap { products[$0.name] } + inputs + plist + metadata, links: true),
         ])
     }
 
@@ -159,6 +162,9 @@ extension Compiler {
         let mac = tools.sdk == .macosx
         let contents = mac ? app.appending(path: "Contents") : app
         let builder = bundle(at: app)
+        for slice in binaryLinks {
+            try installPackageResources(slice, in: contents)
+        }
         for copy in target.modernProducts?.copies ?? [] {
             guard let source = products[copy.name] else { throw BuildError("Missing embedded product \(copy.name)") }
             let folder: String

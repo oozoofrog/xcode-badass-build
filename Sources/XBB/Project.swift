@@ -114,6 +114,7 @@ struct LocalProduct: Hashable, Sendable {
     let product: String
     let package: String?
     var buildTool = false
+    var checkRemoteOwners = false
 
     init(directory: URL, product: String) {
         self.init(candidates: [directory], product: product)

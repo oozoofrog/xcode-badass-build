@@ -81,6 +81,7 @@ final class LocalPackages {
         var origins = [String: Module]()
         var done = [Module: String]()
         var visiting = Set<Module>()
+        var binaryTargets = [Module: BinarySlice]()
         let debug = options.configuration == "Debug"
 
         func manifest(at directory: URL) throws -> PackageManifest {
@@ -141,11 +142,17 @@ final class LocalPackages {
                     return value.products.contains { $0.name == reference.product }
                 }
             }
-            // An unused remote dependency of a local package needs no pin.
+            // An unqualified project member must identify one product across all
+            // declared packages. A local manifest can have unused remote test dependencies.
             var matches = try packages(in: reference.candidates)
-            if matches.isEmpty { matches = try packages(in: reference.remotes.map(remotes.checkout)) }
+            if matches.isEmpty || reference.checkRemoteOwners {
+                matches += try packages(in: reference.remotes.map(remotes.checkout))
+            }
             guard let directory = matches.first, matches.count == 1 else {
-                let reason = matches.isEmpty ? "No local owner" : "Ambiguous local owners"
+                let reason =
+                    reference.remotes.isEmpty
+                    ? (matches.isEmpty ? "No local owner" : "Ambiguous local owners")
+                    : (matches.isEmpty ? "No owner" : "Ambiguous owners")
                 let paths = matches.map(\.path).joined(separator: ", ")
                 throw BuildError(
                     "\(reason) for Swift package product \(reference.product)" + (paths.isEmpty ? "" : ": " + paths),
@@ -186,6 +193,7 @@ final class LocalPackages {
                 throw BuildError("Expected a regular Swift library target: \(name)", result: .unsupported)
             }
             var dependencies = [String]()
+            var binaries = [BinarySlice]()
             for edge in target.dependencies {
                 guard try edge.condition?.matches(sdk.packagePlatform, debug: debug) != false else { continue }
                 guard edge.aliases == nil else {
@@ -194,7 +202,25 @@ final class LocalPackages {
                 let resolved: [String]
                 if edge.kind == .target || (edge.kind == .byName && manifest.targets.contains { $0.name == edge.name })
                 {
-                    resolved = [try visit(Module(directory: directory, name: edge.name, destination: destination))]
+                    let child = Module(directory: directory, name: edge.name, destination: destination)
+                    if let binary = manifest.targets.first(where: { $0.name == edge.name && $0.type == "binary" }) {
+                        guard debug, sdk == .iphonesimulator, targets.count == 1, let app = targets.first,
+                            app.modernProducts != nil, app.reportKind == "app"
+                        else { throw ProjectError.unsupported("SwiftPM binary target \(edge.name) in \(name)") }
+                        if binaryTargets[child] == nil {
+                            let slice = try binary.staticFramework(in: directory, scratch: scratch, runner: runner)
+                            guard
+                                !binaryTargets.values.contains(where: {
+                                    $0.library.lastPathComponent.lowercased()
+                                        == slice.library.lastPathComponent.lowercased()
+                                })
+                            else { throw ProjectError.unsupported("Ambiguous package framework \(edge.name)") }
+                            binaryTargets[child] = slice
+                        }
+                        if let slice = binaryTargets[child], !binaries.contains(slice) { binaries.append(slice) }
+                        continue
+                    }
+                    resolved = [try visit(child)]
                 } else {
                     let sources = manifest.dependencies.flatMap(\.sources).filter { package in
                         guard let qualifier = edge.package?.lowercased() else { return true }
@@ -276,7 +302,8 @@ final class LocalPackages {
                     name: id, settings: settings.values, sources: inputs.sources,
                     resources: inputs.resources?.inputs ?? [],
                     packageResources: inputs.resources, packageManifest: directory.appending(path: "Package.swift"),
-                    frameworks: settings.frameworks, sdkLibraries: settings.libraries, linkage: linkage,
+                    frameworks: settings.frameworks, sdkLibraries: settings.libraries, binaryLinks: binaries,
+                    linkage: linkage,
                     swiftLint: plugin, headers: inputs.headers, dependencies: dependencies, packages: [], isApp: false))
             done[module] = id
             return id
