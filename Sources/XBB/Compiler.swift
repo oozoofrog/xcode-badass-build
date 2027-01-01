@@ -89,26 +89,40 @@ struct Compiler {
         return (arguments, selfContained)
     }
 
-    // Keep -lc++ on the command line. Only trust a previous link to the SDK
-    // stub while none of the linker's earlier candidates has appeared.
-    static func linkedSDKCxx(_ data: Data, output: URL, sdk: String) -> Bool {
-        let stub = sdk + "/usr/lib/libc++.tbd"
-        let real = URL(fileURLWithPath: stub).resolvingSymlinksInPath()
+    // Keep the original link flags. A recorded SDK link is reusable only
+    // while no earlier candidate in ld's search has appeared.
+    static func linkedSDKStub(_ link: SDKLink, _ data: Data, output: URL, sdk: String) -> Bool {
         let root = URL(fileURLWithPath: sdk).resolvingSymlinksInPath()
-        func runtime(_ path: String) -> Bool {
-            path.split(separator: "/").last?.hasPrefix("libc++.") == true
+        let directory: String
+        let stub: String
+        let matches: (String) -> Bool
+        switch link {
+        case .library("c++"):
+            directory = "/usr/lib/"
+            stub = sdk + directory + "libc++.tbd"
+            matches = { $0.split(separator: "/").last?.hasPrefix("libc++.") == true }
+        case .library: return false
+        case .framework(let name):
+            guard name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { return false }
+            let bundle = name + ".framework"
+            directory = "/System/Library/Frameworks/" + bundle + "/"
+            stub = sdk + directory + name + ".tbd"
+            matches = { path in
+                path.split(separator: "/").contains { $0.caseInsensitiveCompare(bundle) == .orderedSame }
+            }
         }
-        guard real.path.hasPrefix(root.path + "/usr/lib/"),
+        let real = URL(fileURLWithPath: stub).resolvingSymlinksInPath()
+        guard real.path.hasPrefix(root.path + directory),
             (try? real.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
             let inputs = linkerInputs(
                 data, output: output,
                 allowMissing: { path in
-                    guard runtime(path) else { return true }
+                    guard matches(path) else { return true }
                     var info = stat()
                     return lstat(path, &info) == -1 && errno == ENOENT
                 })
         else { return false }
-        return inputs.filter(runtime) == [stub]
+        return inputs.filter(matches) == [stub]
     }
 
     static func selfContainedBridge(_ text: String) -> Bool {
@@ -532,11 +546,26 @@ struct Compiler {
         let compilePlan = try library.map { try digest([plan, $0.key]) } ?? plan
         let key = try digest([compilePlan] + inputs.prefix(canRelink ? swift.count : inputs.count))
         let paths = [dir]
+        // With a single explicit SDK framework, reuse only a complete, unchanged
+        // whole-module result. Keep the driver graph and relinking disabled.
+        let sdkFramework =
+            flags.count == 2 && flags[0] == "-framework" && linksIntents && whole && other.isEmpty
+            && options.command == .build && options.configuration == "Debug" && tools.sdk == .iphonesimulator
+            && (target.reportKind == "app" || target.reportKind == "extension") && !target.isXcodeExtension
+            && bridgeKey == "" && frameworkPaths.isEmpty && binaries.isEmpty && binaryLinks.isEmpty
+            && linkedStaticFrameworks.isEmpty && plugins.isEmpty && target.headers.isEmpty
+            && moduleLibraries.allSatisfy({ $0.module != nil && $0.headers == nil })
+            && Self.selfContainedSwiftFlags(extraSwift) && !external.contains { !(settings[$0] ?? "").isEmpty }
+            && Toolchain.searchEnvironment.allSatisfy { (ProcessInfo.processInfo.environment[$0] ?? "").isEmpty }
+        func verifiedSDKLink() -> Bool {
+            guard sdkCxx || sdkFramework else { return true }
+            guard let data = try? Data(contentsOf: dependencies) else { return false }
+            let link: SDKLink = sdkCxx ? .library("c++") : .framework(flags[1])
+            return Self.linkedSDKStub(link, data, output: binary, sdk: tools.root)
+        }
         let healthy =
-            (cacheable || library != nil) && previous != nil && (try? fingerprint(paths)) == previous?.output
-            && (!sdkCxx
-                || (try? Data(contentsOf: dependencies)).map { Self.linkedSDKCxx($0, output: binary, sdk: tools.root) }
-                    == true)
+            (cacheable || library != nil || sdkFramework) && previous != nil
+            && (try? fingerprint(paths)) == previous?.output && verifiedSDKLink()
         let sameCompilation = healthy && previous?.input == key
         if sameCompilation, let previous, previous.linkKey == (try linkKey()) {
             if let library, library != swiftArchive() {

@@ -195,11 +195,11 @@ final class SwiftArchiveTests: XCTestCase {
             let files = inputs.map { "\u{10}\($0.path)\0" }.joined()
             let search = missing.map { "\u{11}\($0.path)\0" } ?? ""
             let bytes = Data("\0@(#)PROGRAM:ld test\0\(files)\(search)@\(output.path)\0".utf8)
-            return Compiler.linkedSDKCxx(bytes, output: output, sdk: sdk.path)
+            return Compiler.linkedSDKStub(.library("c++"), bytes, output: output, sdk: sdk.path)
         }
         XCTAssertTrue(proof([stub], missing: earlier))
         XCTAssertFalse(proof([versioned]))
-        XCTAssertFalse(Compiler.linkedSDKCxx(Data(), output: output, sdk: sdk.path))
+        XCTAssertFalse(Compiler.linkedSDKStub(.library("c++"), Data(), output: output, sdk: sdk.path))
         try Data().write(to: earlier)
         XCTAssertFalse(proof([stub], missing: earlier))
         XCTAssertFalse(proof([stub, earlier]))
@@ -207,6 +207,90 @@ final class SwiftArchiveTests: XCTestCase {
         try FileManager.default.removeItem(at: stub)
         try FileManager.default.createSymbolicLink(at: stub, withDestinationURL: earlier)
         XCTAssertFalse(proof([stub]))
+    }
+
+    func testFrameworkProofRejectsShadowedSDKFrameworksAndInvalidLinkRecords() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sdk = root.appending(path: "Platform.sdk")
+        let framework = sdk.appending(path: "System/Library/Frameworks/Example.framework")
+        try mkdir(framework)
+        let stub = framework.appending(path: "Example.tbd")
+        let shadow = root.appending(path: "example.framework/Example")
+        let output = root.appending(path: "app")
+        try Data().write(to: stub)
+        func proof(_ inputs: [URL], missing: URL? = nil, name: String = "Example") -> Bool {
+            let files = inputs.map { "\u{10}\($0.path)\0" }.joined()
+            let search = missing.map { "\u{11}\($0.path)\0" } ?? ""
+            let bytes = Data("\0@(#)PROGRAM:ld test\0\(files)\(search)@\(output.path)\0".utf8)
+            return Compiler.linkedSDKStub(.framework(name), bytes, output: output, sdk: sdk.path)
+        }
+        XCTAssertTrue(proof([stub], missing: shadow))
+        XCTAssertFalse(proof([]))
+        XCTAssertFalse(proof([stub, stub]))
+        XCTAssertFalse(proof([stub], name: "../Example"))
+        XCTAssertFalse(Compiler.linkedSDKStub(.framework("Example"), Data(), output: output, sdk: sdk.path))
+        try mkdir(shadow.deletingLastPathComponent())
+        try Data().write(to: shadow)
+        XCTAssertFalse(proof([shadow]))
+        XCTAssertFalse(proof([stub, shadow]))
+        XCTAssertFalse(proof([stub], missing: shadow))
+        try FileManager.default.removeItem(at: stub)
+        try FileManager.default.createSymbolicLink(at: stub, withDestinationURL: shadow)
+        XCTAssertFalse(proof([stub]))
+    }
+
+    @MainActor func testUnchangedExtensionWithExplicitSDKFrameworkStillTracksSourceAndSearchPaths() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appending(path: "Client.xcodeproj")
+        try mkdir(project)
+        let file = project.appending(path: "project.xcproj")
+        let text = """
+            {"configurations":["Debug"],"build-settings":{
+               "SDKROOT":"iphoneos","IPHONEOS_DEPLOYMENT_TARGET":"17.0","SWIFT_VERSION":"6",
+               "PRODUCT_BUNDLE_IDENTIFIER":"org.example.$(TARGET_NAME)"},
+             "files":[{"path":"main.swift","target-membership":["Client/compile-sources"]},
+                      {"path":"Child.swift","target-membership":["Child/compile-sources"]},
+                      {"path":"<PRODUCTS>/Child.appex","target-membership":[
+                        {"build-phase":"Client/copy/Extensions","code-sign-on-copy":true}]}],
+             "targets":[{"name":"Client","product":"Products/Client.app","product-type":"application",
+               "build-phases":["compile-sources",{"kind":"copy","name":"Extensions","bundle-base-path":"plugins-directory"}]},
+              {"name":"Child","product":"Products/Child.appex","product-type":"app-extension",
+               "build-phases":["compile-sources","frameworks"],"build-settings":{
+                "PRODUCT_BUNDLE_IDENTIFIER":"org.example.Client.Child","OTHER_LDFLAGS":["-framework","UserNotificationsUI"]}}]}
+            """
+        try Data(text.utf8).write(to: file)
+        try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
+        let runner = Runner(directory: root, verbose: false)
+        let args = [
+            "build", "--project", project.path, "--target", "Client", "--sdk", "iphonesimulator",
+            "--build-dir", root.appending(path: "out").path, "--no-profile",
+        ]
+        func run(_ marker: String, reuse: Bool) async throws {
+            let trace = BuildTrace(["Client", "Child"])
+            var options = try Options(args)
+            options.trace = trace
+            let app = try await build(options)
+            try runner.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+            let image = app.appending(path: "PlugIns/Child.appex/Child")
+            let loaded = try runner.execute("/usr/bin/xcrun", ["otool", "-L", image.path], capture: true)
+            XCTAssertTrue(loaded.contains("/System/Library/Frameworks/UserNotificationsUI.framework/"))
+            XCTAssertNotNil(try Data(contentsOf: image).range(of: Data(marker.utf8)))
+            let event = try XCTUnwrap(trace.snapshot().1.first { $0.target == trace.id(for: "Child") })
+            XCTAssertEqual(event.reason, reuse ? "unchanged" : "external-inputs")
+        }
+        for marker in ["FirstProbe", "OtherProbe"] {
+            try Data("import Foundation\npublic class Child: NSObject { public let name = \"\(marker)\" }".utf8)
+                .write(to: root.appending(path: "Child.swift"))
+            try await run(marker, reuse: false)
+            try await run(marker, reuse: true)
+        }
+        let custom = text.replacingOccurrences(
+            of: #""OTHER_LDFLAGS""#, with: #""FRAMEWORK_SEARCH_PATHS":["$(SRCROOT)"],"OTHER_LDFLAGS""#)
+        try Data(custom.utf8).write(to: file)
+        try await run("OtherProbe", reuse: false)
+        try await run("OtherProbe", reuse: false)
     }
 
     @MainActor func testSDKCxxRuntimeKeepsBridgeDependenciesAndRejectsExtraSearchPaths() async throws {
