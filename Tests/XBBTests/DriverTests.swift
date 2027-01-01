@@ -55,7 +55,16 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(Compiler.linkerFlags(["-ObjC"], swift: true).arguments, ["-Xlinker", "-ObjC"])
         XCTAssertEqual(Compiler.linkerFlags(["-ObjC"], swift: false).arguments, ["-ObjC"])
         XCTAssertEqual(Compiler.linkerFlags(["-Xlinker", "-ObjC"], swift: true).arguments, ["-Xlinker", "-ObjC"])
+        let export = Compiler.linkerFlags(["-Wl,-export_dynamic"], swift: true)
+        XCTAssertEqual(export.arguments, ["-Xclang-linker", "-Wl,-export_dynamic"])
+        XCTAssertTrue(export.selfContained)
+        let file = "-Wl,-force_load,/path with spaces/Support.a"
+        let list = Compiler.linkerFlags([file, "-ObjC"], swift: true)
+        XCTAssertEqual(list.arguments, ["-Xclang-linker", file, "-Xlinker", "-ObjC"])
+        XCTAssertFalse(list.selfContained)
+        XCTAssertEqual(Compiler.linkerFlags([file], swift: false).arguments, [file])
         for other in [
+            ["-Xclang-linker", "-Wl,-export_dynamic"],
             ["-Xlinker"], ["-Xlinker", "-fprofile-instr-generate"], ["-Xclang-linker", "-fprofile-instr-generate"],
             ["-lOther"], ["@args"],
         ] {

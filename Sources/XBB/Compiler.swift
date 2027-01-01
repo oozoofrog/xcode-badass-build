@@ -58,7 +58,7 @@ struct Artifact {
 
 struct Compiler {
     // OTHER_LDFLAGS is a Clang command line. Swift accepts -Xlinker itself,
-    // but the instrumentation option belongs to the Clang driver.
+    // but -Wl, lists and instrumentation options belong to the Clang driver.
     static func linkerFlags(_ flags: [String], swift: Bool) -> (arguments: [String], selfContained: Bool) {
         var arguments = [String]()
         var selfContained = true
@@ -72,6 +72,11 @@ struct Compiler {
             } else if flag == "-ObjC" {
                 if swift { arguments.append("-Xlinker") }
                 arguments.append(flag)
+            } else if flag.hasPrefix("-Wl,") {
+                // Preserve comma lists as a single Clang argument, including paths with spaces.
+                if swift { arguments.append("-Xclang-linker") }
+                arguments.append(flag)
+                if flag != "-Wl,-export_dynamic" { selfContained = false }
             } else if flag == "-fprofile-instr-generate" {
                 if swift { arguments.append("-Xclang-linker") }
                 arguments.append(flag)
