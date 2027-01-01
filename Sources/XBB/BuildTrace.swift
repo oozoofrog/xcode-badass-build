@@ -95,7 +95,7 @@ func milliseconds(_ duration: Duration) -> Double {
 
 struct ToolEvent: Codable {
     static let known: Set<String> = [
-        "other", "script",
+        "other", "script", "git",
         "swiftc", "swift-frontend", "clang", "clang++", "actool", "ibtool", "xcstringstool", "codesign",
         "swift-package", "libtool", "derq", "appintentsmetadataprocessor", "appintentsnltrainingprocessor",
         "metal", "metallib", "momc", "xcrun", "tapi", "intentbuilderc", "run_swiftlint.sh",

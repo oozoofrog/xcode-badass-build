@@ -80,7 +80,7 @@ func versionComponents(_ version: String) -> [Int] {
 
 /// Checks out the exact commits in Xcode's Package.resolved. Xcode owns version
 /// selection: a missing or outdated pin is an error here, never a new resolution.
-struct RemotePackages {
+final class RemotePackages {
     private struct Resolved: Decodable {
         struct Pin: Decodable {
             struct State: Decodable { let revision, version, branch: String? }
@@ -93,13 +93,19 @@ struct RemotePackages {
     private let file: URL
     /// Xcode may replace the file at any time. One plan uses one state of it.
     private let contents: Data?
+    private lazy var resolved = contents.map { data in Result { try JSONDecoder().decode(Resolved.self, from: data) } }
+    // LocalPackages owns this resolver for one plan only. Always recheck the
+    // requirement, even when two products share one verified checkout.
+    private var verified = Set<URL>()
+    private let trace: BuildTrace?
     private let directory: URL
     /// SwiftPM and Xcode share these bare clones. They usually hold the pinned commit already.
     private let clones: URL
 
     init(
         project: URL, directory: URL,
-        clones: URL = .cachesDirectory.appending(path: "org.swift.swiftpm/repositories")
+        clones: URL = .cachesDirectory.appending(path: "org.swift.swiftpm/repositories"),
+        trace: BuildTrace? = nil
     ) {
         let workspace =
             project.pathExtension == "xcworkspace" ? project : project.appending(path: "project.xcworkspace")
@@ -107,6 +113,7 @@ struct RemotePackages {
         contents = try? Data(contentsOf: file)
         self.directory = directory
         self.clones = clones
+        self.trace = trace
     }
 
     func checkout(_ package: RemotePackage) throws -> URL {
@@ -115,12 +122,14 @@ struct RemotePackages {
         // The commit is part of the path, so a new pin never reuses old sources or objects.
         let parent = directory.appending(path: revision)
         let destination = parent.appending(path: name, directoryHint: .isDirectory)
+        if verified.contains(destination) { return destination }
         let files = FileManager.default
         if files.fileExists(atPath: destination.path) {
-            let git = Git(directory: destination, usesUserConfiguration: true)
-            if (try? git.run(["rev-parse", "HEAD"])) == revision,
-                (try? git.run(["status", "--porcelain=v1", "--untracked-files=normal"])) == ""
+            let git = Git(directory: destination, usesUserConfiguration: true, trace: trace)
+            if let status = try? git.run(["status", "--porcelain=v2", "--branch", "--untracked-files=normal"]),
+                Self.clean(status, at: revision)
             {
+                verified.insert(destination)
                 return destination
             }
             try files.removeItem(at: destination)
@@ -129,7 +138,7 @@ struct RemotePackages {
         try mkdir(staging)
         defer { try? files.removeItem(at: staging) }
         // The person's credentials may be needed for a private package.
-        let git = Git(directory: staging, usesUserConfiguration: true)
+        let git = Git(directory: staging, usesUserConfiguration: true, trace: trace)
         _ = try git.run(["init", "--quiet"])
         let local = ((try? files.contentsOfDirectory(atPath: clones.path)) ?? []).sorted()
             .filter { $0.lowercased().hasPrefix(name + "-") }.map { clones.appending(path: $0).path }
@@ -149,16 +158,23 @@ struct RemotePackages {
             throw ProjectError.unsupported("Git submodules in Swift package \(name)")
         }
         try files.moveItem(at: staging, to: destination)
+        verified.insert(destination)
         return destination
+    }
+
+    static func clean(_ status: String, at revision: String) -> Bool {
+        // Porcelain v2 headers start with "# ". All tracked, unmerged
+        // and untracked entries have a different record prefix.
+        let lines = status.split(separator: "\n")
+        return lines.contains(Substring("# branch.oid " + revision)) && lines.allSatisfy { $0.hasPrefix("# ") }
     }
 
     private func pin(_ package: RemotePackage) throws -> (revision: String, location: String) {
         let name = package.identity
         let advice = "Resolve packages in Xcode or with xcodebuild -resolvePackageDependencies first"
-        guard let contents else {
+        guard let resolved = try resolved?.get() else {
             throw ProjectError.unsupported("Remote Swift package \(name) without \(file.path). \(advice)")
         }
-        let resolved = try JSONDecoder().decode(Resolved.self, from: contents)
         guard [2, 3].contains(resolved.version), let pins = resolved.pins else {
             throw ProjectError.unsupported("Package.resolved version \(resolved.version)")
         }

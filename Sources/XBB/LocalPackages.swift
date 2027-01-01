@@ -21,7 +21,8 @@ final class LocalPackages {
             options.preflight ? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) : scratch
         self.options = options
         self.remotes = RemotePackages(
-            project: options.packageContainer ?? options.project, directory: self.scratch.appending(path: "checkouts"))
+            project: options.packageContainer ?? options.project, directory: self.scratch.appending(path: "checkouts"),
+            trace: options.trace ?? runner.trace ?? Runner.fallbackTrace)
         self.platforms = [tools.sdk: tools]
     }
 

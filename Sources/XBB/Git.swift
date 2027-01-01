@@ -5,6 +5,7 @@ import Foundation
 struct Git: Sendable {
     let directory: URL
     var usesUserConfiguration = false
+    var trace: BuildTrace?
 
     func checkout(_ revision: String) throws {
         _ = try run(["checkout", "--quiet", "--detach", revision])
@@ -31,9 +32,13 @@ struct Git: Sendable {
         let output = Pipe()
         command.standardOutput = output
         command.standardError = output
+        let start = ContinuousClock.now
+        let done = DispatchSemaphore(value: 0)
+        command.terminationHandler = { _ in done.signal() }
         try command.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        command.waitUntilExit()
+        done.wait()
+        trace?.finished("git", arguments: [], target: nil, since: start, status: command.terminationStatus)
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard command.terminationStatus == 0 else {
             throw BuildError("Git command failed in \(directory.path). \(text)")

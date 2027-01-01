@@ -153,6 +153,35 @@ final class RemotePackageTests: XCTestCase {
             try runner.execute(member.appending(path: "Contents/MacOS/Client").path, [], capture: true), "43")
     }
 
+    func testVerifyEachCheckoutOncePerPlanButCheckEveryRequirement() throws {
+        let f = try fixture()
+        let revision = try f.commit("Shared", manifest: shared, source: "public let number = 1")
+        try f.pin(["Shared": ["revision": revision, "version": "2.0.0"]])
+        let repository = f.root.appending(path: "Repositories/Shared").absoluteString
+        let cache = f.root.appending(path: "checkouts")
+        let clones = f.root.appending(path: "empty")
+        let reference = RemotePackage(location: repository, requirement: .exact("2.0.0"))
+        let directory = try RemotePackages(project: f.project, directory: cache, clones: clones).checkout(reference)
+        let trace = BuildTrace([], reporting: true)
+        let plan = RemotePackages(project: f.project, directory: cache, clones: clones, trace: trace)
+        XCTAssertEqual(try plan.checkout(reference), directory)
+        XCTAssertEqual(
+            try plan.checkout(RemotePackage(location: repository, requirement: .revision(revision))), directory)
+        XCTAssertThrowsError(try plan.checkout(RemotePackage(location: repository, requirement: .exact("3.0.0"))))
+        XCTAssertEqual(trace.snapshot().0.map(\.tool), ["git"])
+
+        let added = directory.appending(path: "untracked")
+        try Data("unexpected".utf8).write(to: added)
+        _ = try RemotePackages(project: f.project, directory: cache, clones: clones).checkout(reference)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: added.path))
+        let clean = "# branch.oid \(revision)\n# branch.head (detached)"
+        XCTAssertTrue(RemotePackages.clean(clean, at: revision))
+        XCTAssertFalse(RemotePackages.clean(clean, at: "wrong"))
+        XCTAssertFalse(RemotePackages.clean(clean + "\n? unexpected", at: revision))
+        XCTAssertFalse(RemotePackages.clean(clean + "\n1 .M changed", at: revision))
+        XCTAssertFalse(RemotePackages.clean("", at: revision))
+    }
+
     func testAnUnusedRemoteDependencyNeedsNoPin() throws {
         let f = try fixture()
         try f.app(version: ["version": "1.2.0"])
