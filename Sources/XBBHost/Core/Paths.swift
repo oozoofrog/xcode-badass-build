@@ -140,7 +140,8 @@ public enum Paths {
     /// has a HEAD but no .git entry. Leave unusual layouts and errors to Git.
     private static func mayHaveRepository(_ cwd: String) -> Bool {
         guard getenv("GIT_DIR") == nil, getenv("GIT_COMMON_DIR") == nil, getenv("GIT_WORK_TREE") == nil,
-              let resolved = realpath(cwd, nil) else { return true }
+            let resolved = realpath(cwd, nil)
+        else { return true }
         defer { free(resolved) }
         var directory = URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
         var info = stat()

@@ -509,12 +509,14 @@ final class HostRuntimeTests: RuntimeTestCase {
     func testStall4SessionAllowsSameSeatSwiftBuildAndReportsStatus() throws {
         // Keep the session alive until the assertions finish, even on a busy host.
         let hold = path("xcodebuild.hold")
-        try script("xcodebuild", """
-        parent=$PPID
-        : > "$0.hold" || exit 1
-        echo ready
-        while [ -f "$0.hold" ] && kill -0 "$parent" 2>/dev/null; do sleep 0.02; done
-        """)
+        try script(
+            "xcodebuild",
+            """
+            parent=$PPID
+            : > "$0.hold" || exit 1
+            echo ready
+            while [ -f "$0.hold" ] && kill -0 "$parent" 2>/dev/null; do sleep 0.02; done
+            """)
         try script("swift", "echo swift")
         let first = try session("p")
         defer { first.stop() }
@@ -707,10 +709,12 @@ final class HostRuntimeTests: RuntimeTestCase {
         try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
         let setup = try start(["init", "--bare", bare], tool: "/usr/bin/git")
         XCTAssertEqual(setup.finish(), 0, setup.stderr)
-        try script("git", """
-        echo "$@" >> '\(calls)'
-        exec /usr/bin/git "$@"
-        """)
+        try script(
+            "git",
+            """
+            echo "$@" >> '\(calls)'
+            exec /usr/bin/git "$@"
+            """)
 
         func check(_ cwd: String, project: String, env: [String: String] = [:]) throws {
             let child = try start(["dir", "probe"], env: env, cwd: cwd)
