@@ -48,27 +48,36 @@ extension Compiler {
     /// to Swift may be autolinked, or just ordered by an install-only phase.
     /// Unknown formats must retain the full set of link dependencies.
     static func loadedFrameworks(_ data: Data, output: URL) -> Set<String>? {
+        guard let loaded = linkerInputs(data, output: output) else { return nil }
+        var inputs = Set<String>()
+        for path in loaded {
+            for component in path.split(separator: "/") where component.hasSuffix(".framework") {
+                inputs.insert(component.lowercased())
+            }
+        }
+        return inputs
+    }
+
+    static func linkerInputs(
+        _ data: Data, output: URL, allowMissing: ((String) -> Bool)? = nil
+    ) -> [String]? {
         guard data.first == 0, data.last == 0, let text = String(data: data, encoding: .utf8) else { return nil }
         let rows = text.utf8.dropFirst().dropLast().split(separator: 0, omittingEmptySubsequences: false)
         guard rows.first?.starts(with: "@(#)PROGRAM:ld ".utf8) == true,
             rows.last?.elementsEqual(("@" + output.path).utf8) == true
         else { return nil }
-        var inputs = Set<String>()
-        var hasInput = false
+        var inputs = [String]()
         for row in rows.dropFirst().dropLast() {
             guard row.dropFirst().first == UInt8(ascii: "/") else { return nil }
             switch row.first {
             case 0x10:
-                hasInput = true
-                let path = String(decoding: row.dropFirst(), as: UTF8.self)
-                for component in path.split(separator: "/") where component.hasSuffix(".framework") {
-                    inputs.insert(component.lowercased())
-                }
-            case 0x11: continue  // A failed lookup is not a loaded image.
+                inputs.append(String(decoding: row.dropFirst(), as: UTF8.self))
+            case 0x11:
+                if let allowMissing, !allowMissing(String(decoding: row.dropFirst(), as: UTF8.self)) { return nil }
             default: return nil
             }
         }
-        return hasInput ? inputs : nil
+        return inputs.isEmpty ? nil : inputs
     }
 
     func frameworkSignature(at url: URL, signature: String, shared: Bool) throws -> FrameworkSignature {

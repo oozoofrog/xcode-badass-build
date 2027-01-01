@@ -292,6 +292,18 @@ struct Compiler {
             linker.selfContained && bridgeKey != nil && search.isEmpty
             && !external.contains { !(settings[$0] ?? "").isEmpty }
         let whole = try wholeModule(swift)
+        // A standalone Swift archive can be checked on a no-change build,
+        // but it must never make incremental compilation or relinking eligible.
+        func swiftArchive() -> SwiftArchive? {
+            guard !cacheable, !whole, !archive, !swift.isEmpty, other.isEmpty, bridgeKey == "", search.isEmpty,
+                options.configuration == "Debug", options.command == .build, target.reportKind == "app",
+                settings["XBB_INTENTS"] == "YES", plugins.isEmpty, !target.isXcodeExtension, target.headers.isEmpty,
+                allFrameworks.isEmpty, binaries.isEmpty, Self.selfContainedSwiftFlags(extraSwift),
+                moduleLibraries.allSatisfy({ $0.module != nil && $0.headers == nil })
+            else { return nil }
+            return try? SwiftArchive(settings: settings, flags: flags, sdkRoot: tools.root)
+        }
+        let library = swiftArchive()
         let trackModule =
             !whole && cacheable && optimization == "-Onone" && (options.mode == .auto || options.mode == .balanced)
             && target.reportKind == "app" && swift.count > 64 && other.isEmpty && moduleLibraries.isEmpty
@@ -350,7 +362,8 @@ struct Compiler {
                     moduleKey = headerKey
                 }
             }
-            let output = try headerKey.isEmpty ? signature : digest([signature, headerKey])
+            var output = try headerKey.isEmpty ? signature : digest([signature, headerKey])
+            if let library { output = try digest([output, library.key]) }
             return Artifact(
                 binary: binary, module: module, signature: output, moduleKey: moduleKey,
                 frameworks: target.frameworkNames, sdkLibraries: target.sdkLibraries, usesCxx: usesCxx,
@@ -488,11 +501,15 @@ struct Compiler {
             canRelink ? "" : digest(link),
             String(whole), String(!archive), String(trackModule),
         ])
-        let key = try digest([plan] + inputs.prefix(canRelink ? swift.count : inputs.count))
+        let compilePlan = try library.map { try digest([plan, $0.key]) } ?? plan
+        let key = try digest([compilePlan] + inputs.prefix(canRelink ? swift.count : inputs.count))
         let paths = [dir]
-        let healthy = cacheable && previous != nil && (try? fingerprint(paths)) == previous?.output
+        let healthy = (cacheable || library != nil) && previous != nil && (try? fingerprint(paths)) == previous?.output
         let sameCompilation = healthy && previous?.input == key
         if sameCompilation, let previous, previous.linkKey == (try linkKey()) {
+            if let library, library != swiftArchive() {
+                throw BuildError("Swift archive changed during reuse. Retry the build.")
+            }
             trace("unchanged")
             print("[reuse code] \(target.name)")
             return try artifact(previous.output)
@@ -500,7 +517,7 @@ struct Compiler {
 
         // A failed or interrupted driver invocation may have changed some objects.
         // Reuse the driver's graph only after a completed build with the same plan.
-        let reuseGraph = healthy && (try? String(contentsOf: shape, encoding: .utf8)) == plan
+        let reuseGraph = cacheable && healthy && (try? String(contentsOf: shape, encoding: .utf8)) == plan
         let relink = sameCompilation && reuseGraph && canRelink
         let reason: String
         if !cacheable {
@@ -513,6 +530,9 @@ struct Compiler {
             reason = reuseGraph ? "source-edit" : "plan-change"
         }
         if !reuseGraph { try resetDirectory(dir) }
+        let receipts = work.appending(path: "archive-inputs")
+        if library != nil { try resetDirectory(receipts) }
+        defer { if library != nil { try? FileManager.default.removeItem(at: receipts) } }
         func objectStamps() -> [Date?] {
             guard runner.trace != nil, !whole else { return [] }
             return swift.indices.map { index in
@@ -606,6 +626,13 @@ struct Compiler {
             if settings["XBB_INTENTS"] == "YES" {
                 args += try metadataFlags(dir: dir, sources: swift, outputs: &outputs, whole: whole)
             }
+            if library != nil {
+                args.append("-emit-dependencies")
+                outputs["", default: [:]]["emit-module-dependencies"] = receipts.appending(path: "module.d").path
+                for (i, file) in swift.enumerated() {
+                    outputs[file.path, default: [:]]["dependencies"] = receipts.appending(path: "swift-\(i).d").path
+                }
+            }
             let job = trackModule ? AppModuleJob(module: module, sources: swift, directory: partials) : nil
             if let job {
                 try job.prepare(outputs: &outputs)
@@ -654,6 +681,18 @@ struct Compiler {
             try BinaryModules(binaries).key == modules.key
         else {
             throw BuildError("Sources changed during compilation. Retry the build.")
+        }
+        if let library, let module {
+            let safe = try? library.verified(
+                sources: swift, libraries: moduleLibraries, tools: tools, module: module, executable: binary,
+                receipts: receipts)
+            guard library == swiftArchive() else {
+                throw BuildError("Swift archive changed during compilation. Retry the build.")
+            }
+            if safe != true {
+                try? FileManager.default.removeItem(at: state)
+                return try artifact(signature)
+            }
         }
         try Record(input: key, output: signature, sourceKeys: inputs, batchSeed: seed, linkKey: linkKey()).write(
             to: state)

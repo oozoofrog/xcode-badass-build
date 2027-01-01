@@ -3,9 +3,15 @@ import Foundation
 extension Compiler {
     /// Clang -MMD escapes spaces, # and $ in Make syntax. No shell interprets the depfile.
     static func dependencies(_ text: String, relativeTo base: URL) throws -> [URL] {
+        try dependencyPaths(text).map { URL(fileURLWithPath: $0, relativeTo: base).standardizedFileURL }
+    }
+
+    // Keep the spelling of absolute paths for the Swift dependency proof.
+    // Foundation's path standardization can turn /private/var into /var.
+    static func dependencyPaths(_ text: String) throws -> [String] {
         let line = text.replacingOccurrences(of: "\\\n", with: " ")
         guard line.hasPrefix("xbb:") else { throw BuildError("Missing Clang dependency rule") }
-        var result = [URL]()
+        var result = [String]()
         var path = ""
         var escape = false
         for char in line.dropFirst(4) + " " {
@@ -16,9 +22,7 @@ extension Compiler {
                 escape = true
             } else if char.isWhitespace {
                 if !path.isEmpty {
-                    result.append(
-                        URL(fileURLWithPath: path.replacingOccurrences(of: "$$", with: "$"), relativeTo: base)
-                            .standardizedFileURL)
+                    result.append(path.replacingOccurrences(of: "$$", with: "$"))
                     path = ""
                 }
             } else {
