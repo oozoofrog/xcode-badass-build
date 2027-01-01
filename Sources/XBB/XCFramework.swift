@@ -241,7 +241,9 @@ extension Compiler {
     func unmanagedFrameworkPaths() throws -> [String] {
         let managed = Set(binaryImports.map { $0.container.deletingLastPathComponent().standardizedFileURL.path })
         return try list("FRAMEWORK_SEARCH_PATHS").flatMap { path -> [String] in
-            guard !path.contains("**") else { throw BuildError("Recursive FRAMEWORK_SEARCH_PATHS is unsupported") }
+            guard !path.contains("**") else {
+                throw BuildError("Recursive FRAMEWORK_SEARCH_PATHS is unsupported", result: .unsupported)
+            }
             let dir = URL(fileURLWithPath: path, relativeTo: runner.directory).standardizedFileURL
             // Tuist adds the parent of every XCFramework. Its selected slice has a
             // narrower -F path, so this extra directory often contains no frameworks.
@@ -259,7 +261,9 @@ extension Compiler {
         let binaries = binaryImports
         guard !binaries.isEmpty else { return }
         let names = (binaries.map(\.library) + importedFrameworks).map { $0.lastPathComponent.lowercased() }
-        guard Set(names).count == names.count else { throw BuildError("Ambiguous binary dependency in \(target.name)") }
+        guard Set(names).count == names.count else {
+            throw BuildError("Ambiguous binary dependency in \(target.name)", result: .project)
+        }
         guard settings["WRAPPER_EXTENSION"] == "app" else { return }
         let required = Set(binaryLinks.filter(\.dynamic).map(\.library))
         guard
@@ -267,7 +271,7 @@ extension Compiler {
                 || (required.isSubset(of: Set(target.embeddedFrameworks.map(\.source)))
                     && list("LD_RUNPATH_SEARCH_PATHS").contains("@executable_path/Frameworks"))
         else {
-            throw BuildError("Missing dynamic XCFramework embed or runpath in \(target.name)")
+            throw BuildError("Missing dynamic XCFramework embed or runpath in \(target.name)", result: .project)
         }
     }
 }

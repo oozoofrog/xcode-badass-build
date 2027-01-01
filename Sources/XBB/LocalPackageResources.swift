@@ -27,7 +27,7 @@ struct PackageInputs {
             let url = base.appending(path: relative).standardizedFileURL
             guard !relative.hasPrefix("/"), !relative.contains("\0"),
                 url.path == base.path || url.path.hasPrefix(base.path + "/")
-            else { throw BuildError("Invalid package input \(relative) in \(name)") }
+            else { throw BuildError("Invalid package input \(relative) in \(name)", result: .project) }
             return url
         }
         let root = try input(target.path ?? "Sources/\(name)", under: directory)
@@ -42,7 +42,7 @@ struct PackageInputs {
         func validateContents(_ folder: URL) throws {
             for child in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
                 guard !excluded.contains(child.path) else {
-                    throw BuildError("Cannot exclude part of a processed resource: \(child.path)")
+                    throw BuildError("Cannot exclude part of a processed resource: \(child.path)", result: .unsupported)
                 }
                 let type = try files.attributesOfItem(atPath: child.path)[.type] as? FileAttributeType
                 switch type {
@@ -58,7 +58,7 @@ struct PackageInputs {
             if excluded.contains(path) || (!resources && resourcePaths.contains(path)) { return }
             guard path.hasPrefix(directory.path + "/") || path == directory.path,
                 url.resolvingSymlinksInPath().path == path
-            else { throw BuildError("Source outside package or symlink: \(path)") }
+            else { throw BuildError("Source outside package or symlink: \(path)", result: .unsupported) }
             let metadata = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard metadata.isSymbolicLink != true, metadata.isDirectory == true || metadata.isRegularFile == true
             else { throw BuildError("Unsupported package input: \(path)", result: .unsupported) }
@@ -94,7 +94,7 @@ struct PackageInputs {
                 }
                 swift.insert(url)
             } else if ["m", "mm", "c", "cc", "cpp", "s", "cxx", "h", "modulemap"].contains(ext) {
-                throw BuildError("Non-Swift package source: \(path)")
+                throw BuildError("Non-Swift package source: \(path)", result: .unsupported)
             }
         }
 
@@ -103,7 +103,7 @@ struct PackageInputs {
             guard url.path != root.path, !excluded.contains(where: { url.path == $0 || url.path.hasPrefix($0 + "/") }),
                 url.resolvingSymlinksInPath().path == url.path, resourcePaths.insert(url.path).inserted,
                 files.fileExists(atPath: url.path)
-            else { throw BuildError("Invalid package resource: \(url.path)") }
+            else { throw BuildError("Invalid package resource: \(url.path)", result: .project) }
             if resource.rule.copy != nil {
                 try walk(url, resources: true, copy: url.lastPathComponent)
             } else if let process = resource.rule.process, process.localization == nil {
@@ -121,7 +121,7 @@ struct PackageInputs {
         }
         sources = swift.sorted { $0.path < $1.path }
         guard !sources.isEmpty || !processed.isEmpty || !copied.isEmpty else {
-            throw BuildError("No Swift sources or resources in package target \(name)")
+            throw BuildError("No Swift sources or resources in package target \(name)", result: .project)
         }
         if processed.isEmpty && copied.isEmpty {
             resources = nil

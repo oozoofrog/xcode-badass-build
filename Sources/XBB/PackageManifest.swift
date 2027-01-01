@@ -154,7 +154,8 @@ struct PackageSettings {
         for setting in target.settings {
             guard try setting.condition?.matches(sdk.packagePlatform, debug: debug) != false else { continue }
             let kind = setting.kind
-            let unsupported = BuildError("Unsupported \(setting.tool) package build setting on \(target.name)")
+            let unsupported = BuildError(
+                "Unsupported \(setting.tool) package build setting on \(target.name)", result: .unsupported)
             func identifier(_ value: String) throws -> String {
                 guard value.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { throw unsupported }
                 return value

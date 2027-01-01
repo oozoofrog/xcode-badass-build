@@ -201,7 +201,7 @@ extension Compiler {
     func prepareIntents(_ inputs: [URL]) async throws -> [IntentOutput] {
         guard !inputs.isEmpty else { return [] }
         guard Set(inputs).count == inputs.count else {
-            throw BuildError("Duplicate intent definitions in \(target.name)")
+            throw BuildError("Duplicate intent definitions in \(target.name)", result: .project)
         }
         let root = work.appending(path: "intents")
         let config = try digest([tools.identity, tools.sdk.rawValue, digest(settings)])

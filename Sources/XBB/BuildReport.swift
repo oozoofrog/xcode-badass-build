@@ -50,7 +50,10 @@ struct BuildReport: Codable {
         guard !files.fileExists(atPath: file.path),
             files.fileExists(atPath: parent.path, isDirectory: &directory), directory.boolValue,
             !parent.path.hasPrefix(output.path + "/")
-        else { throw BuildError("Choose a new report file in an existing directory outside the product bundles") }
+        else {
+            throw BuildError(
+                "Choose a new report file in an existing directory outside the product bundles", result: .usage)
+        }
         let trace = BuildTrace([], reporting: true)
         var options = request
         options.trace = trace
@@ -61,7 +64,8 @@ struct BuildReport: Codable {
             do {
                 try trace.report(jobs: request.jobs, error: error).write(file)
             } catch let reportError {
-                throw BuildError("\(error)\nUnable to save failed build report: \(reportError)")
+                throw BuildError(
+                    "\(error)\nUnable to save failed build report: \(reportError)", result: NativeResult(error: error))
             }
             throw error
         }

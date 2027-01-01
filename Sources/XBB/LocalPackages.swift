@@ -117,7 +117,8 @@ final class LocalPackages {
                 let reason = matches.isEmpty ? "No local owner" : "Ambiguous local owners"
                 let paths = matches.map(\.path).joined(separator: ", ")
                 throw BuildError(
-                    "\(reason) for Swift package product \(reference.product)" + (paths.isEmpty ? "" : ": " + paths))
+                    "\(reason) for Swift package product \(reference.product)" + (paths.isEmpty ? "" : ": " + paths),
+                    result: .project)
             }
             owners[reference] = directory
             return directory
@@ -171,7 +172,7 @@ final class LocalPackages {
                             == qualifier
                     }
                     guard !sources.isEmpty else {
-                        throw BuildError("Unresolved Swift package product \(edge.name) in \(name)")
+                        throw BuildError("Unresolved Swift package product \(edge.name) in \(name)", result: .project)
                     }
                     guard !sources.contains(where: { $0.traits?.contains { $0.name != "default" } == true }) else {
                         throw BuildError("Unsupported dependency traits for \(edge.name)", result: .unsupported)
@@ -193,10 +194,10 @@ final class LocalPackages {
             let moduleName = settings.values["PRODUCT_MODULE_NAME"] ?? name
             let previous = origins.updateValue(module, forKey: moduleName)
             if let previous, previous.directory != directory || previous.name != name {
-                throw BuildError("Duplicate package module \(moduleName)")
+                throw BuildError("Duplicate package module \(moduleName)", result: .project)
             }
             let id = previous == nil ? name : "\(name) [\(sdk.rawValue) \(destination.minimumOS)]"
-            guard names.insert(id).inserted else { throw BuildError("Duplicate target \(id)") }
+            guard names.insert(id).inserted else { throw BuildError("Duplicate target \(id)", result: .project) }
             let inputs = try PackageInputs(target, in: directory, manifest: manifest)
             var linkage = Linkage()
             for framework in settings.frameworks { linkage.record(framework + ".framework", weak: false) }

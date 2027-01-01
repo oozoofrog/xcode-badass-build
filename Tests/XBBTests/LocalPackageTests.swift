@@ -321,10 +321,24 @@ final class LocalPackageTests: XCTestCase {
                 """)
             XCTAssertThrowsError(try f.plan()) {
                 XCTAssertTrue(String(describing: $0).contains(reason), "\($0)")
+                XCTAssertEqual(NativeResult(error: $0).code, reason == "cycle" ? 65 : 69)
             }
             XCTAssertFalse(
                 FileManager.default.fileExists(atPath: f.root.appending(path: "First/Package.resolved").path))
         }
+    }
+
+    func testNonSwiftPackageFallsBackWithoutHidingCompilerErrors() throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Fixed"]], directories: ["First"])
+        try f.write("main.swift", "print(1)")
+        try f.manifest("First", name: "Fixed", product: "Fixed", module: "Fixed")
+        try f.write("First/Sources/Fixed/input.c", "int answer(void) { return 42; }")
+        XCTAssertThrowsError(try f.plan()) {
+            XCTAssertEqual(NativeResult(error: $0).code, 69)
+        }
+        let check = try WorkspacePreflight.inspect(f.options("inspect", flags: ["--preflight", "--evaluate-packages"]))
+        XCTAssertEqual(NativeResult(preflight: check).code, 69, check.review)
     }
 
     func testExplicitPackageInputsHonorExcludesAndRejectEscapesAndSymlinks() throws {
