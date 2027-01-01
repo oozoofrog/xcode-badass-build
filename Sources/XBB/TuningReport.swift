@@ -64,11 +64,13 @@ struct TrialResult: Codable, Equatable {
     let cleanMs: Double?
     let incrementalMs: Double?
     let verdict: Verdict
+    var editMs: Double?
+    var restoreMs: Double?
     var verified: Bool { verdict != .failed }
 }
 
 struct TuningReport: Codable {
-    static let schemaVersion = 2
+    static let schemaVersion = 3
     let schema: Int
     enum State: String, Codable { case preparing, running, finished, workspaceFailed, changedInputs }
     var state = State.preparing
@@ -120,7 +122,7 @@ struct TuningReport: Codable {
     /// Every candidate runs as a single complete graph. Never combine individually
     /// fast target settings without measuring their contention together.
     mutating func evaluate() throws {
-        guard schema == Self.schemaVersion || (schema == 1 && probeTarget == nil && probeKind == nil),
+        guard schema == Self.schemaVersion || schema == 2 || (schema == 1 && probeTarget == nil && probeKind == nil),
             origin == nil || state == .workspaceFailed,
             (1...30).contains(rounds), candidates.first == .baseline,
             (2...11).contains(candidates.count), Set(candidates).count == candidates.count,
@@ -183,13 +185,19 @@ struct TuningReport: Codable {
             }
             let clean = Self.median(timed.filter { $0.step == .clean }.map(\.wallMs))
             let changed = Self.median(timed.filter { $0.step != .clean }.map(\.wallMs))
+            // Keep the pooled score and weights. A fast restoration must not
+            // hide a slow edit (or vice versa). Reproduce old reports as written.
+            let edit = Self.median(timed.filter { $0.step == .edit }.map(\.wallMs))
+            let restore = Self.median(timed.filter { $0.step == .restore }.map(\.wallMs))
             var reason = TrialResult.Verdict.baseline
             if candidate != .baseline {
-                if let base = results.first, let cleanBase = base.cleanMs, let editBase = base.incrementalMs {
-                    let cost = clean / cleanBase + changed / editBase
+                if let base = results.first, let cleanBase = base.cleanMs, let changedBase = base.incrementalMs {
+                    let cost = clean / cleanBase + changed / changedBase
+                    let slowerEdit = base.editMs.map { edit > $0 } ?? false
+                    let slowerRestore = base.restoreMs.map { restore > $0 } ?? false
                     if rounds - omit.count < 3 {
                         reason = .diagnostic
-                    } else if clean > cleanBase || changed > editBase {
+                    } else if clean > cleanBase || changed > changedBase || slowerEdit || slowerRestore {
                         reason = .regressed
                     } else if cost > 1.94 {
                         reason = .insufficient
@@ -204,7 +212,10 @@ struct TuningReport: Codable {
                     reason = .invalidBaseline
                 }
             }
-            results.append(TrialResult(schedule: candidate, cleanMs: clean, incrementalMs: changed, verdict: reason))
+            results.append(
+                TrialResult(
+                    schedule: candidate, cleanMs: clean, incrementalMs: changed, verdict: reason,
+                    editMs: schema >= 3 ? edit : nil, restoreMs: schema >= 3 ? restore : nil))
         }
         complete = true
     }
@@ -232,12 +243,15 @@ struct TuningReport: Codable {
         var lines = [
             "run = " + runID.uuidString + " (" + state.rawValue + ")",
             "probe = T\(probeID) S\(probeIndex) \(kind.rawValue)",
-            "schedule | clean median ms | incremental median ms | verdict",
+            schema >= 3
+                ? "schedule | clean median ms | incremental median ms | edit median ms | restore median ms | verdict"
+                : "schedule | clean median ms | incremental median ms | verdict",
         ]
         for row in results {
             func ms(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? "-" }
-            lines.append(
-                "\(row.schedule.label) | \(ms(row.cleanMs)) | \(ms(row.incrementalMs)) | \(row.verdict.rawValue)")
+            var cells = [row.schedule.label, ms(row.cleanMs), ms(row.incrementalMs)]
+            if schema >= 3 { cells += [ms(row.editMs), ms(row.restoreMs)] }
+            lines.append((cells + [row.verdict.rawValue]).joined(separator: " | "))
         }
         lines.append("selected = " + selected.label)
         if let origin { lines.append("Reported by \(origin.label)") }
@@ -264,7 +278,10 @@ struct TuningReport: Codable {
             kind == .body
                 ? "Each round replaces an equal-length literal inside one stable trial function and restores it. The clean and edit markers must alternate."
                 : "Each round adds and removes a Swift declaration. The marker must be absent, present, absent.",
-            "Incremental medians include both edit directions. A candidate needs three or more measured rounds, no median regression, and at least 3% average relative improvement across both medians. The lowest sum of normalized medians wins.",
+            schema >= 3
+                ? "A slower median for clean builds, edits, restorations or pooled incremental builds rules out a candidate."
+                : "This report checked only the clean and pooled incremental medians for regressions.",
+            "Selection requires at least three measured rounds and 3% average relative improvement across clean and pooled incremental medians. The lowest sum of normalized medians wins.",
             "", "~~~", summary, "~~~", "", "## Evidence for the next experiment", "",
             "The root is T\(targets.count - 1). The probe is T\(probeID) source S\(probeIndex). Use xbb profile --verbose locally to map IDs to paths.",
             "Rewritten object IDs are observed via modification times for incremental compilation. A whole-module rebuild covers all inputs. A relink reuses every caller object.",
@@ -361,9 +378,17 @@ extension TuningReport {
                 lines.append("\(before.schedule.label) has no verified pair")
                 continue
             }
-            lines.append(
+            var line =
                 before.schedule.label
-                    + String(format: "  clean %+.2f%%  incremental %+.2f%%", 100 * (c / a - 1), 100 * (d / b - 1)))
+                + String(format: "  clean %+.2f%%  incremental %+.2f%%", 100 * (c / a - 1), 100 * (d / b - 1))
+            if let edit = before.editMs, let nextEdit = after.editMs, let restore = before.restoreMs,
+                let nextRestore = after.restoreMs
+            {
+                line += String(
+                    format: "  edit %+.2f%%  restore %+.2f%%", 100 * (nextEdit / edit - 1),
+                    100 * (nextRestore / restore - 1))
+            }
+            lines.append(line)
         }
         if min(usableRounds, newer.usableRounds) < 3 { lines.append("Diagnostic comparison only") }
         return lines.joined(separator: "\n")

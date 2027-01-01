@@ -76,25 +76,26 @@ final class TuningTests: XCTestCase {
 
     private func evidence(
         rounds: Int = 3, clean: Double = 82, edit: Double = 90, badMarker: Bool = false,
-        drift: Double = 0
+        drift: Double = 0, restore: Double? = nil, schema: Int = 1
     ) throws
         -> TuningReport
     {
         let key = String(repeating: "a", count: 64)
         var result = TuningReport(
-            schema: 1, xbbID: key, inputID: key, signature: key, sdk: "macosx", sdkVersions: ["macosx": "27.3"],
+            schema: schema, xbbID: key, inputID: key, signature: key, sdk: "macosx", sdkVersions: ["macosx": "27.3"],
             toolchain: "6.4.4", cores: 8, architecture: "arm64",
             targets: [
                 TargetSummary(
                     id: 0, sdk: "macosx", kind: "app", dependencies: [], swiftFiles: 4, swiftBytes: 40, resources: 0)
             ],
-            probeIndex: 0, rounds: rounds, candidates: [.baseline, .batch(2)])
+            probeIndex: 0, probeTarget: schema == 1 ? nil : 0, rounds: rounds, candidates: [.baseline, .batch(2)])
         result.state = .finished
         for round in 0...rounds {
             for candidate in result.candidates {
                 for step in TrialStep.allCases {
                     let base = candidate == .baseline
-                    let cost = base ? 100 : (step == .clean ? clean : edit)
+                    let incremental = step == .restore ? (restore ?? edit) : edit
+                    let cost = base ? 100 : (step == .clean ? clean : incremental)
                     let time = round == 0 ? (base ? 1.0 : 2000.0) : cost + Double(round) * drift
                     result.samples.append(
                         TrialSample(
@@ -123,6 +124,36 @@ final class TuningTests: XCTestCase {
         XCTAssertEqual(try evidence(clean: 56, edit: 103).selected, .baseline)
         XCTAssertEqual(try evidence(clean: 99, edit: 98).selected, .baseline)
         XCTAssertEqual(try evidence(badMarker: true).selected, .baseline)
+    }
+
+    func testFastRestoreCannotHideSlowEditOrTheReverse() throws {
+        for (edit, restore) in [(120.0, 70.0), (70.0, 120.0)] {
+            for version in [1, 2, TuningReport.schemaVersion] {
+                let report = try evidence(clean: 90, edit: edit, restore: restore, schema: version)
+                let checked = try JSONDecoder().decode(
+                    TuningReport.self, from: JSONEncoder().encode(report)
+                ).checked()
+                let result = try XCTUnwrap(checked.results.last)
+                XCTAssertEqual(result.incrementalMs, 95)
+                if version < 3 {
+                    XCTAssertNil(result.editMs)
+                    XCTAssertNil(result.restoreMs)
+                    XCTAssertEqual(checked.selected, .batch(2))
+                } else {
+                    XCTAssertEqual(result.editMs, edit)
+                    XCTAssertEqual(result.restoreMs, restore)
+                    XCTAssertEqual(result.verdict, .regressed)
+                    XCTAssertEqual(checked.selected, .baseline)
+                    XCTAssertTrue(checked.summary.contains("edit median ms | restore median ms"))
+                    var changed = checked
+                    changed.results[1].editMs = 0
+                    XCTAssertThrowsError(try changed.checked())
+                }
+            }
+        }
+        let good = try evidence(clean: 90, edit: 90, restore: 90, schema: TuningReport.schemaVersion)
+        XCTAssertEqual(good.selected, .batch(2))
+        XCTAssertTrue(try good.compare(to: good).contains("edit +0.00%  restore +0.00%"))
     }
 
     func testLoadCheckRecognizesIndependentBuildsAndIgnoresOwnDescendants() throws {
@@ -226,7 +257,7 @@ final class TuningTests: XCTestCase {
         }
         raw["probeTarget"] = 0
         XCTAssertThrowsError(try read(), "Version 1 reports have an implicit root probe")
-        raw["schema"] = TuningReport.schemaVersion
+        raw["schema"] = 2  // Historical results include only the pooled incremental median.
         raw["probeKind"] = "body"
         let body = try read()
         XCTAssertThrowsError(try valid.compare(to: body))
