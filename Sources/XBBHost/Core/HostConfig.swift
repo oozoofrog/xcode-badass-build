@@ -55,9 +55,10 @@ public struct EyebuildConfig: Sendable, Equatable {
     public let passEnvNames: [String]
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        let rawRoot = ["EYEBUILD_ROOT", "XBB_ROOT"].lazy.compactMap {
-            environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.first { !$0.isEmpty } ?? ""
+        let rawRoot =
+            ["EYEBUILD_ROOT", "XBB_ROOT"].lazy.compactMap {
+                environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.first { !$0.isEmpty } ?? ""
         if !rawRoot.isEmpty {
             self.rootPath = (rawRoot as NSString).standardizingPath
             self.explicitRoot = true

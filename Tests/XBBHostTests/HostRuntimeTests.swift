@@ -186,8 +186,10 @@ final class HostRuntimeTests: RuntimeTestCase {
             let env = ["EYEBUILD_SEAT": seat, "EYEBUILD_NO_GLOBAL_LOCK": "1"]
             let marker = path(UUID().uuidString)
             let holder = try start(
-                ["lock", "holder", "--", "/bin/sh", "-c",
-                    "touch '\(marker)'; while [ ! -e '\(marker).go' ]; do sleep 0.02; done"], tool: xbb, env: env)
+                [
+                    "lock", "holder", "--", "/bin/sh", "-c",
+                    "touch '\(marker)'; while [ ! -e '\(marker).go' ]; do sleep 0.02; done",
+                ], tool: xbb, env: env)
             defer { holder.stop() }
             try waitUntil { access(marker, F_OK) == 0 }
             var stale = env
@@ -214,7 +216,8 @@ final class HostRuntimeTests: RuntimeTestCase {
         XCTAssertTrue(String(decoding: version.stdout, as: UTF8.self).hasPrefix("xbb commit="))
         for name in ["swift", "xcodebuild"] {
             try script(name, #"printf '%s\n' "$@"; exit 23"#)
-            let child = try start(["--seat", "lane", "-p", "entry", name, "sample", "--", "build", "--help"], tool: xbb)
+            let child = try start(
+                ["--seat", "lane", "-p", "entry", name, "sample", "--", "build", "--help"], tool: xbb)
             XCTAssertEqual(child.finish(), 23, child.stderr)
             XCTAssertTrue(String(decoding: child.stdout, as: UTF8.self).contains("--help"))
         }
@@ -234,8 +237,10 @@ final class HostRuntimeTests: RuntimeTestCase {
         waiting.process.terminate()
         XCTAssertEqual(waiting.finish(), 143, waiting.stderr)
         XCTAssertFalse(waiting.stderr.contains("reason=internal"))
-        let env = ["EYEBUILD_GLOBAL_LOCK_HELD": "1", "EYEBUILD_LOCK_SEAT": "seat-selected.lock",
-                   "EYEBUILD_GLOBAL_LOCK_TOKEN": try XCTUnwrap(lock.globalToken), "EYEBUILD_SEAT": "other"]
+        let env = [
+            "EYEBUILD_GLOBAL_LOCK_HELD": "1", "EYEBUILD_LOCK_SEAT": "seat-selected.lock",
+            "EYEBUILD_GLOBAL_LOCK_TOKEN": try XCTUnwrap(lock.globalToken), "EYEBUILD_SEAT": "other",
+        ]
         let nested = try start(args, tool: xbb, env: env)
         XCTAssertEqual(nested.finish(), 64, nested.stderr)
         XCTAssertTrue(nested.stderr.contains("switch seats"))

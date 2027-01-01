@@ -75,8 +75,8 @@ struct SampleReport: Codable {
     let sample_count: Int
     let observed_process_count: Int
     let missed_proc_reads: Int
-    let other_build_seen: Bool?
-    let prior_builds: [String]?
+    let otherBuildSeen: Bool?
+    let priorBuilds: [String]?
     let mach_timebase: TimebaseInfo
     let sampler_user_cpu_seconds: Double
     let sampler_system_cpu_seconds: Double
@@ -327,9 +327,11 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     let originalCwd = FileManager.default.currentDirectoryPath
     if let cwd = opts.cwdPath {
         guard FileManager.default.changeCurrentDirectoryPath(cwd) else {
-            throw NSError(domain: "proctree-sampler", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Failed to chdir to \(cwd)",
-            ])
+            throw NSError(
+                domain: "proctree-sampler", code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to chdir to \(cwd)"
+                ])
         }
     }
 
@@ -683,9 +685,10 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
         sample_count: sampleCount,
         observed_process_count: seen.count,
         missed_proc_reads: missedReadCount,
-        other_build_seen: opts.checkLoad ? otherBuild : nil,
-        prior_builds: opts.checkLoad ? prior.values.filter { buildNames.contains($0.comm) }
-            .map { "\($0.comm)/\($0.pid)" }.sorted() : nil,
+        otherBuildSeen: opts.checkLoad ? otherBuild : nil,
+        priorBuilds: opts.checkLoad
+            ? prior.values.filter { buildNames.contains($0.comm) }
+                .map { "\($0.comm)/\($0.pid)" }.sorted() : nil,
         mach_timebase: timebase,
         sampler_user_cpu_seconds: samplerUser,
         sampler_system_cpu_seconds: samplerSys,
@@ -964,6 +967,7 @@ private func main() -> Int32 {
     do {
         let report = try runAndSample(opts)
         let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(report)
         if let outPath = opts.outputPath {

@@ -864,7 +864,8 @@ final class InsightsTests: XCTestCase {
     // MARK: - Parity Against Installed Legacy `eyebuild`
 
     func testParityAgainstInstalledEyebuild() throws {
-        let eyebuildBin = ProcessInfo.processInfo.environment["XBB_TEST_EYEBUILD"] ?? NSHomeDirectory() + "/.local/bin/eyebuild"
+        let eyebuildBin =
+            ProcessInfo.processInfo.environment["XBB_TEST_EYEBUILD"] ?? NSHomeDirectory() + "/.local/bin/eyebuild"
         try XCTSkipUnless(fm.isExecutableFile(atPath: eyebuildBin), "installed eyebuild not available")
         // Post-cutover guard: skip self-comparison if ~/.local/bin/eyebuild resolves to xbb.
         let resolvedOracle = Paths.realpathOrStandardized(eyebuildBin)

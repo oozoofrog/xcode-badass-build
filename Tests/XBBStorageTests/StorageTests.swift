@@ -16,7 +16,8 @@ final class StorageTests: XCTestCase {
     override func setUpWithError() throws {
         let repo = URL(
             fileURLWithPath: ProcessInfo.processInfo.environment["EYEBUILD_ROOT"] ?? fm.temporaryDirectory.path)
-        sandbox = URL(fileURLWithPath: Paths.realpathOrStandardized(repo.path))
+        sandbox =
+            URL(fileURLWithPath: Paths.realpathOrStandardized(repo.path))
             .appendingPathComponent("ledger-tests-" + UUID().uuidString).path
         config = EyebuildConfig(environment: ["EYEBUILD_ROOT": sandbox + "/root", "EYEBUILD_MIN_FREE_GB": "0"])
         try mkdir(config.rootPath)
@@ -521,7 +522,8 @@ final class StorageTests: XCTestCase {
     }
 
     func testOriginalEyebuildParity() throws {
-        let reference = ProcessInfo.processInfo.environment["XBB_TEST_EYEBUILD"] ?? NSHomeDirectory() + "/.local/bin/eyebuild"
+        let reference =
+            ProcessInfo.processInfo.environment["XBB_TEST_EYEBUILD"] ?? NSHomeDirectory() + "/.local/bin/eyebuild"
         try XCTSkipUnless(
             fm.isExecutableFile(atPath: reference)
                 && URL(fileURLWithPath: Paths.realpathOrStandardized(reference)).lastPathComponent != "xbb",
