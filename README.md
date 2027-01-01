@@ -6,6 +6,41 @@ XBB는 Swift 6으로 작성한 macOS 명령줄 빌드 도구다. Xcode의 프로
 
 러너스 하트의 arm64 Debug 시뮬레이터 빌드에서는 iPhone 앱 안에 Watch 앱과 iPhone 위젯을 넣고 Watch 앱 안에 Watch 위젯을 넣는다. [여섯 쌍씩 측정한 결과](Benchmarks/README.md) 클린 빌드는 17.57초에서 11.33초로, Swift 파일 한 개의 변경·원복은 5.55초에서 1.67초로 줄었다. 무변경 재빌드는 따로 측정했다.
 
+## JSON으로 Xcode 프로젝트 만들기
+
+`xbb project init`은 Xcode가 직접 읽는 `Example.xcodeproj/project.xcproj`를 만든다. 아래 명령은 iOS 시뮬레이터용 앱을 만들고, JSON으로 내보낸 뒤 버전 번호를 바꾼다.
+
+```bash
+xbb project init Example.xcodeproj --sdk iphonesimulator --bundle-id org.example.Example
+xbb project export Example.xcodeproj --to Example.json
+jq '.targets[0]["build-settings"].MARKETING_VERSION = "1.1"' Example.json | \
+  xbb project apply Example.xcodeproj --from -
+xbb inspect --project Example.xcodeproj --target Example --sdk iphonesimulator --preflight
+xbb build --project Example.xcodeproj --target Example --sdk iphonesimulator
+```
+
+- 기본 SDK는 `macosx`다. 시뮬레이터는 `iphonesimulator`, `watchsimulator`, `appletvsimulator`, `xrsimulator` 중 하나를 지정한다.
+- 기본 타깃 이름은 프로젝트 이름이다. `--target`으로 바꿀 수 있다. 같은 이름의 소스 폴더가 없으면 SwiftUI 앱을 만든다. 기존 소스를 쓰려면 프로젝트 옆 폴더를 `--sources Sources`처럼 지정한다.
+- 이미 작성한 프로젝트 문서로 시작하려면 `xbb project init Example.xcodeproj --from Example.json`을 실행한다. 소스 경로는 새 프로젝트 위치를 기준으로 정한다. 이 명령은 소스 파일을 만들지 않는다.
+- `export`는 주석과 서식을 제외한 JSON을 출력한다. `--to`는 새 파일만 만든다. `apply`는 문서 전체를 교체한다. XBB와 Xcode의 `xcodeproj target list`가 임시 프로젝트를 읽을 수 있어야 교체한다. 실제 빌드 가능 여부는 `--preflight`와 빌드로 확인한다.
+- `project.pbxproj`를 사용하는 기존 프로젝트는 그대로 빌드할 수 있다. `project` 명령은 이 파일을 변환하거나 덮어쓰지 않는다.
+
+## 빌드 잠금과 종료 코드
+
+`xbb build`는 빌드할 프로젝트의 전용 잠금이나 이 Mac의 공용 잠금을 잡는다. 상위 `eyebuild lock`이나 `xbb lock`이 같은 잠금을 잡고 있으면 재사용한다. `xbb host lock status`로 상태를 확인한다. Apple 도구가 필요한 경우 `xbb xcodebuild <목적> -- …`와 `xbb swift <목적> -- …`가 각각 `xcodebuild`와 SwiftPM을 실행한다.
+
+`xbb --version`은 소스 커밋을 출력한다. `Scripts/build-tool.sh --committed`로 빌드하면 현재 HEAD의 커밋이 들어간다. 작업 폴더에서 직접 빌드한 바이너리는 `commit=development`로 표시한다.
+
+자동화에서는 `xbb inspect --preflight`와 `xbb build`에 `--diagnostics`를 추가한다. 표준 출력 형식은 유지된다. 표준 오류의 마지막 줄에 `engine=xbb commit=… result=built reason=none` 형식으로 결과가 나온다. 옵션을 생략하면 기존처럼 성공 시 0, 실패 시 1을 반환한다.
+
+| 종료 코드 | 의미 | 처리 |
+| --- | --- | --- |
+| 0 | 계획 가능 또는 빌드 성공 | 다음 단계로 진행한다. |
+| 64 | 옵션, 타깃 또는 구성 오류 | 호출 인자를 확인한다. |
+| 65 | 프로젝트, 컴파일 또는 스크립트 오류 | 진단과 원본 로그를 확인한다. |
+| 69 | XBB 미지원 | 같은 구성으로 Apple 도구를 사용한다. |
+| 70 | 내부 오류 또는 분류하지 못한 도구 실패 | 명령, 버전, 로그를 보존하고 Apple 도구로 비교한다. |
+
 ## 빌드 전에 프로젝트 구조 확인하기
 
 `xbb inspect --inventory --project App.xcodeproj --target App`은 프로젝트에 선언한 의존성과 빌드 단계를 JSON으로 출력한다. `project.pbxproj`와 `project.xcproj`를 모두 읽는다. `--target`을 생략하면 전체 타깃을 표시한다. 이 명령은 패키지 매니페스트나 빌드 스크립트를 실행하지 않는다. [WooCommerce 검토와 재현 절차](Benchmarks/WooCommerce.md)에 실제 프로젝트의 예가 있다.
@@ -25,7 +60,15 @@ xbb build "${app[@]}"
 
 앱과 앱이 링크하는 프레임워크가 같은 패키지를 쓰면 XBB는 프레임워크에만 패키지를 넣는다. 앱은 그 안의 코드를 쓴다. 한 프로세스에 같은 타입이 두 벌 생기지 않게 하기 위해서다. 앱이 링크하는 두 프레임워크가 같은 패키지를 각각 담는 구성처럼 한 벌로 합칠 수 없으면 빌드하지 않고 멈춘다.
 
-원격 패키지는 Xcode가 만든 `Package.resolved`의 커밋을 그대로 쓴다. XBB는 버전을 고르거나 `Package.resolved`를 고치지 않는다. 워크스페이스로 빌드하면 워크스페이스의 `Package.resolved`를 쓴다. 파일이 없거나, 프로젝트와 패키지가 요구하는 버전 또는 저장소 주소와 맞지 않으면 빌드하지 않고 멈춘다. 이때는 Xcode에서 프로젝트를 열거나 `xcodebuild -resolvePackageDependencies`를 실행한다. XBB는 SwiftPM의 공용 캐시(`~/Library/Caches/org.swift.swiftpm`)에서 커밋을 먼저 찾고, 없으면 `Package.resolved`에 적힌 주소에서 받는다. 받은 소스는 빌드 폴더 안에 둔다. 패키지 레지스트리, Git 서브모듈, 플러그인, 바이너리 타깃, C 계열 소스가 있는 타깃은 지원하지 않는다. 원격 패키지를 쓰는 앱은 빌드할 수 있지만 `xbb tune`으로 측정할 수는 없다.
+원격 패키지는 Xcode가 확정한 `Package.resolved`의 커밋으로 빌드한다. XBB는 버전을 선택하거나 파일을 수정하지 않는다. SwiftPM의 공용 캐시(`~/Library/Caches/org.swift.swiftpm`)에서 커밋을 먼저 찾고, 없으면 파일에 적힌 주소에서 받는다. 받은 소스는 빌드 폴더 안에 둔다.
+
+- 워크스페이스로 빌드하면 워크스페이스의 버전 파일이 우선한다. 프로젝트로 빌드하면 프로젝트 안의 `project.xcworkspace`에서 찾는다.
+- Xcode가 앱을 포함한 패키지 루트에만 버전 파일을 두는 경우가 있다. `project.xcproj`가 로컬 제품만 참조하고 앱을 포함한 패키지 경로가 하나로 정해지면, 해당 패키지가 직접 선언한 원격 의존성의 주소와 버전을 확인한 뒤 그 파일을 쓴다. 서로 다른 파일의 버전은 합치지 않는다.
+- 버전 파일이 없거나 요구 조건과 다르면 Xcode에서 의존성을 다시 확인한다. 예를 들어 `xbb xcodebuild resolve -- -project App.xcodeproj -scheme App -resolvePackageDependencies`를 실행한 뒤 같은 사전 검사를 반복한다. 이때 Xcode가 버전 파일을 쓸 수 있다.
+
+`project.xcproj`에서 `SwiftLintBuildToolPlugin`을 사용하면 XBB가 코드 캐시를 재사용하더라도 린트를 실행한다. [SwiftLintPlugins](https://github.com/SimplyDanny/SwiftLintPlugins)의 0.65.1 커밋과 SwiftPM 캐시에 있는 배포 파일, 실행 파일의 SHA-256을 검사한다. 사전 검사에서는 린트를 실행하지 않는다. 실행 파일이 없거나 다른 버전이면 Xcode로 빌드한다. 패키지 매니페스트와 린트 설정을 검토한 뒤 빌드에 `--allow-scripts`를 지정한다. 이 권한은 같은 프로젝트의 다른 지원 스크립트에도 적용된다.
+
+Debug 빌드에서는 `include/` 바로 아래에 공개 헤더를 둔 독립 C·Objective-C 패키지 타깃도 정적 라이브러리로 링크한다. 직접 작성한 모듈 맵, Swift와 C가 섞인 타깃, 별도 소스 목록이나 리소스가 있는 C 타깃은 지원하지 않는다.
 
 XBB는 `.process`와 `.copy`로 지정한 리소스를 모듈별 번들에 넣는다. 에셋 카탈로그, 지역화 폴더, Core Data 모델은 별도 선언 없이도 인식한다. 앱과 확장이 같은 모듈을 링크하면 양쪽에서 `Bundle.module`로 읽을 수 있다. macOS 앱에 포함한 실행 도구는 앱의 `Contents/Resources`에서 패키지 번들을 읽는다. 독립 실행 파일만 만드는 PBX 호스트 도구는 패키지 리소스를 지원하지 않는다.
 
@@ -122,4 +165,6 @@ XBB_USAGE="xbb-clean-$(date +%s)" Scripts/build-runners-heart.sh
 
 복사 단계는 대상 폴더와 제품 종류를 확인한다. `project.xcproj`의 macOS 앱에는 실행 도구와 동적 프레임워크를 넣을 수 있다. 확장과 Watch 앱을 복사할 때는 각 제품의 서명과 권한을 유지한다. XBB가 지원하지 않는 스크립트 단계가 있으면 오류를 보고한다.
 
-원격 패키지는 `Package.resolved`에 적힌 커밋으로만 빌드한다. 패키지 버전 선택, SwiftPM 플러그인과 동적 라이브러리 제품, C 계열 소스가 있는 패키지 타깃은 지원하지 않는다. 실기기용 프로비저닝, 배포 서명과 아카이브도 지원 범위 밖이다. 빌드 비교는 앱 실행이나 운동 기능의 동작을 검증하지 않는다.
+프로젝트가 참조하는 Swift 파일과 에셋 카탈로그 안의 파일은 같은 체크아웃 안에서 상대 심볼릭 링크를 쓸 수 있다. XBB는 링크 경로와 최종 파일 내용을 모두 확인한다. 링크 경로가 디렉터리 링크를 거치거나 체크아웃을 벗어나면 중단한다. 일반 파일의 상위 경로에는 기존 프로젝트 경로 해석 규칙이 적용된다. SwiftLint가 프로젝트 바깥의 소스를 검사해야 하면 Apple 도구를 사용한다.
+
+패키지 레지스트리, Git 서브모듈, 동적 라이브러리 패키지 제품, 바이너리 패키지 타깃과 위에 명시하지 않은 플러그인은 지원하지 않는다. 원격 패키지를 쓰는 앱은 `xbb tune`으로 측정할 수 없다. 실기기용 프로비저닝, 배포 서명과 아카이브는 Apple 도구를 사용한다. 빌드 시간 비교로 앱의 런타임 동작을 판단할 수는 없다.
