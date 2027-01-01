@@ -463,11 +463,16 @@ struct Project {
         if target.isApplication || target.isAppExtension {
             let declaredSettings = try resolver.resolve()
             let declared = declaredSettings["SDKROOT"]
+            // SUPPORTED_PLATFORMS is authoritative for multi-platform apps.
+            // Without it, an explicit SDK selects the family, even on macOS.
+            let family = [
+                "iphoneos": "iphonesimulator", "watchos": "watchsimulator",
+                "appletvos": "appletvsimulator", "xros": "xrsimulator",
+            ]
+            let destination = declared.flatMap { family[$0] ?? SDK(rawValue: $0)?.rawValue }
             if (sdk == "watchsimulator" && ["iphoneos", "iphonesimulator"].contains(declared))
                 || (sdk == "iphonesimulator" && ["watchos", "watchsimulator"].contains(declared))
-                || (target.isAppExtension && sdk == "macosx"
-                    && (declaredSettings["SUPPORTED_PLATFORMS"] ?? "").isEmpty
-                    && ["iphoneos", "iphonesimulator", "watchos", "watchsimulator"].contains(declared))
+                || ((declaredSettings["SUPPORTED_PLATFORMS"] ?? "").isEmpty && destination != nil && destination != sdk)
             {
                 throw ProjectError.unsupported("Incompatible SDK \(sdk) for \(target.name)")
             }

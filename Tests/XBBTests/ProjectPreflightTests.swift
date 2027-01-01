@@ -271,6 +271,45 @@ final class ProjectPreflightTests: XCTestCase {
         }
     }
 
+    func testPBXAppHonorsItsDeclaredSDKWhenSupportedPlatformsIsAbsent() throws {
+        let (root, project, workspace) = try fixture()
+        try Data("print(1)".utf8).write(to: root.appending(path: "main.swift"))
+        for (sdk, destination) in [
+            ("macosx", "iphonesimulator"), ("iphoneos", "macosx"), ("appletvos", "iphonesimulator"),
+            ("watchos", "macosx"), ("xros", "macosx"),
+        ] {
+            let pbx = """
+                { rootObject = p; objects = {
+                    p = { isa = PBXProject; mainGroup = group; targets = (app); buildConfigurationList = list; };
+                    group = { isa = PBXGroup; };
+                    list = { isa = XCConfigurationList; buildConfigurations = (debug); };
+                    debug = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = \(sdk); }; };
+                    app = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application";
+                        buildConfigurationList = list; buildPhases = (src); };
+                    src = { isa = PBXSourcesBuildPhase; files = (input); };
+                    input = { isa = PBXBuildFile; fileRef = main; };
+                    main = { isa = PBXFileReference; path = main.swift; sourceTree = SOURCE_ROOT; };
+                }; }
+                """
+            try Data(pbx.utf8).write(to: project.appending(path: "project.pbxproj"))
+            for url in [project, workspace] {
+                let args = arguments(url).map { $0 == "iphonesimulator" ? destination : $0 }
+                let report = try WorkspacePreflight.inspect(Options(["inspect", "--preflight"] + args))
+                XCTAssertFalse(report.ready, report.review)
+                XCTAssertTrue(report.checks.contains { $0.detail?.contains("Incompatible SDK") == true }, report.review)
+            }
+            if sdk == "macosx" {
+                for fix in ["SDKROOT = auto;", #"SDKROOT = macosx; SUPPORTED_PLATFORMS = "macosx iphonesimulator";"#] {
+                    let updated = pbx.replacingOccurrences(of: "SDKROOT = macosx;", with: fix)
+                    try Data(updated.utf8).write(to: project.appending(path: "project.pbxproj"))
+                    let args = ["inspect", "--preflight"] + arguments(project)
+                    let report = try WorkspacePreflight.inspect(Options(args))
+                    XCTAssertTrue(report.ready, report.review)
+                }
+            }
+        }
+    }
+
     private func writeFailingPBX(_ project: URL) throws {
         let pbx = """
             { rootObject = project; objects = {
