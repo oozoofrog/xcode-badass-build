@@ -53,6 +53,7 @@ struct Artifact {
     var binaryLinks: [BinarySlice] = []
     var linkage = Linkage()
     var packageBundle: URL?
+    var forceLoad = false
 }
 
 struct Compiler {
@@ -363,9 +364,10 @@ struct Compiler {
             var linkage = target.linkage
             for dependency in linkedStaticFrameworks { linkage.merge(dependency.linkage) }
             for library in libraries { linkage.merge(library.linkage) }
-            for path in libraries.reversed().map(\.binary.path) {
+            for library in libraries.reversed() {
+                let path = library.binary.path
                 let shared = target.sharedPackages.contains { path.hasSuffix("/lib\($0).a") }
-                link += shared ? ["-Xlinker", "-force_load", "-Xlinker", path] : [path]
+                link += (shared || library.forceLoad) ? ["-Xlinker", "-force_load", "-Xlinker", path] : [path]
             }
             link += binaryLinks.filter { !$0.framework }.flatMap { linkage.file($0.binary) }
             let local = frameworkLinks.map { $0.deletingPathExtension().lastPathComponent }

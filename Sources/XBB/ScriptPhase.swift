@@ -150,6 +150,9 @@ extension Compiler {
         let package = try target.packageResources.map(packageBundle)
         var artifact = try await compile(generated: package.map { [$0.accessor] } ?? [])
         artifact.packageBundle = package?.bundle
+        // SwiftPM links the Clang target's objects. Preserve members whose
+        // only effects are Objective-C category methods or C constructors.
+        artifact.forceLoad = target.packageManifest != nil && artifact.module == nil
         if hasPostScripts {
             let dir = work.appending(path: "archive-stage")
             try resetDirectory(dir)
@@ -162,7 +165,8 @@ extension Compiler {
                 signature: digest([artifact.signature, fingerprint([product])]),
                 moduleKey: artifact.moduleKey, frameworks: artifact.frameworks,
                 sdkLibraries: artifact.sdkLibraries, usesCxx: artifact.usesCxx, headers: artifact.headers,
-                binaryLinks: artifact.binaryLinks, linkage: artifact.linkage, packageBundle: artifact.packageBundle)
+                binaryLinks: artifact.binaryLinks, linkage: artifact.linkage, packageBundle: artifact.packageBundle,
+                forceLoad: artifact.forceLoad)
         }
         return artifact
     }

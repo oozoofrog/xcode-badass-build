@@ -372,9 +372,23 @@ final class LocalPackageTests: XCTestCase {
             #if !DEBUG || !SWIFT_PACKAGE || !__has_feature(objc_arc)
             #error Incorrect Clang package settings
             #endif
-            int count(void) { return (int)[@"abcd" length]; }
+            @interface NSString (Extra)
+            - (int)xbbLength;
+            @end
+            int count(void) {
+                NSString *value = @"abcd";
+                return [value respondsToSelector:@selector(xbbLength)] ? [value xbbLength] : -1;
+            }
             """
         try f.write(root + "Numbers.m", source)
+        try f.write(
+            root + "Extra.m",
+            """
+            #import <Foundation/Foundation.h>
+            @implementation NSString (Extra)
+            - (int)xbbLength { return (int)self.length; }
+            @end
+            """)
         let runner = Runner(directory: f.root, verbose: false)
         let check = try WorkspacePreflight.inspect(f.options("inspect", flags: ["--preflight", "--evaluate-packages"]))
         XCTAssertEqual(NativeResult(preflight: check).code, 0, check.review)
