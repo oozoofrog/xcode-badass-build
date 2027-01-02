@@ -590,6 +590,24 @@ final class LocalPackageTests: XCTestCase {
         }
     }
 
+    func testQuotedCommandLineNameDoesNotHideArgumentReads() throws {
+        let f = try fixture()
+        try f.modern(products: [["product-name": "Support"]], directories: ["First"])
+        try f.manifest("First", name: "CommandLine", product: "Support", module: "Utilities")
+        try f.write("main.swift", "print(1)")
+        let path = "First/Package.swift"
+        let text = try String(contentsOf: f.root.appending(path: path), encoding: .utf8)
+        XCTAssertEqual(try evaluations { _ = try f.plan() }, 1)
+        XCTAssertEqual(try evaluations { _ = try f.plan() }, 0)
+        let reads = ["_ = CommandLine.arguments", #"_ = "\(CommandLine.arguments.count)""#, "_ = Context.environment"]
+        for extra in reads {
+            try f.write(path, text + "\n" + extra)
+            for _ in 0..<2 { XCTAssertEqual(try evaluations { _ = try f.plan() }, 1) }
+        }
+        try f.write(path, text)
+        XCTAssertEqual(try evaluations { _ = try f.plan() }, 0)
+    }
+
     private func evaluations(_ body: () throws -> Void) throws -> Int {
         let trace = BuildTrace([])
         try Runner.$fallbackTrace.withValue(trace) { try body() }

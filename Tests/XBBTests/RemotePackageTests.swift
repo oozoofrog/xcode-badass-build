@@ -199,6 +199,33 @@ final class RemotePackageTests: XCTestCase {
         XCTAssertTrue(refused.checks.first?.detail?.contains("does not satisfy") == true, refused.review)
     }
 
+    @MainActor func testPinnedPackageWithACommandLineTargetReusesItsManifest() async throws {
+        let f = try fixture()
+        try f.app(version: ["version": "1.2.0"])
+        try f.write("Repositories/Online/Sources/CommandLine/main.swift", "print(42)")
+        let manifest = """
+            let package = Package(name: "Online", products: [
+                .executable(name: "tool", targets: ["CommandLine"]),
+                .library(name: "Online", targets: ["Online"])
+            ], targets: [.target(name: "Online"), .executableTarget(name: "CommandLine")])
+            """
+        let revision = try f.commit("Online", manifest: manifest, source: "public func answer() -> Int { 42 }")
+        try f.pin(["Online": ["revision": revision, "version": "1.2.0"]])
+        let request = try f.options("inspect", flags: ["--preflight", "--evaluate-packages"])
+        func evaluations() throws -> Int {
+            let trace = BuildTrace([])
+            let result = try Runner.$fallbackTrace.withValue(trace) { try WorkspacePreflight.inspect(request) }
+            XCTAssertTrue(result.ready, result.review)
+            return trace.snapshot().0.filter { $0.tool == "swift-package" }.count
+        }
+        XCTAssertEqual(try evaluations(), 1)
+        _ = try await build(f.options())
+        XCTAssertEqual(try evaluations(), 0)
+        let denied = try WorkspacePreflight.inspect(f.options("inspect", flags: ["--preflight"]))
+        XCTAssertFalse(denied.ready)
+        XCTAssertEqual(denied.checks.first?.request, .packageConsent)
+    }
+
     @MainActor func testPBXPreflightFindsThePinnedCheckoutBesideAnUnrelatedGraphCache() async throws {
         let f = try fixture()
         let revision = try f.commit("Shared", manifest: shared, source: "public let value = 42")

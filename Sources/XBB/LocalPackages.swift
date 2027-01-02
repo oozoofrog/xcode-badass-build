@@ -145,7 +145,14 @@ final class LocalPackages {
                 let changed = info.st_ctimespec
                 stamps.append("\(info.st_dev):\(info.st_ino):\(changed.tv_sec):\(changed.tv_nsec)")
                 let text = try String(contentsOf: source, encoding: .utf8)
-                guard !text.contains("Context"), !text.contains("CommandLine"),
+                // An executable can be named "CommandLine". Ignore only that exact quoted spelling.
+                // Keep checking the rest of the file, including expressions inside string interpolations.
+                if text.contains("CommandLine"),
+                    text.replacingOccurrences(of: #""CommandLine""#, with: " ").contains("CommandLine")
+                {
+                    return nil
+                }
+                guard !text.contains("Context"),
                     !text.replacing(/\bimport\s+PackageDescription\b/, with: "").contains(/\bimport\b/)
                 else { return nil }
                 inputs += [source.lastPathComponent, text]
