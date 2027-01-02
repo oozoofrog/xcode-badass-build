@@ -556,8 +556,9 @@ struct BundleBuilder {
 
     private func sign() throws {
         guard enabled("CODE_SIGNING_ALLOWED", default: true) else { return }
-        var arguments = ["--force", "--sign", "-", "--timestamp=none"]
-        if isMac && enabled("ENABLE_HARDENED_RUNTIME") { arguments += ["--options", "runtime"] }
+        // Ad hoc signatures have no Team ID, so the hardened runtime would reject the
+        // embedded frameworks at launch. Xcode leaves ENABLE_HARDENED_RUNTIME out here too.
+        let arguments = ["--force", "--sign", "-", "--timestamp=none"]
         let simulatedEntitlements = enabled("XBB_SIMULATED_ENTITLEMENTS")
         let source = simulatedEntitlements ? [:] : (try projectFile("CODE_SIGN_ENTITLEMENTS").map(readPlist) ?? [:])
         var entitlements = source.mapValues(expandPlistValue)

@@ -22,6 +22,7 @@ final class ModernProductTests: XCTestCase {
         {"configurations":["Debug"], "build-settings":{
             "MACOSX_DEPLOYMENT_TARGET":"14.0", "SDKROOT":"macosx", "SWIFT_VERSION":"6",
             "PRODUCT_BUNDLE_IDENTIFIER":"org.example.$(TARGET_NAME)",
+            "ENABLE_HARDENED_RUNTIME":"YES",
             "LD_RUNPATH_SEARCH_PATHS":["@executable_path/../Frameworks"]},
           "files":[
             {"path":"main.swift","target-membership":["Client/compile-sources"]},
@@ -385,7 +386,8 @@ final class ModernProductTests: XCTestCase {
         XCTAssertEqual(try number(app), packaged)
         let signature = try toolOutput("/usr/bin/codesign", ["--display", "--verbose=4", child.path])
         let flags = try XCTUnwrap(signature.split(separator: "\n").first { $0.hasPrefix("CodeDirectory ") })
-        XCTAssertTrue(flags.contains("runtime"), signature)
+        XCTAssertTrue(flags.contains("adhoc"), signature)
+        XCTAssertFalse(flags.contains("runtime"), signature)
         let output = try runner.execute(
             "/usr/bin/codesign", ["--display", "--xml", "--entitlements", "-", child.path], capture: true)
         let entitlements = try XCTUnwrap(
