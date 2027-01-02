@@ -42,6 +42,16 @@ final class RelinkTests: XCTestCase {
                 try objects.map { try XCTUnwrap(files.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date) }
             }
             let original = try dates()
+            // Recreating the same archive must not force a consumer to link again.
+            let archive = try XCTUnwrap(all.first { $0.lastPathComponent == "libModel.a" })
+            let bytes = try Data(contentsOf: archive)
+            let date = String(decoding: bytes.dropFirst(24).prefix(12), as: UTF8.self)
+            XCTAssertEqual(date.trimmingCharacters(in: .whitespaces), "0", mode)
+            try files.removeItem(at: archive)
+            let repaired = try await run(21)
+            XCTAssertEqual(repaired.map(\.reason), ["invalid-output", "unchanged", "unchanged"], mode)
+            XCTAssertEqual(try Data(contentsOf: archive), bytes, mode)
+            XCTAssertEqual(try dates(), original, mode)
             for value in [25, 21] {
                 let edits = try await run(value)
                 XCTAssertEqual(edits.dropFirst().map(\.reason), ["unchanged", "relink"], mode)

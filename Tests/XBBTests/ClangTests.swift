@@ -28,7 +28,19 @@ final class ClangTests: XCTestCase {
             target: target, settings: settings, options: options, tools: tools, runner: runner,
             work: root.appending(path: "work"), triple: SDK.macosx.triple("14.0"), libraries: [])
         let result = try await compiler.compile(generated: [])
-        XCTAssertTrue(try Data(contentsOf: result.binary).starts(with: Data("!<arch>\n".utf8)))
+        let archive = try Data(contentsOf: result.binary)
+        XCTAssertTrue(archive.starts(with: Data("!<arch>\n".utf8)))
+        // Check the object as well as the symbol table. Each ar header is 60 bytes.
+        var offset = 8
+        for _ in 0..<2 {
+            let header = archive.dropFirst(offset).prefix(60)
+            let date = String(decoding: header.dropFirst(16).prefix(12), as: UTF8.self)
+            XCTAssertEqual(date.trimmingCharacters(in: .whitespaces), "0")
+            let size = String(decoding: header.dropFirst(48).prefix(10), as: UTF8.self)
+            let count = try XCTUnwrap(Int(size.trimmingCharacters(in: .whitespaces)))
+            offset += 60 + count + count % 2
+        }
+        XCTAssertEqual(offset, archive.count)
         let exported = try XCTUnwrap(result.headers)
         XCTAssertEqual(try Data(contentsOf: exported.appending(path: "Value.h")), try Data(contentsOf: file))
     }

@@ -95,6 +95,7 @@ final class LocalPackageTests: XCTestCase {
                         ],
                         exclude: ["Samples/Omitted.txt"], resources: [.copy("Samples"), .process("Values")],
                         swiftSettings: [.define("SELECTED", .when(configuration: .debug)), .swiftLanguageMode(.v6),
+                                        .enableUpcomingFeature("ExistentialAny"),
                                         .unsafeFlags(["-Xcc", "-DVALUE", "-O", "-warnings-as-errors"],
                                                      .when(configuration: .debug))],
                         linkerSettings: [.linkedFramework("Foundation"), .linkedFramework("UIKit", .when(platforms: [.iOS]))]),
@@ -128,7 +129,8 @@ final class LocalPackageTests: XCTestCase {
         XCTAssertEqual(graph.targets[1].dependencies, ["Model"])
         XCTAssertEqual(graph.targets[1].settings["SWIFT_OPTIMIZATION_LEVEL"], "-O")
         XCTAssertEqual(graph.targets[1].settings["SWIFT_TREAT_WARNINGS_AS_ERRORS"], "YES")
-        XCTAssertEqual(graph.targets[1].settings["OTHER_SWIFT_FLAGS"], "-Xcc -DVALUE")
+        XCTAssertEqual(
+            graph.targets[1].settings["OTHER_SWIFT_FLAGS"], "-enable-upcoming-feature ExistentialAny -Xcc -DVALUE")
         XCTAssertEqual(graph.targets[2].dependencies, ["Renderer", "Model"])
         let runner = Runner(directory: f.root, verbose: false)
         func run(_ expected: String) async throws -> [String] {
@@ -145,6 +147,16 @@ final class LocalPackageTests: XCTestCase {
             return trace.snapshot().1.map(\.reason)
         }
         _ = try await run("42AB")
+        let outputs = FileManager.default.enumerator(at: f.root.appending(path: "out"), includingPropertiesForKeys: nil)
+        let files = try XCTUnwrap(outputs?.allObjects as? [URL])
+        let archive = try XCTUnwrap(files.first { $0.lastPathComponent == "libRenderer.a" })
+        let bytes = try Data(contentsOf: archive)
+        let date = String(decoding: bytes.dropFirst(24).prefix(12), as: UTF8.self)
+        XCTAssertEqual(date.trimmingCharacters(in: .whitespaces), "0")
+        try FileManager.default.removeItem(at: archive)
+        let repaired = try await run("42AB")
+        XCTAssertEqual(repaired, ["unchanged", "invalid-output", "unchanged"])
+        XCTAssertEqual(try Data(contentsOf: archive), bytes)
         try f.write(resource, "C")
         let updated = try await run("42CB")
         // Re-signing updates the executable's resource seal even without a recompile.

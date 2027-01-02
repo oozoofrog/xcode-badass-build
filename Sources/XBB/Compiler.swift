@@ -719,6 +719,12 @@ struct Compiler {
                 && !args.contains(where: { $0.hasPrefix("@/") })
             {
                 try runWholeApp(args, sources: swift, binary: binary, module: module)
+            } else if archive && plugins.isEmpty && bridgeKey != nil {
+                // The driver drops -Xlinker flags for libtool. Suppress member dates only for
+                // this invocation, after clangImports has recognized the extra Swift flags.
+                _ = try runner.execute(
+                    tools.bin.appendingPathComponent("swiftc").path, args, capture: false,
+                    environment: ["ZERO_AR_DATE": "1"])
             } else {
                 try runner.run(tools.bin.appendingPathComponent("swiftc").path, args)
             }
@@ -728,7 +734,8 @@ struct Compiler {
             let args = [sdkFlag, tools.root, "-target", triple, "-o", binary.path] + objects + link
             try runner.run(tools.bin.appendingPathComponent(driver).path, args)
         } else {
-            try runner.run(tools.bin.appendingPathComponent("libtool").path, ["-static", "-o", binary.path] + objects)
+            try runner.run(
+                tools.bin.appendingPathComponent("libtool").path, ["-static", "-D", "-o", binary.path] + objects)
         }
         if relink {
             trace("relink")
