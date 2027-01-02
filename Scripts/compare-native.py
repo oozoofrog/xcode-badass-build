@@ -106,7 +106,7 @@ def host():
         # In particular, the required outer lock can appear under both names.
         if name == "eyebuild":
             name = "xbb"
-        if name in {"swift-build", "swift-test", "xcodebuild", "swift-frontend", "swiftc", "clang", "clang++",
+        if name in {"swift-build", "swift-test", "xcodebuild", "xctest", "swift-frontend", "swiftc", "clang", "clang++",
                     "ld", "xbb", "SWBBuildService", "XCBBuildService"}:
             seconds = 0
             for part in cpu.split(":"):
@@ -209,7 +209,7 @@ def main():
     p.add_argument("--interval-ms", type=int, default=10, help="Process tree sample interval in milliseconds (1–60000).")
     p.add_argument("--packages", action="store_true", help="Three products from one pinned local Git package.")
     p.add_argument("--skip-apple", action="store_true")
-    p.add_argument("--check-load", action="store_true", help="Omit rounds with pressure or other observed builds.")
+    p.add_argument("--check-load", action="store_true", help="Omit rounds with pressure or other observed builds or tests.")
     args = p.parse_args()
     if os.environ.get("EYEBUILD_GLOBAL_LOCK_HELD") != "1":
         p.error("Run inside xbb lock or eyebuild lock to keep queue waits out of the measurements.")

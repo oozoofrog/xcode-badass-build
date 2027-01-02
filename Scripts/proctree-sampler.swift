@@ -342,7 +342,7 @@ private func runAndSample(_ opts: RunOptions) throws -> SampleReport {
     // and finishing between the caller's two probes can be observed.
     let buildNames: Set<String> = [
         "swift-build", "swift-test", "swift-frontend", "swiftc", "clang", "clang++", "ld",
-        "xcodebuild", "SWBBuildService", "XCBBuildService", "xbb",
+        "xcodebuild", "xctest", "SWBBuildService", "XCBBuildService", "xbb",
     ]
     let prior = opts.checkLoad ? snapshotUserProcesses() : [:]
     var otherBuild = opts.checkLoad && prior.isEmpty

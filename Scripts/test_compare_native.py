@@ -40,6 +40,18 @@ class NativeComparisonTests(unittest.TestCase):
         self.assertTrue(check(before, sample, dict(other_builds={}))[0])
         self.assertTrue(check(before, dict(sample, other_build_seen=True), before)[0])
 
+    def test_xctest_worker_can_be_busy_while_xcodebuild_is_idle(self):
+        def snapshot(worker):
+            processes = "10 0:02.00 xcodebuild\n11 " + worker + " xctest\n12 0:03.40 Editor"
+            with patch.object(module, "command", side_effect=["used = 0M", processes]):
+                return module.host()
+
+        before = snapshot("1:10.00")
+        sample = dict(wall_seconds=1, other_build_seen=False, prior_builds=list(before["other_builds"]))
+        self.assertEqual(module.outside_activity(before, sample, snapshot("1:10.00")), (False, 0))
+        self.assertEqual(module.outside_activity(before, sample, snapshot("1:10.40")), (True, 0.40))
+        self.assertEqual(set(sample["prior_builds"]), {"xcodebuild/10", "xctest/11"})
+
     def test_idle_allowance_includes_exact_ps_ticks(self):
         service = "xcodebuild/12"
         before = dict(other_builds={service: 185.00})
