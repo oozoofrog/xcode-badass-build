@@ -121,11 +121,12 @@ def outside_activity(before, sample, after):
     initial, final = before["other_builds"], after["other_builds"]
     # A compiler can start between ps and the sampler's own initial snapshot.
     during_startup = set(sample["prior_builds"]) - initial.keys()
-    # ps uses centiseconds. Allow idle test runners two ticks or 2% of one core.
-    cpu = sum(max(0, final[k] - initial[k]) for k in initial.keys() & final.keys())
+    # Compare integer ps ticks so subtraction cannot push an exact allowance over the limit.
+    ticks = sum(max(0, round(final[k] * 100) - round(initial[k] * 100)) for k in initial.keys() & final.keys())
+    # Two centiseconds or 2% of one core, whichever is greater.
     changed = (sample["other_build_seen"] or bool(during_startup) or initial.keys() != final.keys()
-               or cpu > max(0.02, sample["wall_seconds"] * 0.02))
-    return changed, cpu
+               or ticks > max(2, sample["wall_seconds"] * 2))
+    return changed, ticks / 100
 
 
 def build(root, args, engine, output, stage, round_no, expected):

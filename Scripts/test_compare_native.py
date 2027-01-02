@@ -40,6 +40,31 @@ class NativeComparisonTests(unittest.TestCase):
         self.assertTrue(check(before, sample, dict(other_builds={}))[0])
         self.assertTrue(check(before, dict(sample, other_build_seen=True), before)[0])
 
+    def test_idle_allowance_includes_exact_ps_ticks(self):
+        service = "xcodebuild/12"
+        before = dict(other_builds={service: 185.00})
+        for wall, end, changed, cpu in [
+            (0.75, 185.02, False, 0.02),
+            (0.75, 185.03, True, 0.03),
+            (1.49, 185.03, True, 0.03),
+            (1.50, 185.03, False, 0.03),
+            (1.50, 185.04, True, 0.04),
+        ]:
+            with self.subTest(wall=wall, end=end):
+                sample = dict(wall_seconds=wall, other_build_seen=False, prior_builds=[service])
+                after = dict(other_builds={service: end})
+                self.assertEqual(module.outside_activity(before, sample, after), (changed, cpu))
+
+    def test_idle_allowance_is_shared_by_all_persistent_processes(self):
+        initial = {"xcodebuild/12": 185.14, "SWBBuildService/43": 72.03}
+        before = dict(other_builds=initial)
+        sample = dict(wall_seconds=0.5, other_build_seen=False, prior_builds=list(initial))
+        final = {"xcodebuild/12": 185.15, "SWBBuildService/43": 72.04}
+        after = dict(other_builds=final)
+        self.assertEqual(module.outside_activity(before, sample, after), (False, 0.02))
+        final["SWBBuildService/43"] = 72.05
+        self.assertEqual(module.outside_activity(before, sample, after), (True, 0.03))
+
     def test_keep_orders_paired_on_pressure_and_cpu_mismatch(self):
         good = dict(step="edit", other_activity=False, max_vm_pressure_level=1,
                     sample_count=30, cpu_accounting_consistent=True, low_cpu_magnitude=False)
